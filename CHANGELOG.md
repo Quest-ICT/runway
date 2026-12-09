@@ -2,6 +2,93 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.3.0] — 2026-12-08
+
+_A minor release: every console upload has its own size limit (a backup to restore, a plugin, a site template), and
+the size limits that were fixed in the code are now settings, with the same defaults. A plugin's settings page no
+longer fails between the plugin's upload and the restart that loads it. The plugin contract is unchanged (SPI
+`1.2.0`): every plugin that runs on 1.2.0 loads unchanged._
+
+### Upgrading — read this first
+
+**From `1.2.0`: a kernel upgrade, no flag.** From `1.1.2`, `1.1.1`, `1.1.0`, `1.0.1` or `1.0.0`, read the
+*Upgrading* sections of the releases in between first, then install this release directly. Paths are the installer
+defaults (`/opt/runway`, `/opt/runway-data`).
+
+**Upload limits you already set keep working.** If you raised `spring.servlet.multipart.max-file-size` and
+`max-request-size`, backups, plugins and site templates keep that limit: their new keys default to `0`, which follows
+it. Every other new key defaults to the value that was fixed in the code before, so no limit changes on upgrade.
+
+**The database plugin.** `database` 2.0.1, released with this version, adds a one-line hint under each connection
+test on its settings page. It also runs on 1.2.0; install it whenever you like.
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.3.0.bin
+sudo ./runway-1.3.0.bin -y
+```
+
+The essential plugin moves with the kernel to `1.3.0` (its descriptor changes in version only, and its jar is
+rebuilt), so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.3.0/seed/ (the repair copy — Administration §12)
+```
+
+**3. Check.**
+- **About Runway** shows `1.3.0`.
+- On **Plugins**, every row is *Loaded* and none *Blocked*; protection shows `1.3.0`.
+- **Settings → Server settings**, *Request limits*, lists the new upload limits, each with its default.
+- A site's **Static files** screen names the largest file it accepts (25 MB unless you changed it).
+
+**4. Rollback**, if needed: `sudo bash runway-1.2.0.bin -y` puts 1.2.0 back, its protection files included. 1.2.0
+does not read the new keys: it logs `ignoring settings key '…': not a console-managed kernel setting` for each one
+set in the console and starts normally. A limit you set only through them falls back to the multipart limit (256 MB
+unless you raised it) or to the old fixed value; to keep a larger backup limit after a rollback, set the two
+multipart keys before it.
+
+### Added
+
+- **Every console upload has its own size limit**, on Settings → Server settings, *Request limits* (applies after a
+  restart):
+  - a backup to restore, or to create a site from (`runway.backups.max-upload-bytes`);
+  - a plugin (`runway.plugins.max-upload-bytes`);
+  - a site template (`runway.site-templates.max-upload-bytes`).
+
+  Each defaults to `0`, which follows `spring.servlet.multipart.max-file-size` (256 MB), so a server that raised
+  only the multipart keys keeps what it had. Runway now raises the multipart limits to the largest upload limit
+  set, so one kind's key is enough on its own. An upload over its kind's limit is refused with the limit named.
+  ADMINISTRATION §13 says what to check before restoring a backup over 256 MB.
+- **Limits that were fixed in the code are now settings, with the same defaults:**
+
+  | What | Key | Default |
+  |---|---|---|
+  | A file on a site's Static files screen | `runway.static-files.max-file-bytes` | 25 MiB |
+  | A file on a site's Documents screen | `runway.documents.max-file-bytes` | 25 MiB |
+  | An icon on a site's Icons screen | `runway.icons.max-file-bytes` | 256 KiB |
+  | A file inside a site template being imported | `runway.site-templates.max-entry-bytes` | 8 MiB |
+  | A form body from a signed-in user | `runway.http.max-form-content-bytes` | 16 MiB |
+  | The fields in one form | `runway.http.max-form-keys` | 100000 |
+
+  The Static files, Documents and Icons screens show the limit in force.
+
+### Fixed
+
+- **A plugin's settings page failed with an error (HTTP 500) between its upload and the restart that loads it**,
+  when the plugin ships its own panel for that page (the database plugin's connection tests, for example). The page
+  now shows the settings form and says that the plugin's panel appears once the plugin is running; the same applies
+  to a disabled or blocked plugin, and to the per-site settings page.
+- **The database setup steps (ADMINISTRATION §11.1) asked for the connection test before the first restart**, which
+  is when the tests become available. The test now comes after the restart, and a new paragraph says how to test a
+  later change before the restart that applies it.
+
 ## [1.2.0] — 2026-10-30
 
 _A minor release: a site's audit journal records its backups (saved, downloaded, deleted, restored), a restore no

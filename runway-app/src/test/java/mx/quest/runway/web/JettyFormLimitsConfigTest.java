@@ -20,9 +20,9 @@ class JettyFormLimitsConfigTest {
 
         JettyFormLimitsConfig.applyFormLimits(server);
 
-        assertEquals(JettyFormLimitsConfig.MAX_FORM_KEYS, ctx.getMaxFormKeys(),
+        assertEquals(JettyFormLimitsConfig.DEFAULT_MAX_FORM_KEYS, ctx.getMaxFormKeys(),
                 "maxFormKeys must be raised so a whole-grid message post is not rejected");
-        assertEquals(JettyFormLimitsConfig.MAX_FORM_CONTENT_BYTES, ctx.getMaxFormContentSize(),
+        assertEquals(JettyFormLimitsConfig.DEFAULT_MAX_FORM_CONTENT_BYTES, ctx.getMaxFormContentSize(),
                 "maxFormContentSize must be raised above the ~200 KB default");
     }
 
@@ -38,7 +38,19 @@ class JettyFormLimitsConfigTest {
 
         JettyFormLimitsConfig.applyFormLimits(server);
 
-        assertEquals(JettyFormLimitsConfig.MAX_FORM_KEYS, ctx.getMaxFormKeys());
-        assertEquals(JettyFormLimitsConfig.MAX_FORM_CONTENT_BYTES, ctx.getMaxFormContentSize());
+        assertEquals(JettyFormLimitsConfig.DEFAULT_MAX_FORM_KEYS, ctx.getMaxFormKeys());
+        assertEquals(JettyFormLimitsConfig.DEFAULT_MAX_FORM_CONTENT_BYTES, ctx.getMaxFormContentSize());
+    }
+
+    @Test
+    void appliesConfiguredLimits() {
+        Server server = new Server();
+        ServletContextHandler ctx = new ServletContextHandler();
+        server.setHandler(ctx);
+
+        JettyFormLimitsConfig.applyFormLimits(server, 2_000, 64 * 1024 * 1024);
+
+        assertEquals(2_000, ctx.getMaxFormKeys());
+        assertEquals(64 * 1024 * 1024, ctx.getMaxFormContentSize());
     }
 }

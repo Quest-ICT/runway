@@ -25,6 +25,7 @@
     <attr sel=".db-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#db-test-running" th:text="#{database.panel.testRunning}"/>
+    <attr sel="#db-test-running-hint" th:text="#{database.panel.testRunningHint}"/>
 
     <attr sel="#db-none" th:if="${@databaseConnectionTester.testable().isEmpty()}"
           th:text="#{database.panel.none}"/>
@@ -33,6 +34,9 @@
                    editUrl=${'/__app/plugins/database-' + p + '/settings'}"/>
     <attr sel=".db-provider//.db-provider-in" th:value="${p}"/>
     <attr sel=".db-provider//.db-test-saved" th:text="#{database.panel.testSaved(${product})}"/>
+    <!-- One hint under every provider's button; it says nothing when no provider can be tested. -->
+    <attr sel="#db-test-saved-hint" th:unless="${@databaseConnectionTester.testable().isEmpty()}"
+          th:text="#{database.panel.testSavedHint}"/>
     <attr sel=".db-provider//.db-provider-link" th:href="${editUrl}"
           th:text="#{database.panel.edit(${product})}"/>
 </thlogic>

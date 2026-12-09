@@ -66,7 +66,7 @@ public class IconsController {
                 .map(icon -> new IconSlotView(icon.key(), icon.url(), present.contains(icon)))
                 .toList();
         model.addAttribute("slots", slots);
-        model.addAttribute("maxKb", icons.maxBytes() / 1024);
+        model.addAttribute("maxSize", mx.quest.runway.web.UploadLimits.describe(icons.maxBytes()));
         model.addAttribute("cb", System.currentTimeMillis()); // preview cache-buster so a re-upload shows at once
         model.addAttribute("contentTemplate", "operator/admin/icons");
         model.addAttribute("pageTitleKey", "op.icons.title");

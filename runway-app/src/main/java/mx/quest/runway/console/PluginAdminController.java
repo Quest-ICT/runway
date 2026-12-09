@@ -43,9 +43,12 @@ public class PluginAdminController {
     private final PlatformAuthority platformAuthority;
     private final Restarter restarter;
     private final AppActivityLog activity;
+    private final mx.quest.runway.web.UploadLimits uploadLimits;
 
     public PluginAdminController(PluginAdminService plugins, PlatformAuthority platformAuthority,
-                                 Restarter restarter, AppActivityLog activity) {
+                                 Restarter restarter, AppActivityLog activity,
+                                 mx.quest.runway.web.UploadLimits uploadLimits) {
+        this.uploadLimits = uploadLimits;
         this.plugins = plugins;
         this.platformAuthority = platformAuthority;
         this.restarter = restarter;
@@ -67,6 +70,11 @@ public class PluginAdminController {
         platformAuthority.require(authentication);
         if (file == null || file.isEmpty()) {
             redirect.addFlashAttribute("error", "No file was uploaded.");
+            return "redirect:/__app/plugins";
+        }
+        if (mx.quest.runway.web.UploadLimits.over(file.getSize(), uploadLimits.pluginBytes())) {
+            redirect.addFlashAttribute("error", "Install failed: the file is too large; this upload accepts at most "
+                    + mx.quest.runway.web.UploadLimits.describe(uploadLimits.pluginBytes()) + ".");
             return "redirect:/__app/plugins";
         }
         try (InputStream in = file.getInputStream()) {

@@ -21,7 +21,7 @@ The product comes from a provider plugin — [`database-postgresql`](../database
 (host, account, password, TLS) on its own settings page; every statement Runway runs is written here. This plugin's
 settings are the provider choice (`auto`: the one installed), the namespace and the limits.
 
-- **Plugin id:** `database` (v`2.0.0`) — install folder `external/plugins/database/`
+- **Plugin id:** `database` (v`2.0.1`) — install folder `external/plugins/database/`
 - **Requires:** Runway with SPI `1.2.0` or later (Runway 1.2.0; `requiresSpi: ">=1.2.0"`) and one provider plugin
   2.0.0 or later
 - **Bundles:** HikariCP `7.0.2` (Apache-2.0) in `lib/`; its license is in `THIRD-PARTY-NOTICES`

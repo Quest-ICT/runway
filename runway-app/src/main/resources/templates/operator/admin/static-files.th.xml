@@ -53,7 +53,7 @@
     <attr sel="#sf-udir" th:attr="value=${folder}"/>
     <attr sel="#sf-replace-label" th:text="#{op.static.replace}"/>
     <attr sel="#sf-upload" th:text="#{op.static.upload}"/>
-    <attr sel="#sf-upload-hint" th:text="#{op.static.upload.hint(${maxMiB}, ${allowedTypes})}"/>
+    <attr sel="#sf-upload-hint" th:text="#{op.static.upload.hint(${maxSize}, ${allowedTypes})}"/>
     <attr sel="#sf-l-folder" th:text="#{op.static.folder.title}"/>
     <attr sel="#sf-fcsrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>

@@ -63,6 +63,7 @@ sets a different value, both are shown.
 | Key | Type | Default |
 |---|---|---|
 | `max-entry-bytes` | long (bytes) | `268435456` (256 MiB) |
+| `max-upload-bytes` | long (bytes, `@Value`) | `0`: the `spring.servlet.multipart.max-file-size` limit (since 1.3.0) |
 | `offsite-dir` | string (path) | _(blank — off)_ |
 | `retention.max-age-days` | int | `0` (no age limit) |
 | `retention.max-count` | int | `30` |
@@ -166,6 +167,19 @@ Raise `max-form-bytes` only for a plugin whose anonymous forms or uploads really
 multipart upload to a kernel path is the exception: it is parsed to temporary files before security under
 `spring.servlet.multipart.max-request-size`.)
 
+**Console uploads (since 1.3.0).** Each kind of console upload has its own limit, read via `@Value`:
+`runway.backups.max-upload-bytes`, `runway.plugins.max-upload-bytes` and `runway.site-templates.max-upload-bytes`
+(`0`, the default, follows `spring.servlet.multipart.max-file-size`, so a server that raised only the multipart keys
+keeps what it had), and `runway.static-files.max-file-bytes`, `runway.documents.max-file-bytes` and
+`runway.icons.max-file-bytes` (today's per-file limits). Runway raises both multipart limits to the largest of
+these, so one kind's key is enough on its own; an upload over its kind's limit is refused with the limit named.
+
+**`runway.documents.*`** (read via `@Value`)
+
+| Key | Type | Default |
+|---|---|---|
+| `max-file-bytes` | long (bytes) | `26214400` (25 MiB): one file on a site's Documents screen (since 1.3.0) |
+
 **`runway.health.*`** — the per-site `/__health` probe
 
 | Key | Type | Default |
@@ -186,6 +200,12 @@ multipart upload to a kernel path is the exception: it is parsed to temporary fi
 
 There is no `no-store` key: the editor preview and error responses are always `no-store`. A file that sets it
 starts normally; the key is ignored.
+
+**`runway.icons.*`** (read via `@Value`)
+
+| Key | Type | Default |
+|---|---|---|
+| `max-file-bytes` | long (bytes) | `262144` (256 KiB): one icon on a site's Icons screen (since 1.3.0) |
 
 **`runway.i18n.*`**
 
@@ -227,6 +247,7 @@ starts normally; the key is ignored.
 |---|---|---|
 | `root` | path (read from the environment before startup) | _(blank — `<external>/plugins`)_; the loader and the console's install/uninstall/enable/disable resolve it by one shared rule, so both always use the same folder |
 | `max-entry-bytes` | long (bytes, `@Value`) | `134217728` (128 MiB) |
+| `max-upload-bytes` | long (bytes, `@Value`) | `0`: the `spring.servlet.multipart.max-file-size` limit (since 1.3.0) |
 | `site-files.max-write-bytes` | long (bytes, `@Value`) | `16777216` (16 MiB): the largest single write (and whole-file read) a plugin makes in its per-site subtree through `PluginSiteFiles` |
 
 **`runway.protect.*`** — the kernel's edge-rejection logging
@@ -248,6 +269,8 @@ starts normally; the key is ignored.
 | Key | Type | Default |
 |---|---|---|
 | `min-request-data-rate` | long, bytes per second | `4096` (`0` = off) |
+| `max-form-content-bytes` | int (bytes, `@Value`) | `16777216` (16 MiB): a signed-in caller's form body (since 1.3.0) |
+| `max-form-keys` | int (`@Value`) | `100000`: the fields in one form (since 1.3.0) |
 
 **`runway.reload.*`** — `/__reload/**`
 
@@ -265,6 +288,20 @@ starts normally; the key is ignored.
 | `max-concurrent-hashes` | int | `8` |
 | `acquire-timeout-millis` | long (ms) | `2000` |
 | `secret-key` | string (secret) | _(blank)_; set by the installer as `RUNWAY_SECURITY_SECRET_KEY` |
+
+**`runway.site-templates.*`** (read via `@Value`)
+
+| Key | Type | Default |
+|---|---|---|
+| `max-entry-bytes` | long (bytes) | `8388608` (8 MiB): one file inside a template zip being imported (since 1.3.0) |
+| `max-upload-bytes` | long (bytes) | `0`: the `spring.servlet.multipart.max-file-size` limit (since 1.3.0) |
+
+**`runway.static-files.*`** (read via `@Value`)
+
+| Key | Type | Default |
+|---|---|---|
+| `default-max-bytes` | long (bytes) | `0` (unlimited): each site's storage for its static files and documents, unless the Sites screen sets its own |
+| `max-file-bytes` | long (bytes) | `26214400` (25 MiB): one file on a site's Static files screen (since 1.3.0) |
 
 **`runway.storage.*`**
 

@@ -35,8 +35,10 @@ class SiteTemplatesControllerTest {
         catalog = new SeedTemplateStore(layout, new YamlStore());
         var activityProps = new mx.quest.runway.log.AppActivityLogProperties();
         activityProps.setEnabled(false); // no audit side effects in this unit test
+        var multipart = new org.springframework.boot.servlet.autoconfigure.MultipartProperties();
+        multipart.setMaxFileSize(org.springframework.util.unit.DataSize.ofMegabytes(256));
         return new SiteTemplatesController(catalog, new mx.quest.runway.log.AppActivityLog(layout, activityProps),
-                operatorMessages());
+                operatorMessages(), new mx.quest.runway.web.UploadLimits(multipart, 0, 0, 0, 0, 0, 0));
     }
 
     /** The console's own bundles, as the running server reads them. */

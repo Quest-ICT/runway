@@ -18,7 +18,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * cap ({@code runway.endpoints.max-form-bytes}, 256 KiB by default).
  *
  * <h2>Why</h2>
- * The container's own form limit is 16 MiB ({@code JettyFormLimitsConfig}: the Messages editor's no-JS fallback posts
+ * The container's own form limit is 16 MiB by default ({@code JettyFormLimitsConfig}: the Messages editor's no-JS fallback posts
  * a whole site's message grid as one form), and the first reader of a form body is the CSRF check, which looks for
  * the {@code _csrf} field with {@code getParameter()} <em>before</em> authorization. So any visitor could make the
  * server parse a 16 MiB form on any path — {@code POST /login} of either realm, {@code /setup}, the password-recovery

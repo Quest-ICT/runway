@@ -67,10 +67,13 @@ class TenantBackupsScreenTest {
 
     private static final String PW = "Backups-Screen-7";
     private static Path external;
+    /** runway.backups.max-upload-bytes for this context; every real backup here is far smaller. */
+    private static final int UPLOAD_LIMIT = 2 * 1024 * 1024;
 
     @DynamicPropertySource
     static void config(DynamicPropertyRegistry registry) throws IOException {
         external = Files.createTempDirectory("runway-b2");
+        registry.add("runway.backups.max-upload-bytes", () -> String.valueOf(UPLOAD_LIMIT));
         StorageProperties props = new StorageProperties();
         props.setExternal(external);
         StorageLayout layout = StorageLayout.from(props);
@@ -266,6 +269,23 @@ class TenantBackupsScreenTest {
                         .session(admin).with(csrf()))
                 .andExpect(flash().attributeExists("error"));
         verify(siteLog, never()).audit(anyString(), anyString(), startsWith("backup."), anyString());
+        verify(siteLog, never()).audit(anyString(), anyString(), eq("site.restored"), anyString());
+    }
+
+    /** A backup over runway.backups.max-upload-bytes is refused before it is read, with the limit named. */
+    @Test
+    void aBackupOverItsUploadLimitIsRefusedWithTheLimit() throws Exception {
+        MockHttpSession admin = sessionFor("admin");
+        Path home = external.resolve("sites").resolve("acme").resolve("templates").resolve("home.html");
+        String before = Files.readString(home, StandardCharsets.UTF_8);
+        clearInvocations(siteLog);
+        mvc.perform(multipart("/__admin/backups/restore")
+                        .file(new MockMultipartFile("file", "big.zip", "application/zip",
+                                new byte[UPLOAD_LIMIT + 1]))
+                        .session(admin).with(csrf()))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", Matchers.containsString("at most 2 MB")));
+        assertEquals(before, Files.readString(home, StandardCharsets.UTF_8), "the site was not replaced");
         verify(siteLog, never()).audit(anyString(), anyString(), eq("site.restored"), anyString());
     }
 

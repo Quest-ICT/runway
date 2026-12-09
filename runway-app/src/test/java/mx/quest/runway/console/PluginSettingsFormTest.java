@@ -238,6 +238,46 @@ class PluginSettingsFormTest {
     }
 
     @Test
+    void aPluginUploadedSinceTheLastRestartGetsItsPageWithoutItsPanel(
+            @Autowired mx.quest.runway.plugin.PluginAdminService plugins) throws Exception {
+        // Uploaded after this boot, so not loaded: its admin-app.html is on disk, but the template resolver only
+        // resolves a running plugin's templates. The page used to fail with a 500 ("no loaded plugin 'late' to
+        // resolve its template"); it must render the form and say where the panel went.
+        Path late = Files.createDirectories(external.resolve("plugins").resolve("late"));
+        try {
+            Files.writeString(late.resolve("plugin.yml"), """
+                    id: late
+                    name: Late
+                    version: 1.0.0
+                    settings:
+                      - { key: host, type: string }
+                    """);
+            Path templates = Files.createDirectories(late.resolve("templates"));
+            Files.writeString(templates.resolve("admin-app.html"), "<div>LATE-PANEL-MARKER</div>");
+            Files.writeString(templates.resolve("admin.html"), "<div>LATE-SITE-PANEL-MARKER</div>");
+
+            assertFalse(plugins.hasAppAdminFragment("late"), "a plugin not running has no renderable panel");
+            assertFalse(plugins.hasAdminFragment("late"));
+            assertTrue(plugins.adminFragmentNotRunning("late", true));
+            assertTrue(plugins.adminFragmentNotRunning("late", false));
+            assertFalse(plugins.adminFragmentNotRunning("demo", true), "a running plugin's panel renders");
+            assertFalse(plugins.adminFragmentNotRunning("grouped", true), "no panel shipped, nothing to explain");
+
+            String html = mvc.perform(get("/__app/plugins/late/settings").session(sessionFor("admin")))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            assertTrue(html.contains("name=\"host\""), "the generic form renders: " + html);
+            assertFalse(html.contains("LATE-PANEL-MARKER"));
+            assertTrue(html.contains("id=\"st-admin-not-running\""), html);
+            assertTrue(html.contains("appears here once the plugin is running"), html);
+            String running = mvc.perform(get("/__app/plugins/demo/settings").session(sessionFor("admin")))
+                    .andReturn().getResponse().getContentAsString();
+            assertFalse(running.contains("id=\"st-admin-not-running\""), "no notice where the panel renders");
+        } finally {
+            org.springframework.util.FileSystemUtils.deleteRecursively(late);
+        }
+    }
+
+    @Test
     void aNonMasterOperatorIsDenied() throws Exception {
         MockHttpSession op = sessionFor("operator");
         mvc.perform(get("/__app/plugins/demo/settings").session(op)).andExpect(status().isForbidden());

@@ -32,8 +32,10 @@ import org.springframework.stereotype.Service;
 @Service
 public class DocumentService {
 
+    /** The key for the per-document ceiling, in bytes. */
+    public static final String MAX_DOC_BYTES_KEY = "runway.documents.max-file-bytes";
     /** A generous per-document ceiling — large enough for real downloads, bounded so an upload can't run away. */
-    public static final long MAX_DOC_BYTES = 25L * 1024 * 1024;
+    public static final long DEFAULT_MAX_DOC_BYTES = 25L * 1024 * 1024;
 
     private static final String DOC_SUBTREE = "static/doc";
     private static final String STATE_FILE = "doc-state.yml";
@@ -43,13 +45,27 @@ public class DocumentService {
     private final StorageLayout layout;
     private final YamlStore yaml;
     private final SiteStorageCeilings ceilings;
+    private final long maxDocBytes;
     private final StoreCache<String, Set<String>> disabledCache = new StoreCache<>(256);
 
     public DocumentService(SiteFileStore files, StorageLayout layout, YamlStore yaml, SiteStorageCeilings ceilings) {
+        this(files, layout, yaml, ceilings, DEFAULT_MAX_DOC_BYTES);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public DocumentService(SiteFileStore files, StorageLayout layout, YamlStore yaml, SiteStorageCeilings ceilings,
+            @org.springframework.beans.factory.annotation.Value("${" + MAX_DOC_BYTES_KEY + ":"
+                    + DEFAULT_MAX_DOC_BYTES + "}") long maxDocBytes) {
         this.files = files;
         this.layout = layout;
         this.yaml = yaml;
         this.ceilings = ceilings;
+        this.maxDocBytes = maxDocBytes > 0 ? maxDocBytes : DEFAULT_MAX_DOC_BYTES;
+    }
+
+    /** The per-document ceiling, in bytes ({@value #MAX_DOC_BYTES_KEY}). */
+    public long maxDocBytes() {
+        return maxDocBytes;
     }
 
     /** One document in the listing: its path under {@code doc/}, size in bytes, and whether it is disabled. */
@@ -85,7 +101,7 @@ public class DocumentService {
     /**
      * Stores an uploaded document under {@code doc/} using a sanitized <em>leaf</em> filename.
      *
-     * @throws IllegalArgumentException if the filename is unusable or the upload exceeds {@link #MAX_DOC_BYTES}
+     * @throws IllegalArgumentException if the filename is unusable or the upload exceeds {@link #maxDocBytes()}
      * @throws SiteStorageCeilings.OverCeiling if it would take the site's files over their storage ceiling (a
      *                                         document lives in {@code static/}, so it counts like a static file)
      * @throws IOException              if the write fails
@@ -93,7 +109,7 @@ public class DocumentService {
     public void add(String siteId, String filename, byte[] bytes) throws IOException {
         String rel = DOC_SUBTREE + "/" + UploadNames.safeLeaf(filename);
         ceilings.write(siteId, bytes.length, () -> files.size(siteId, rel),
-                () -> files.write(siteId, rel, bytes, MAX_DOC_BYTES));
+                () -> files.write(siteId, rel, bytes, maxDocBytes));
     }
 
     /** Deletes a document and clears any disabled flag on it. */

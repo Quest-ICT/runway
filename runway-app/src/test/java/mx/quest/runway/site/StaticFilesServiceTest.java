@@ -66,7 +66,7 @@ class StaticFilesServiceTest {
             assertThrows(StaticFilesService.Refused.class,
                     () -> service.upload("acme", "", name, bytes("x"), false), name);
         }
-        byte[] big = new byte[(int) StaticFilesService.MAX_FILE_BYTES + 1];
+        byte[] big = new byte[(int) StaticFilesService.DEFAULT_MAX_FILE_BYTES + 1];
         assertEquals("tooLarge", assertThrows(StaticFilesService.Refused.class,
                 () -> service.upload("acme", "", "big.png", big, false)).code());
     }

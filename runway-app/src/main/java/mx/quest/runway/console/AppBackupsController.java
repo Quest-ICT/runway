@@ -47,6 +47,7 @@ public class AppBackupsController {
     private final BackupService backups;
     private final PlatformAuthority platformAuthority;
     private final MessageSource messages;
+    private final mx.quest.runway.web.UploadLimits uploadLimits;
     private final AppActivityLog activity;
 
     private final mx.quest.runway.backup.BackupProperties policy;
@@ -55,7 +56,9 @@ public class AppBackupsController {
     public AppBackupsController(SiteStore sites, BackupService backups, PlatformAuthority platformAuthority,
                                @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                AppActivityLog activity, mx.quest.runway.backup.BackupProperties policy,
-                               mx.quest.runway.platform.PlatformSettingsStore platform) {
+                               mx.quest.runway.platform.PlatformSettingsStore platform,
+                               mx.quest.runway.web.UploadLimits uploadLimits) {
+        this.uploadLimits = uploadLimits;
         this.platform = platform;
         this.policy = policy;
         this.sites = sites;
@@ -156,6 +159,10 @@ public class AppBackupsController {
             redirect.addFlashAttribute("error", message("op.appbackups.noFile", "Choose a backup file."));
             return "redirect:/__app/backups";
         }
+        if (mx.quest.runway.web.UploadLimits.over(file.getSize(), uploadLimits.backupBytes())) {
+            redirect.addFlashAttribute("error", tooLarge(uploadLimits.backupBytes()));
+            return "redirect:/__app/backups";
+        }
         try (InputStream in = file.getInputStream()) {
             backups.restore(siteId, in);
             activity.record(authentication.getName(), "site.restored", siteId + " (upload)");
@@ -209,6 +216,10 @@ public class AppBackupsController {
             redirect.addFlashAttribute("error", message("op.appbackups.noFile", "Choose a backup file."));
             return "redirect:/__app/backups";
         }
+        if (mx.quest.runway.web.UploadLimits.over(file.getSize(), uploadLimits.backupBytes())) {
+            redirect.addFlashAttribute("error", tooLarge(uploadLimits.backupBytes()));
+            return "redirect:/__app/backups";
+        }
         try {
             // Checked here first so a bad or claimed host is reported as such, not as an unusable site id (the
             // service checks again under the host lock when it saves).
@@ -252,5 +263,13 @@ public class AppBackupsController {
         return messages.getMessage("op.appbackups.newerFormat", new Object[] {e.found(), e.supported()},
                 "This backup was made by a newer version of Runway. Upgrade Runway, then restore it.",
                 LocaleContextHolder.getLocale());
+    }
+
+    /** The refusal for an upload over its kind's limit, in the console's language. */
+    private String tooLarge(long limit) {
+        String size = mx.quest.runway.web.UploadLimits.describe(limit);
+        return messages.getMessage("op.upload.tooLarge", new Object[] {size},
+                "The file is too large: this upload accepts at most " + size + ".",
+                org.springframework.context.i18n.LocaleContextHolder.getLocale());
     }
 }

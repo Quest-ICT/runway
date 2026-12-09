@@ -731,7 +731,7 @@ from the configuration metadata shipped in the jar.
 | `server.error.whitelabel.enabled` | `false` | Runway serves its own error pages; the Spring whitelabel page is disabled. |
 | `spring.config.import` | `optional:file:external/application.yml` | Loads your external override above the classpath defaults. |
 | `spring.web.resources.add-mappings` | `false` | The page controller owns the catch-all `/**`; Boot's default static `/**` mapping is off so it can never shadow a page. |
-| `spring.servlet.multipart.max-file-size` / `max-request-size` | `256MB` | The largest upload the platform accepts is a site backup zip (restore-from-upload); the 1 MB Boot default would reject any real backup. |
+| `spring.servlet.multipart.max-file-size` / `max-request-size` | `256MB` | The shared upload limit: a backup to restore, a plugin or a site template takes it unless its own key (`runway.backups.max-upload-bytes`, `runway.plugins.max-upload-bytes`, `runway.site-templates.max-upload-bytes`) is set. Runway raises both to the largest upload limit set, so one kind's key is enough. The 1 MB Boot default would reject any real backup. All upload keys: SETTINGS-REFERENCE.md, *Request limits*. |
 | `spring.security.filter.order` | `100` | Runs Spring Security's chain **after** the multi-tenancy filters, so a chain can read the bound site — required for tenant isolation. Do not lower it. |
 | `spring.task.scheduling.pool.size` | `4` | Threads in the **one** scheduler pool every periodic task runs on: automatic backups (when enabled, §13) and plugins' scheduled work. Scheduling is always on. Four, so a long nightly backup cannot hold up short plugin jobs; threads start only as tasks are scheduled, so an idle pool costs nothing. Raise it only if a thread dump shows every `runway-scheduler-*` thread busy. |
 | `spring.task.scheduling.thread-name-prefix` | `runway-scheduler-` | Names those threads, so they are recognisable in a thread dump (`jcmd <pid> Thread.print`). |
@@ -1796,7 +1796,7 @@ open to any signed-in operator.
 
 **Install / upgrade.** On **Plugins**, use *Upload* to install a plugin package; upgrading is the
 same action with a newer package. Uploading larger than 1 MB is fine — the platform accepts up to
-256 MB (**§8**). Then click the **restart** action (or `systemctl restart runway`) to apply. Confirm:
+256 MB by default (`runway.plugins.max-upload-bytes`, **§8**). Then click the **restart** action (or `systemctl restart runway`) to apply. Confirm:
 the row's badge reads **Loaded** after the restart. Each file inside the package may unpack to at most
 `runway.plugins.max-entry-bytes` (128 MiB by default; **Plugins → Settings**, applies after a restart): a guard
 against a small archive that expands to fill the disk. A larger file stops the upload with *"Install failed: a zip
@@ -1970,17 +1970,22 @@ reason, and Runway runs normally.
    Database — PostgreSQL → Settings**, or **Database — MariaDB**), or in its settings file (*Setting it up without the
    console*, below). The database plugin's own page (**Plugins → Database → Settings**) needs a change only when both
    providers are installed, or for the namespace and the limits. Settings take effect on the next restart.
-4. **Test them**: on **Plugins → Database → Settings**, below the form, **Connection tests** → **Test the saved
-   PostgreSQL settings** (or MariaDB) connects once with what is saved and changes nothing. The answer is one of those
-   in *When it does not connect*, below.
-5. **Restart once.** Runway starts without waiting for the database, then connects on its own thread.
-6. **Check**: **Settings → Database** says *Connected* and shows the server's version; the server log has one line
-   `database: connected to … (postgresql), namespace 'rw'` (or `mariadb`). If it says anything else, see *When it
-   does not connect*, below.
-7. **Try it** (with the guestbook): place `<div id="guestbook" data-widget="guestbook/main"></div>` on a page of a
+4. **Restart once.** Runway starts without waiting for the database, then connects on its own thread. The restart
+   is also what loads the plugins: until then, the database plugin's settings page shows its form but not its
+   **Connection tests**, and says that its panel appears once the plugin is running.
+5. **Check**: **Settings → Database** says *Connected* and shows the server's version; the server log has one line
+   `database: connected to … (postgresql), namespace 'rw'` (or `mariadb`). On **Plugins → Database → Settings**,
+   below the form, **Connection tests** → **Test the saved PostgreSQL settings** (or MariaDB) says *Connected* too. If
+   anything says otherwise, see *When it does not connect*, below.
+6. **Try it** (with the guestbook): place `<div id="guestbook" data-widget="guestbook/main"></div>` on a page of a
    site, sign the guestbook as a visitor, and the site's schema appears on the server (`rw_s_<site>_<n>`); the entries
    are managed under **Guestbook** in that site's console (the site superadmin has it; anyone else needs the
    guestbook's *manage* permission, granted on **Permissions**).
+
+**Changing the settings later.** Once the database plugin is running, test a change *before* the restart that
+applies it: save it on the provider's page, then **Test the saved … settings** connects once with the new values,
+while **Test the running connection** still uses the ones Runway started with. The two answer the same until a change
+is saved. Restart only when the saved settings connect.
 
 **Setting it up without the console.** The server's settings live in the provider's file,
 `external/plugin-settings/database-postgresql.yml` (or `database-mariadb.yml`), nested under
@@ -2021,8 +2026,8 @@ encrypted with the platform secret key, not with anything tied to the file. **Mo
 Database plugin's settings form**: a save writes only the settings the form has, so it removes the old server keys
 from `database.yml`, encrypted password included (if that happens, type the settings on the provider's page). Or retype the settings on the provider's
 page and delete the old keys. Install the 2.0.0 versions of all three plugins together; a 1.x provider with
-database 2.0.0 gives *No provider: the database-postgresql plugin is older than 2.0.0*. Then test (step 4 above)
-and restart.
+database 2.0.0 gives *No provider: the database-postgresql plugin is older than 2.0.0*. Then restart and check
+(step 5 above).
 
 **What Runway creates.** Every name starts with the **namespace** (setting `namespace`, default `rw`):
 
@@ -2349,8 +2354,8 @@ first), and a plugin route read 10 MiB before its handler decided access. The ke
 a kilobyte, so the cap never touches them; raise it only for a plugin whose public forms carry more. The log line
 `… refused before sign-in: the body … over the N-byte cap` names each refusal. **One exception:** a
 `multipart/form-data` upload to a kernel path is parsed before security — streamed to temporary files, not held in
-memory — under `spring.servlet.multipart.max-request-size` (256 MB, sized for a backup restore upload); it is bounded,
-but not by this cap.
+memory — under `spring.servlet.multipart.max-request-size` (256 MB by default, sized for a backup restore upload, and raised
+to the largest upload limit set); it is bounded, but not by this cap.
 
 **Bandwidth quota (kernel, active now).** Independent of that plugin, you can cap a site's **outbound**
 traffic over a rolling 30 days. There are two levels, and `0` means no cap at either:
@@ -2780,6 +2785,23 @@ falls back to the 256 MiB default rather than rejecting every entry. A site's **
 to a restore: a backup whose files are over the site's limit restores whole, and the site's Static files screen then
 says it is over, so only new uploads wait. A site created from a backup has the platform default limit until you set
 its own (the limit lives in `platform.yml`, not in the backup).
+
+**Restoring a backup larger than 256 MB.** An uploaded backup may be at most 256 MB by default, on both the site
+console and `/__app/backups`. Raise it with **Largest backup to restore** (`runway.backups.max-upload-bytes`,
+Settings → Server settings, *Request limits*) and restart; that key alone is enough, since Runway raises the
+multipart limit to match. An upload over the limit is refused with the limit named. Before a large restore, check
+two things on the server:
+
+- **Temporary space.** The upload is written to the JVM's temporary folder while it arrives. The shipped unit has
+  `PrivateTmp=true`, so that is a private folder under the host's `/tmp`. Where `/tmp` is a `tmpfs`, the upload
+  takes that much memory; point `spring.servlet.multipart.location` (in `external/application.yml`) at a folder on
+  disk to avoid it.
+- **Staging space.** The restore unpacks the archive next to the live site before it swaps it in, so the data disk
+  needs room for the unpacked site as well.
+
+A single file inside the backup over 256 MiB also needs `max-entry-bytes` (above) raised. A slow connection is not a
+problem in itself: the request is refused as too slow only below `runway.http.min-request-data-rate` (4 KiB per
+second by default).
 
 ## 14. Monitoring & metrics
 

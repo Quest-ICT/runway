@@ -35,6 +35,10 @@
 
     <!-- The plugin's optional admin fragment, pulled from its own namespace (only when it ships one). A
          conditional fragment expression, not th:if — th:replace outranks th:if on the same element. -->
+    <!-- A plugin that ships a panel but is not running this boot (uploaded since the last restart, or blocked):
+         its templates cannot resolve, so the page says where the panel went instead of failing. -->
+    <attr sel="#st-admin-not-running" th:if="${adminFragmentNotRunning != null}"
+          th:text="#{op.settings.adminNotRunning}"/>
     <attr sel="#st-admin-fragment" th:replace="${adminFragment != null} ? ~{${adminFragment}} : ~{}"/>
 
     <!-- The section index appears once a form has three or more titled sections; each link targets the id its

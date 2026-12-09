@@ -12,7 +12,7 @@
     <attr sel="#ic-gen-btn" th:text="#{op.icons.gen.btn}"/>
 
     <attr sel="#ic-l-icons" th:text="#{op.icons.icons}"/>
-    <attr sel="#ic-hint" th:text="#{op.icons.hint(${maxKb})}"/>
+    <attr sel="#ic-hint" th:text="#{op.icons.hint(${maxSize})}"/>
 
     <attr sel="#ic-row" th:each="slot : ${slots}" th:id="${null}"/>
     <attr sel="#ic-row//.ic-preview" th:if="${slot.present()}"

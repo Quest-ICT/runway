@@ -115,6 +115,8 @@ public class TenantPluginSettingsController {
         // A plugin's optional status/actions panel, rendered below the form from its own namespace.
         if (plugins.hasAdminFragment(id)) {
             model.addAttribute("adminFragment", "__plugin__/" + id + "/admin");
+        } else if (plugins.adminFragmentNotRunning(id, false)) {
+            model.addAttribute("adminFragmentNotRunning", true);
         }
         model.addAttribute("contentTemplate", "operator/plugin-settings");
         model.addAttribute("pageTitleKey", "op.settings.title");

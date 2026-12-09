@@ -21,6 +21,8 @@
             <input class="db-csrf" type="hidden" name="_csrf" value="">
             <button type="submit" class="btn btn-outline-primary" id="db-test-running">Test the running
                 connection</button>
+            <div class="form-text" id="db-test-running-hint">The connection in use now, made with the settings
+                Runway started with.</div>
         </form>
 
         <p class="text-secondary mb-2" id="db-none">No provider plugin is installed: install database-postgresql or
@@ -33,5 +35,7 @@
             </form>
             <a class="ms-2 db-provider-link" href="#">Edit them</a>
         </div>
+        <div class="form-text" id="db-test-saved-hint">Connects once with the settings saved on the provider's page,
+            the ones the next restart applies. Until a change is saved, both tests use the same settings.</div>
     </div>
 </div>

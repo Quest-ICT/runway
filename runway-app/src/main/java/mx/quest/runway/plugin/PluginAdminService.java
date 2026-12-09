@@ -47,6 +47,9 @@ public class PluginAdminService {
 
     private static final Logger log = LoggerFactory.getLogger(PluginAdminService.class);
     private static final String DESCRIPTOR = "plugin.yml";
+    private static final String TEMPLATES = "templates";
+    private static final String ADMIN_FRAGMENT = "admin.html";
+    private static final String APP_ADMIN_FRAGMENT = "admin-app.html";
 
     private final StorageLayout layout;
     private final RunningPlugins runningPlugins;
@@ -201,9 +204,10 @@ public class PluginAdminService {
      * Whether the plugin ships an <b>admin fragment</b> ({@code templates/admin.html}) — the optional
      * status/actions panel the console renders below the plugin's per-tenant settings form (fed by the plugin's
      * own beans via {@code __plugin__/<id>/admin}). Convention over a descriptor key; the id is traversal-safe.
+     * Only a plugin running this boot counts: see {@link #adminFragmentNotRunning} for one that is not yet.
      */
     public boolean hasAdminFragment(String id) {
-        return Files.isRegularFile(layout.pluginDir(id).resolve("templates").resolve("admin.html"));
+        return runningPluginShips(id, ADMIN_FRAGMENT);
     }
 
     /**
@@ -213,10 +217,38 @@ public class PluginAdminService {
      * tenant-oriented (it renders on the per-site settings page), so the app page must key off a distinct file —
      * otherwise a plugin's per-tenant panel would leak into the application console (and, for a security plugin like
      * {@code protection}, its app-level operator-login config would render on a tenant route). Convention over a
-     * descriptor key; the id is traversal-safe.
+     * descriptor key; the id is traversal-safe. Only a plugin running this boot counts, as for {@link #hasAdminFragment}.
      */
     public boolean hasAppAdminFragment(String id) {
-        return Files.isRegularFile(layout.pluginDir(id).resolve("templates").resolve("admin-app.html"));
+        return runningPluginShips(id, APP_ADMIN_FRAGMENT);
+    }
+
+    /**
+     * Whether the installed plugin {@code id} ships an admin fragment ({@code admin-app.html} when {@code appRealm},
+     * else {@code admin.html}) that cannot render because the plugin is not running this boot: uploaded or updated
+     * since the last restart, disabled, or blocked. The settings page then says where its panel went instead of
+     * leaving a gap. Both answers are false for a plugin that ships no such fragment.
+     */
+    public boolean adminFragmentNotRunning(String id, boolean appRealm) {
+        String file = appRealm ? APP_ADMIN_FRAGMENT : ADMIN_FRAGMENT;
+        return Files.isRegularFile(layout.pluginDir(id).resolve(TEMPLATES).resolve(file))
+                && !runningPluginShips(id, file);
+    }
+
+    /**
+     * Whether the RUNNING plugin {@code id} has {@code templates/<file>} in its install dir. A fragment renders
+     * through {@code PluginTemplateResolver}, which resolves only a loaded plugin's templates, so a file on disk is
+     * not enough: a plugin uploaded but not yet loaded (the next restart loads it) would otherwise fail the whole
+     * settings page. The id is checked traversal-safe first.
+     */
+    private boolean runningPluginShips(String id, String file) {
+        layout.pluginDir(id); // throws on an unsafe id
+        for (LoadedPlugin plugin : runningPlugins.installed()) {
+            if (plugin.id().equals(id)) {
+                return Files.isRegularFile(plugin.installDir().resolve(TEMPLATES).resolve(file));
+            }
+        }
+        return false;
     }
 
     /**

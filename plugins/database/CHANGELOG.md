@@ -2,6 +2,14 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [2.0.1] — 2026-12-08
+
+### Changed
+
+- The connection tests on the settings page each have a one-line hint: *Test the running connection* checks the
+  connection in use, made with the settings Runway started with; *Test the saved … settings* connects once with what
+  is saved on the provider's page, which the next restart applies. They give the same answer until a change is saved.
+
 ## [2.0.0] — 2026-10-30
 
 The server's settings move to the provider plugins, and the connection tests move to this plugin's settings page.

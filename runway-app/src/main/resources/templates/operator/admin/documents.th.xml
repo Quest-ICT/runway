@@ -6,7 +6,7 @@
     <attr sel="#dc-heading" th:text="#{op.documents.heading}"/>
 
     <attr sel="#dc-l-upload" th:text="#{op.documents.upload}"/>
-    <attr sel="#dc-upload-hint" th:text="#{op.documents.upload.hint(${maxMb})}"/>
+    <attr sel="#dc-upload-hint" th:text="#{op.documents.upload.hint(${maxSize})}"/>
     <attr sel="#dc-ucsrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#dc-upload" th:text="#{op.documents.uploadBtn}"/>

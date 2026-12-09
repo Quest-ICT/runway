@@ -56,7 +56,7 @@ class SiteIconTest {
     @Test
     void anOversizeIconIsRejected() {
         assertThrows(IllegalArgumentException.class,
-                () -> service.store("acme", SiteIcon.ICON_512, new byte[(int) SiteIconService.MAX_ICON_BYTES + 1]));
+                () -> service.store("acme", SiteIcon.ICON_512, new byte[(int) SiteIconService.DEFAULT_MAX_ICON_BYTES + 1]));
     }
 
     @Test

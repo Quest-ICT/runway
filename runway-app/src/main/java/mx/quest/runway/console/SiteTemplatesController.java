@@ -40,9 +40,12 @@ public class SiteTemplatesController {
     private final SeedTemplateStore catalog;
     private final AppActivityLog activity;
     private final MessageSource messages;
+    private final mx.quest.runway.web.UploadLimits uploadLimits;
 
     public SiteTemplatesController(SeedTemplateStore catalog, AppActivityLog activity,
-                                   @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+                                   @Qualifier("operatorAwareMessageSource") MessageSource messages,
+                                   mx.quest.runway.web.UploadLimits uploadLimits) {
+        this.uploadLimits = uploadLimits;
         this.messages = messages;
         this.catalog = catalog;
         this.activity = activity;
@@ -81,6 +84,12 @@ public class SiteTemplatesController {
             if (file == null || file.isEmpty()) {
                 redirect.addFlashAttribute("error", message("op.sitetpl.flash.chooseZip",
                         "Choose a .zip file to import."));
+                return LIST;
+            }
+            if (mx.quest.runway.web.UploadLimits.over(file.getSize(), uploadLimits.siteTemplateBytes())) {
+                String size = mx.quest.runway.web.UploadLimits.describe(uploadLimits.siteTemplateBytes());
+                redirect.addFlashAttribute("error", message("op.upload.tooLarge",
+                        "The file is too large: this upload accepts at most " + size + ".", size));
                 return LIST;
             }
             catalog.importZip(id, name, description, file.getBytes());

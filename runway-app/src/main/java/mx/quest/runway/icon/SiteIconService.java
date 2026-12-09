@@ -23,14 +23,25 @@ import org.springframework.stereotype.Service;
 @Service
 public class SiteIconService {
 
+    /** The key for the per-icon ceiling, in bytes. */
+    public static final String MAX_ICON_BYTES_KEY = "runway.icons.max-file-bytes";
     /** Icons are tiny; a quarter-megabyte is generous and caps a hostile or accidental over-size upload. */
-    static final long MAX_ICON_BYTES = 256 * 1024;
+    public static final long DEFAULT_MAX_ICON_BYTES = 256L * 1024;
 
     private final SiteFileStore files;
+    private final long maxIconBytes;
     private final StoreCache<String, Set<SiteIcon>> presence = new StoreCache<>(512);
 
     public SiteIconService(SiteFileStore files) {
+        this(files, DEFAULT_MAX_ICON_BYTES);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SiteIconService(SiteFileStore files,
+            @org.springframework.beans.factory.annotation.Value("${" + MAX_ICON_BYTES_KEY + ":"
+                    + DEFAULT_MAX_ICON_BYTES + "}") long maxIconBytes) {
         this.files = files;
+        this.maxIconBytes = maxIconBytes > 0 ? maxIconBytes : DEFAULT_MAX_ICON_BYTES;
     }
 
     /** The slots this site has provided (cached) — for building manifest icons and head links. */
@@ -57,11 +68,11 @@ public class SiteIconService {
     /**
      * Stores {@code bytes} for {@code icon} on {@code siteId}.
      *
-     * @throws IllegalArgumentException if the upload exceeds {@link #MAX_ICON_BYTES}
+     * @throws IllegalArgumentException if the upload exceeds {@link #maxBytes()}
      * @throws IOException              if the write fails
      */
     public void store(String siteId, SiteIcon icon, byte[] bytes) throws IOException {
-        files.write(siteId, icon.storagePath(), bytes, MAX_ICON_BYTES);
+        files.write(siteId, icon.storagePath(), bytes, maxIconBytes);
         presence.invalidate(siteId);
     }
 
@@ -84,6 +95,6 @@ public class SiteIconService {
 
     /** The per-icon upload ceiling, in bytes (for the screen's client-side hint and server-side check). */
     public long maxBytes() {
-        return MAX_ICON_BYTES;
+        return maxIconBytes;
     }
 }

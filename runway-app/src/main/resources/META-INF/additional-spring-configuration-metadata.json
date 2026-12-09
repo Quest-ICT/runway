@@ -94,6 +94,60 @@
       "type": "java.util.List<java.lang.String>",
       "description": "The host names the operator console (/__app, /app/login, /app/logout, /app/forgot-password, /app/reset) answers on, compared without case and without the port. Every other host gets a plain 404 for those paths. Empty (the default): the console answers on the default site's host names and on host names that serve no site (the server's IP address, localhost), but not on a host name that serves any other site. Set only in external/application.yml: a wrong value locks the console, and the file is the way back in. Read at startup; each node reads its own.",
       "defaultValue": []
+    },
+    {
+      "name": "runway.backups.max-upload-bytes",
+      "type": "java.lang.Long",
+      "description": "The largest backup uploaded to restore a site or to create one, in bytes. 0 follows spring.servlet.multipart.max-file-size; the multipart limits are raised to the largest upload limit.",
+      "defaultValue": 0
+    },
+    {
+      "name": "runway.plugins.max-upload-bytes",
+      "type": "java.lang.Long",
+      "description": "The largest plugin package uploaded on Plugins, in bytes. 0 follows spring.servlet.multipart.max-file-size; the multipart limits are raised to the largest upload limit.",
+      "defaultValue": 0
+    },
+    {
+      "name": "runway.site-templates.max-upload-bytes",
+      "type": "java.lang.Long",
+      "description": "The largest site template zip imported on Site templates, in bytes. 0 follows spring.servlet.multipart.max-file-size; the multipart limits are raised to the largest upload limit.",
+      "defaultValue": 0
+    },
+    {
+      "name": "runway.site-templates.max-entry-bytes",
+      "type": "java.lang.Long",
+      "description": "Per-file decompression cap, in bytes, when importing a site template zip (zip-bomb guard). Default 8 MiB.",
+      "defaultValue": 8388608
+    },
+    {
+      "name": "runway.static-files.max-file-bytes",
+      "type": "java.lang.Long",
+      "description": "The largest file uploaded on a site's Static files screen, in bytes. Default 25 MiB.",
+      "defaultValue": 26214400
+    },
+    {
+      "name": "runway.documents.max-file-bytes",
+      "type": "java.lang.Long",
+      "description": "The largest file uploaded on a site's Documents screen, in bytes. Default 25 MiB.",
+      "defaultValue": 26214400
+    },
+    {
+      "name": "runway.icons.max-file-bytes",
+      "type": "java.lang.Long",
+      "description": "The largest icon uploaded on a site's Icons screen, in bytes. Default 256 KiB.",
+      "defaultValue": 262144
+    },
+    {
+      "name": "runway.http.max-form-content-bytes",
+      "type": "java.lang.Integer",
+      "description": "The largest form body (application/x-www-form-urlencoded) a signed-in caller may send, in bytes; before sign-in runway.endpoints.max-form-bytes applies. Default 16 MiB.",
+      "defaultValue": 16777216
+    },
+    {
+      "name": "runway.http.max-form-keys",
+      "type": "java.lang.Integer",
+      "description": "The most fields one form may have (the Messages editor posts a whole site's grid). Default 100000.",
+      "defaultValue": 100000
     }
   ]
 }

@@ -99,7 +99,7 @@ public class TenantStaticFilesController {
         model.addAttribute("crumbs", crumbs);
         model.addAttribute("rows", rows);
         model.addAttribute("inDocuments", StaticFilesService.isDocuments(folder));
-        model.addAttribute("maxMiB", StaticFilesService.MAX_FILE_BYTES >> 20);
+        model.addAttribute("maxSize", mx.quest.runway.web.UploadLimits.describe(staticFiles.maxFileBytes()));
         // What the site's files use and the ceiling the operator set (read-only here).
         SiteStorageCeilings.Ceiling ceiling = ceilings.of(siteId);
         long used = ceilings.usedBytes(siteId);
@@ -135,7 +135,7 @@ public class TenantStaticFilesController {
                 }
                 String original = upload.getOriginalFilename();
                 try {
-                    if (upload.getSize() > StaticFilesService.MAX_FILE_BYTES) {
+                    if (upload.getSize() > staticFiles.maxFileBytes()) {
                         throw new Refused("tooLarge", "too large");
                     }
                     String name = staticFiles.upload(siteId, folder, original, upload.getBytes(), replace);

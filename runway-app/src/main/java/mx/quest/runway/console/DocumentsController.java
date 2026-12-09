@@ -56,7 +56,7 @@ public class DocumentsController {
             model.addAttribute("error", message("op.documents.listFailed", "Could not list documents."));
         }
         model.addAttribute("documents", docs);
-        model.addAttribute("maxMb", DocumentService.MAX_DOC_BYTES / (1024 * 1024));
+        model.addAttribute("maxSize", mx.quest.runway.web.UploadLimits.describe(documents.maxDocBytes()));
         model.addAttribute("contentTemplate", "operator/admin/documents");
         model.addAttribute("pageTitleKey", "op.documents.title");
         return "operator/op-layout";
@@ -69,7 +69,7 @@ public class DocumentsController {
             redirect.addFlashAttribute("error", message("op.documents.noFile", "Choose a file."));
             return "redirect:/__admin/documents";
         }
-        if (file.getSize() > DocumentService.MAX_DOC_BYTES) {
+        if (file.getSize() > documents.maxDocBytes()) {
             redirect.addFlashAttribute("error", message("op.documents.tooLarge", "The document is too large."));
             return "redirect:/__admin/documents";
         }

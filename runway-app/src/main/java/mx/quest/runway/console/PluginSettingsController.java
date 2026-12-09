@@ -111,6 +111,9 @@ public class PluginSettingsController {
         // the reference is the protection plugin's login-protection panel. Reference: TenantPluginSettingsController.
         if (plugins.hasAppAdminFragment(id)) {
             model.addAttribute("adminFragment", "__plugin__/" + id + "/admin-app");
+        } else if (plugins.adminFragmentNotRunning(id, true)) {
+            // Uploaded but not loaded yet (or blocked): its panel cannot render; the page says so instead.
+            model.addAttribute("adminFragmentNotRunning", true);
         }
         model.addAttribute("settingsAction", "/__app/plugins/" + id + "/settings");
         model.addAttribute("settingsBack", "/__app/plugins");

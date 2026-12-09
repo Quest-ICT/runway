@@ -94,8 +94,10 @@ public class SeedTemplateStore {
     public static final String DEFAULT_ID = "default";
     /** Ids reserved because they are literal route segments under {@code /__app/site-templates}. */
     private static final Set<String> RESERVED_IDS = Set.of("new", "import");
+    /** The key for the per-file decompression cap on imports, in bytes. */
+    public static final String MAX_ENTRY_BYTES_KEY = "runway.site-templates.max-entry-bytes";
     /** Per-file decompression cap for imports — seed files are tiny text; this guards against a zip bomb. */
-    private static final long MAX_TEMPLATE_FILE_BYTES = 8L * 1024 * 1024;
+    public static final long DEFAULT_MAX_ENTRY_BYTES = 8L * 1024 * 1024;
 
     /**
      * The fixed, ordered set of seed files, each paired with the i18n key describing its role. The set is
@@ -124,10 +126,19 @@ public class SeedTemplateStore {
 
     private final StorageLayout layout;
     private final YamlStore yaml;
+    private final long maxEntryBytes;
 
     public SeedTemplateStore(StorageLayout layout, YamlStore yaml) {
+        this(layout, yaml, DEFAULT_MAX_ENTRY_BYTES);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public SeedTemplateStore(StorageLayout layout, YamlStore yaml,
+            @org.springframework.beans.factory.annotation.Value("${" + MAX_ENTRY_BYTES_KEY + ":"
+                    + DEFAULT_MAX_ENTRY_BYTES + "}") long maxEntryBytes) {
         this.layout = layout;
         this.yaml = yaml;
+        this.maxEntryBytes = maxEntryBytes > 0 ? maxEntryBytes : DEFAULT_MAX_ENTRY_BYTES;
     }
 
     /** One seed file: its {@code name} and the i18n key describing what it is. */
@@ -463,7 +474,7 @@ public class SeedTemplateStore {
                 }
                 String base = basename(entry.getName());
                 if (isSeedFile(base) && !found.containsKey(base)) {
-                    found.put(base, Zips.readBounded(zip, MAX_TEMPLATE_FILE_BYTES));
+                    found.put(base, Zips.readBounded(zip, maxEntryBytes));
                 }
             }
         } catch (IOException e) {

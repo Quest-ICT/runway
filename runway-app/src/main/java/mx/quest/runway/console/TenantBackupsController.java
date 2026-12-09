@@ -70,6 +70,7 @@ public class TenantBackupsController {
     private final BackupService backups;
     private final TenantAuthority tenantAuthority;
     private final MessageSource messages;
+    private final mx.quest.runway.web.UploadLimits uploadLimits;
     private final mx.quest.runway.backup.BackupProperties policy;
     private final mx.quest.runway.platform.PlatformSettingsStore platform;
     private final SiteLogService siteLog;
@@ -77,7 +78,9 @@ public class TenantBackupsController {
     public TenantBackupsController(SiteResolver siteResolver, BackupService backups, TenantAuthority tenantAuthority,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                    mx.quest.runway.backup.BackupProperties policy,
-                                   mx.quest.runway.platform.PlatformSettingsStore platform, SiteLogService siteLog) {
+                                   mx.quest.runway.platform.PlatformSettingsStore platform, SiteLogService siteLog,
+                                   mx.quest.runway.web.UploadLimits uploadLimits) {
+        this.uploadLimits = uploadLimits;
         this.siteLog = siteLog;
         this.platform = platform;
         this.policy = policy;
@@ -258,6 +261,10 @@ public class TenantBackupsController {
             redirect.addFlashAttribute("error", message("op.backups.noFile", "Choose a backup file."));
             return "redirect:/__admin/backups";
         }
+        if (mx.quest.runway.web.UploadLimits.over(file.getSize(), uploadLimits.backupBytes())) {
+            redirect.addFlashAttribute("error", tooLarge(uploadLimits.backupBytes()));
+            return "redirect:/__admin/backups";
+        }
         try (InputStream in = file.getInputStream()) {
             backups.restore(site.id(), in, true); // a site manager never changes how the site is reached
             siteLog.audit(site.id(), actor(authentication), "site.restored", "(upload)");
@@ -305,5 +312,13 @@ public class TenantBackupsController {
     /** The backup policy as the screen shows it. */
     public record BackupPolicyView(mx.quest.runway.backup.BackupProperties.Schedule schedule,
                                    mx.quest.runway.backup.BackupProperties.Retention retention) {
+    }
+
+    /** The refusal for an upload over its kind's limit, in the console's language. */
+    private String tooLarge(long limit) {
+        String size = mx.quest.runway.web.UploadLimits.describe(limit);
+        return messages.getMessage("op.upload.tooLarge", new Object[] {size},
+                "The file is too large: this upload accepts at most " + size + ".",
+                org.springframework.context.i18n.LocaleContextHolder.getLocale());
     }
 }

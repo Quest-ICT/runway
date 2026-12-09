@@ -25,7 +25,7 @@ import org.springframework.stereotype.Service;
  *   <li><b>Web asset types only.</b> An upload must have one of {@link #ALLOWED_EXTENSIONS}. Pages are not static
  *       files: an {@code .html} upload is refused, so a page always goes through the page editor, its checks and
  *       the editorial workflow.</li>
- *   <li><b>Size.</b> At most {@link #MAX_FILE_BYTES} per file, and the site's files together within its storage
+ *   <li><b>Size.</b> At most {@link #maxFileBytes()} per file, and the site's files together within its storage
  *       ceiling ({@link SiteStorageCeilings}; unlimited by default).</li>
  *   <li><b>Names.</b> Uploaded names are made URL-safe ({@link UploadNames}); a new folder's name must already be,
  *       and neither may start with a dot. A path to an entry that <i>already exists</i> is checked only for
@@ -42,8 +42,10 @@ public class StaticFilesService {
     public static final String ROOT = "static";
     /** The top-level folder the Documents screen owns. */
     public static final String DOCUMENTS = "doc";
-    /** The largest file accepted: 25 MiB, the same as a document. */
-    public static final long MAX_FILE_BYTES = 25L * 1024 * 1024;
+    /** The key for the largest file accepted, in bytes. */
+    public static final String MAX_FILE_BYTES_KEY = "runway.static-files.max-file-bytes";
+    /** The largest file accepted unless {@value #MAX_FILE_BYTES_KEY} says otherwise: 25 MiB, as a document. */
+    public static final long DEFAULT_MAX_FILE_BYTES = 25L * 1024 * 1024;
     /** How deep folders may nest under {@code static/}. */
     static final int MAX_DEPTH = 8;
 
@@ -59,10 +61,24 @@ public class StaticFilesService {
 
     private final SiteFileStore files;
     private final SiteStorageCeilings ceilings;
+    private final long maxFileBytes;
 
     public StaticFilesService(SiteFileStore files, SiteStorageCeilings ceilings) {
+        this(files, ceilings, DEFAULT_MAX_FILE_BYTES);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public StaticFilesService(SiteFileStore files, SiteStorageCeilings ceilings,
+            @org.springframework.beans.factory.annotation.Value("${" + MAX_FILE_BYTES_KEY + ":"
+                    + DEFAULT_MAX_FILE_BYTES + "}") long maxFileBytes) {
         this.files = files;
         this.ceilings = ceilings;
+        this.maxFileBytes = maxFileBytes > 0 ? maxFileBytes : DEFAULT_MAX_FILE_BYTES;
+    }
+
+    /** The largest file accepted, in bytes ({@value #MAX_FILE_BYTES_KEY}). */
+    public long maxFileBytes() {
+        return maxFileBytes;
     }
 
     /** Thrown for a request the rules refuse; {@code code} names the rule for the console's message. */
@@ -122,8 +138,8 @@ public class StaticFilesService {
         if (!ALLOWED_EXTENSIONS.contains(extension(name))) {
             throw new Refused("badType", "files of this type cannot be uploaded here: " + name);
         }
-        if (bytes.length > MAX_FILE_BYTES) {
-            throw new Refused("tooLarge", name + " is larger than " + (MAX_FILE_BYTES >> 20) + " MiB");
+        if (bytes.length > maxFileBytes) {
+            throw new Refused("tooLarge", name + " is larger than " + mx.quest.runway.bandwidth.Bytes.human(maxFileBytes));
         }
         String rel = join(dir, name);
         if (files.isDirectory(siteId, under(rel))) {
@@ -134,7 +150,7 @@ public class StaticFilesService {
         }
         try {
             ceilings.write(siteId, bytes.length, () -> files.size(siteId, under(rel)),
-                    () -> files.write(siteId, under(rel), bytes, MAX_FILE_BYTES));
+                    () -> files.write(siteId, under(rel), bytes, maxFileBytes));
         } catch (SiteStorageCeilings.OverCeiling over) {
             throw new Refused("overCeiling", name + " would take the site's files over their storage limit");
         }
