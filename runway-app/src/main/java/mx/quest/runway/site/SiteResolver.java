@@ -76,6 +76,14 @@ public class SiteResolver {
         return id == null ? Optional.empty() : sites.find(id);
     }
 
+    /**
+     * The site with exactly this id, with no host lookup and no catch-all fallback: how the admin API binds the site
+     * its path names ({@code /__api/v1/sites/{id}/…}). Empty for an unknown or unsafe id.
+     */
+    public Optional<Site> byId(String id) {
+        return sites.find(id);
+    }
+
     /** Binds the resolved site for the current request (called by {@link SiteContextFilter}). */
     public void bind(Site site) {
         current.set(Objects.requireNonNull(site, "site"));

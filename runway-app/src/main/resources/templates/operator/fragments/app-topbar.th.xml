@@ -47,6 +47,7 @@
     <attr sel="#nav-settings//span" th:text="#{op.nav.platformsettings}"/>
     <attr sel="#nav-server-settings//span" th:text="#{op.nav.server-settings}"/>
     <attr sel="#nav-embed-hosts//span" th:text="#{op.nav.embed-hosts}"/>
+    <attr sel="#nav-api-tokens//span" th:text="#{op.nav.api-tokens}"/>
     <attr sel="#nav-about//span" th:text="#{op.nav.about}"/>
 
     <!-- Active group / item. Matched against ${appPath} (the path minus its "/__app" prefix) so no expression
@@ -71,6 +72,7 @@
     <attr sel="#nav-settings" th:if="${nav == null or nav['settings']}" th:with="on=${appPath != null and #strings.startsWith(appPath, '/settings')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
     <attr sel="#nav-server-settings" th:if="${nav == null or nav['server-settings']}" th:with="on=${appPath != null and #strings.startsWith(appPath, '/config')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
     <attr sel="#nav-embed-hosts" th:if="${nav == null or nav['embed-hosts']}" th:with="on=${appPath != null and #strings.startsWith(appPath, '/embed-hosts')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
+    <attr sel="#nav-api-tokens" th:if="${nav == null or nav['api-tokens']}" th:with="on=${appPath != null and #strings.startsWith(appPath, '/api-tokens')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
     <attr sel="#nav-about" th:with="on=${appPath != null and #strings.startsWith(appPath, '/about')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
 
     <!-- Plugin-contributed top-level menu links (empty when no plugin declares one). The label is treated as a

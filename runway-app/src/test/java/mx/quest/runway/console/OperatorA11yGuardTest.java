@@ -106,6 +106,7 @@ class OperatorA11yGuardTest {
             new String[] {"/__app/plugins/{id}/settings", "/__app/plugins/demo/settings"},
             new String[] {"/__app/config/{screen}", "/__app/config/server"},
             new String[] {"/__app/embed-hosts", "/__app/embed-hosts"},
+            new String[] {"/__app/api-tokens", "/__app/api-tokens"},
             new String[] {"/__app/logs/levels", "/__app/logs/levels"},
             new String[] {"/__app/settings", "/__app/settings"},
             new String[] {"/__app/about", "/__app/about"},
@@ -137,6 +138,7 @@ class OperatorA11yGuardTest {
             new String[] {"/__admin/manifest", "/__admin/manifest"},
             new String[] {"/__admin/backups", "/__admin/backups"},
             new String[] {"/__admin/maintenance", "/__admin/maintenance"},
+            new String[] {"/__admin/api-tokens", "/__admin/api-tokens"},
             new String[] {"/__admin/plugins/{id}/settings", "/__admin/plugins/demo/settings"},
             new String[] {"/__admin/account", "/__admin/account"});
 

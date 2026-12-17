@@ -13,6 +13,27 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
 
 ## Platform
 
+- **The admin API covers part of the console in `1.4.0`.** Programs can manage the server's state, sites, site
+  superadmins, site templates, backups, and each site's users, roles and permissions. Platform settings, platform
+  users and their permissions, plugins and their settings, protection and restart are planned for `1.5.0`; page and
+  site-asset work (pages, fragments, review, files, documents, icons, SEO, messages, site settings, maintenance,
+  logs, insights, among others) for `1.6.0`; plugins' own actions (blog, database, search, contact) for a later
+  release with a new plugin interface. Until then those actions need a person in the console.
+  `docs/api/console-coverage.yml` lists every console route and where it stands.
+- **Admin API housekeeping is per call, not per token.** Upload sessions are capped in size per kind, and a session
+  opens only when the disk has room for it, but there is no total quota per token: several large uploads opened at
+  once can each pass that check. Unused uploads are removed after 24 hours (at the next upload, or at start-up).
+  Give programs only the upload capabilities they need, and keep disk headroom for the largest upload you allow.
+- **Admin API jobs on a cluster.** A job runs on the node that accepted it, and a node marks its own unfinished jobs
+  *interrupted* when it starts again, recognising them by host name. Two nodes on one host sharing a data folder
+  therefore mark each other's running jobs on a restart, and a job on a node that never comes back stays *running*
+  in its record. Run one node per host when programs use jobs.
+- **An interrupted call keeps its `Idempotency-Key`.** If the server stops while a call with a key is running, a
+  retry with the same key answers `409 idempotency.in-flight` until the record is pruned (7 days): retry with a new
+  key after a restart.
+- **A restore and a concurrent suspension.** A site's own restore keeps the site's suspension and maintenance
+  state as they were when the restore began; a suspension or maintenance change made by someone else while a large
+  restore is being prepared is undone when it finishes. Check the site's state after a restore that overlapped one.
 - **Clustering is single-writer.** Multi-node works and is opt-in (`runway.cluster.enabled=true`): HTTP
   sessions live in a Hazelcast `IMap` and cache-invalidation events are relayed over a Hazelcast topic, so
   instances behind a load balancer share sessions and evict in step. The default is **off** (no Hazelcast

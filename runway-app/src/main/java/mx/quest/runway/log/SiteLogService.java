@@ -40,7 +40,9 @@ import org.springframework.stereotype.Service;
  * {@link LogKind} and a formatted date — never from user input — and the site id is path-safe.
  *
  * <h2>Durability</h2>
- * Best-effort: on a hard kill, at most the in-flight queue (bounded) is lost; a clean shutdown flushes it.
+ * Best-effort for queued lines: on a hard kill, at most the in-flight queue (bounded) is lost; a clean shutdown
+ * flushes it. The changes operations make (console and admin API alike) are written with {@link #auditNow}, which
+ * does not go through the queue: such a line is on disk when the operation returns, whatever else is happening.
  */
 @Service
 public class SiteLogService {
@@ -62,6 +64,8 @@ public class SiteLogService {
     private final SiteLogConfigService configs;
     private final LogProperties props;
     private final BlockingQueue<LogEvent> queue;
+    /** Serialises audit appends from {@link #auditNow} callers and the writer thread. */
+    private final Object auditWrite = new Object();
     /**
      * Queue slots only audit events may take. Access and audit lines share the queue, and a flood that gets past the
      * protection edge (a credential-stuffing run, two events per attempt) would otherwise drop audit lines, the
@@ -121,6 +125,27 @@ public class SiteLogService {
     public void audit(String siteId, String actor, String action, String detail) {
         offer(new LogEvent(siteId, LogKind.AUDIT, System.currentTimeMillis(),
                 List.of(clean(actor), clean(action), clean(detail))));
+    }
+
+    /**
+     * Records one security-relevant action <b>synchronously</b>: the line is in the day-file when this returns.
+     * For the changes an operation makes (a user created, a role granted, a site restored),
+     * which a flood of other requests must never push out of the record; the queue stays for access lines and
+     * login failures, which can come in floods. One small append per call, serialised with the writer thread's
+     * audit appends so two lines never interleave. If the write fails (a full disk, a permission), the line goes to
+     * the queue instead and a warning is logged, so the operation that already happened is not reported as failed.
+     */
+    public void auditNow(String siteId, String actor, String action, String detail) {
+        LogEvent event = new LogEvent(siteId, LogKind.AUDIT, System.currentTimeMillis(),
+                List.of(clean(actor), clean(action), clean(detail)));
+        try {
+            synchronized (auditWrite) {
+                appendLine(event);
+            }
+        } catch (IOException | RuntimeException e) {
+            log.warn("could not write an audit line for '{}' at once ({}); queued instead", siteId, e.toString());
+            offer(event);
+        }
     }
 
     /** Accepts events without starting the writer, so a test can fill the queue. */
@@ -290,7 +315,13 @@ public class SiteLogService {
     private void writeBatch(List<LogEvent> batch) {
         for (LogEvent event : batch) {
             try {
-                appendLine(event);
+                if (event.kind() == LogKind.AUDIT) {
+                    synchronized (auditWrite) {
+                        appendLine(event);
+                    }
+                } else {
+                    appendLine(event);
+                }
             } catch (IOException | RuntimeException e) {
                 log.warn("dropping a log line for '{}': {}", event.siteId(), e.toString());
             }

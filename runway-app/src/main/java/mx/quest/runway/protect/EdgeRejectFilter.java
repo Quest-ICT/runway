@@ -1,5 +1,10 @@
 package mx.quest.runway.protect;
 
+import mx.quest.runway.api.ApiPaths;
+import mx.quest.runway.api.ApiProblem;
+import mx.quest.runway.api.ApiProblems;
+import mx.quest.runway.web.RequestPaths;
+import org.springframework.http.HttpStatus;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -48,7 +53,34 @@ public class EdgeRejectFilter extends OncePerRequestFilter {
         // abusive one routinely has), and a rejection that is not counted because the abuser hung up is exactly
         // the rejection an operator most wants to see.
         recorder.record(edgeRequest, verdict);
-        reject(response, verdict);
+        if (RequestPaths.eitherMatches(request, ApiPaths::isApi)) {
+            rejectApi(request, response, verdict);
+        } else {
+            reject(response, verdict);
+        }
+    }
+
+    /**
+     * The same refusal for an admin API call, as a problem document. Same status, same headers.
+     */
+    private static void rejectApi(HttpServletRequest request, HttpServletResponse response, EdgeVerdict verdict)
+            throws IOException {
+        response.setHeader("Connection", "close");
+        if (verdict.retryAfterSeconds() > 0) {
+            response.setHeader("Retry-After", Integer.toString(verdict.retryAfterSeconds()));
+        }
+        HttpStatus status = HttpStatus.valueOf(verdict.status());
+        String path = RequestPaths.normalized(request);
+        ApiProblem problem = switch (verdict.status()) {
+            case 429 -> ApiProblem.of(status, "rate-limited", verdict.retryAfterSeconds() > 0
+                    ? "Too many requests from this address. Wait " + verdict.retryAfterSeconds()
+                            + " seconds (Retry-After), then retry with the same Idempotency-Key."
+                    : "Too many requests from this address. Wait, then retry with the same Idempotency-Key.", path);
+            case 403 -> ApiProblem.of(status, "blocked",
+                    "This address is blocked by the server's protection settings.", path);
+            default -> ApiProblem.of(status, "request.rejected", "The request was refused at the edge.", path);
+        };
+        ApiProblems.write(response, problem);
     }
 
     private static void reject(HttpServletResponse response, EdgeVerdict verdict) throws IOException {

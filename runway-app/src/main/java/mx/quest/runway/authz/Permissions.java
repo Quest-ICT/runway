@@ -16,6 +16,9 @@ import mx.quest.runway.spi.model.Realm;
  *       privileged platform operations.</li>
  * </ul>
  *
+ * <p>The master/wildcard-only keys are also the <b>capabilities</b> an API token can hold one by one:
+ * a person holds them only as master or wildcard, a token only when its issuer does.
+ *
  * <p>Plugins add further grantable permissions (control points); this is only the kernel seed.
  */
 public final class Permissions {
@@ -40,6 +43,24 @@ public final class Permissions {
      */
     public static final Permission VIEW_SITE_INSIGHTS = tenant("VIEW_SITE_INSIGHTS");
 
+    /**
+     * Read the site's settings documents through the admin API, with every secret redacted: the read-only token preset. Grantable; a person's console screens are unaffected.
+     */
+    public static final Permission READ_SITE_SETTINGS = tenant("READ_SITE_SETTINGS");
+
+    // --- TENANT realm — capabilities: declared, NOT grantable (the site's master or a wildcard admin, and tokens
+    //     issued by one) ---
+    /** Restore the site from a backup. Replaces its users, roles and permissions unless told to keep them. */
+    public static final Permission RESTORE_SITE = tenant("RESTORE_SITE");
+    /** Download full archives of the site (with password hashes and encrypted secrets). */
+    public static final Permission DOWNLOAD_FULL_BACKUP = tenant("DOWNLOAD_FULL_BACKUP");
+    /** Create, change and delete the site's roles and their permissions. */
+    public static final Permission MANAGE_ROLES = tenant("MANAGE_ROLES");
+    /** Read the site's access and audit logs and its bandwidth. */
+    public static final Permission VIEW_SITE_LOGS = tenant("VIEW_SITE_LOGS");
+    /** Set a person's password on the site (create a user with one, reset one), on top of the operation's own key. */
+    public static final Permission SET_SITE_CREDENTIALS = tenant("SET_SITE_CREDENTIALS");
+
     // --- APPLICATION realm — grantable ---
     public static final Permission VIEW_APP_DASHBOARD = app("VIEW_APP_DASHBOARD");
     public static final Permission VIEW_TENANCIES = app("VIEW_TENANCIES");
@@ -53,6 +74,11 @@ public final class Permissions {
     public static final Permission MANAGE_SITE_HOSTS = app("MANAGE_SITE_HOSTS");
     public static final Permission VIEW_BANDWIDTH = app("VIEW_BANDWIDTH");
     public static final Permission VIEW_AUDIT = app("VIEW_AUDIT");
+    /**
+     * Read the platform's settings documents through the admin API, with every secret redacted:
+     * the read-only token preset. Grantable; a person's console screens are unaffected.
+     */
+    public static final Permission READ_SETTINGS = app("READ_SETTINGS");
 
     // --- APPLICATION realm — master/wildcard-only (declared, NOT grantable) ---
     public static final Permission MANAGE_TENANCIES = app("MANAGE_TENANCIES");
@@ -61,6 +87,19 @@ public final class Permissions {
     public static final Permission CONFIGURE_PLATFORM = app("CONFIGURE_PLATFORM");
     public static final Permission MANAGE_PLUGINS = app("MANAGE_PLUGINS");
     public static final Permission MANAGE_PROTECTION = app("MANAGE_PROTECTION");
+    /** Restore any site from a backup (account control: it replaces a site's users unless told to keep them). */
+    public static final Permission RESTORE_SITES = app("RESTORE_SITES");
+    /** Create sites, including from a backup. */
+    public static final Permission CREATE_SITES = app("CREATE_SITES");
+    /** Download full archives of any site (with password hashes and encrypted secrets). */
+    public static final Permission DOWNLOAD_FULL_BACKUPS = app("DOWNLOAD_FULL_BACKUPS");
+    /** Restart the server. */
+    public static final Permission RESTART = app("RESTART");
+    /**
+     * Set a person's password (create an app user, a site user or a site superadmin with one, reset one, assign a
+     * site superadmin), on top of the operation's own key. An account it creates outlives any token.
+     */
+    public static final Permission SET_CREDENTIALS = app("SET_CREDENTIALS");
 
     private Permissions() {
     }

@@ -1,22 +1,22 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.Caller;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.sites.SiteOperations;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 import java.util.stream.Collectors;
 import mx.quest.runway.authz.AuthorizationService;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.bandwidth.BandwidthService;
 import mx.quest.runway.bandwidth.SiteBandwidthQuotas;
 import mx.quest.runway.demo.DemoSiteInstaller;
-import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.security.RunwayUserDetails;
 import mx.quest.runway.security.TenantMasterStore;
-import mx.quest.runway.security.TenantProvisioning;
 import mx.quest.runway.security.User;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteLifecycleService;
@@ -28,7 +28,6 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.util.unit.DataSize;
@@ -42,9 +41,9 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 /**
  * The application-realm <b>Sites</b> screen ({@code /__app/sites}): list the tenancies and their lifecycle
  * state, create a new one (which also provisions its tenant superadmin), edit a site's name, languages and monthly
- * bandwidth cap, and suspend / resume / delete. A thin
- * wiring of the already-tested {@link SiteLifecycleService} + {@link TenantProvisioning}; the mutations are a
- * platform operation gated to the master/wildcard admin ({@link PlatformAuthority}). The read-only list needs
+ * bandwidth cap, and suspend / resume / delete. An adapter over {@link SiteOperations}, the operations the admin
+ * API calls too, which check the caller, validate and write the activity log; the mutations keep the
+ * master/wildcard gate ({@link PlatformAuthority}) as an outer check. The read-only list needs
  * {@code VIEW_TENANCIES} — or {@code MANAGE_SITE_HOSTS}, because a delegated host editor edits hosts from this
  * list; neither permission unlocks a lifecycle action.
  */
@@ -53,14 +52,11 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 public class SitesController {
 
     private final SiteStore sites;
-    private final SiteLifecycleService lifecycle;
-    private final TenantProvisioning provisioning;
+    private final SiteOperations sitesOps;
     private final TenantMasterStore masters;
-    private final PasswordEncoder passwordEncoder;
     private final PlatformAuthority platformAuthority;
     private final PlatformSettingsStore platform;
     private final mx.quest.runway.site.SeedTemplateStore seedTemplates;
-    private final AppActivityLog activity;
     private final SiteLoginProtectionControl siteProtection;
     private final DemoSiteInstaller demoInstaller;
     private final AuthorizationService authz;
@@ -69,26 +65,23 @@ public class SitesController {
     private final BandwidthService bandwidth;
     private final SiteStorageCeilings ceilings;
 
-    public SitesController(SiteStore sites, SiteLifecycleService lifecycle, TenantProvisioning provisioning,
-                           TenantMasterStore masters, PasswordEncoder passwordEncoder,
+    public SitesController(SiteStore sites, TenantMasterStore masters,
                            PlatformAuthority platformAuthority, PlatformSettingsStore platform,
-                           mx.quest.runway.site.SeedTemplateStore seedTemplates, AppActivityLog activity,
+                           mx.quest.runway.site.SeedTemplateStore seedTemplates,
                            SiteLoginProtectionControl siteProtection, DemoSiteInstaller demoInstaller,
                            AuthorizationService authz,
                            @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                           SiteBandwidthQuotas quotas, BandwidthService bandwidth, SiteStorageCeilings ceilings) {
+                           SiteBandwidthQuotas quotas, BandwidthService bandwidth, SiteStorageCeilings ceilings,
+                           SiteOperations sitesOps) {
+        this.sitesOps = sitesOps;
         this.quotas = quotas;
         this.ceilings = ceilings;
         this.bandwidth = bandwidth;
         this.sites = sites;
-        this.lifecycle = lifecycle;
-        this.provisioning = provisioning;
         this.masters = masters;
-        this.passwordEncoder = passwordEncoder;
         this.platformAuthority = platformAuthority;
         this.platform = platform;
         this.seedTemplates = seedTemplates;
-        this.activity = activity;
         this.siteProtection = siteProtection;
         this.demoInstaller = demoInstaller;
         this.authz = authz;
@@ -174,33 +167,13 @@ public class SitesController {
                          Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         String id = siteId.trim();
-        String username = masterUsername.trim();
+        List<String> localeList = new ArrayList<>();
+        localeList.add(defaultLocale.trim());
+        localeList.addAll(split(locales));
         try {
-            // Reject a duplicate superadmin username up front: the store refuses it too (UsernameTakenException),
-            // but only after the site was created, which the rollback below would then have to undo.
-            if (masters.findByUsername(username).isPresent()) {
-                throw new IllegalArgumentException("'" + username + "' is already a tenant superadmin username");
-            }
-            Locale primary = Locale.forLanguageTag(defaultLocale.trim());
-            List<Locale> localeList = new ArrayList<>();
-            localeList.add(primary);
-            for (String tag : split(locales)) {
-                Locale extra = Locale.forLanguageTag(tag);
-                if (!localeList.contains(extra)) {
-                    localeList.add(extra);
-                }
-            }
-            lifecycle.create(id, name.trim(), split(hosts), primary, localeList, normalizeTemplate(templateId));
-            try {
-                provisioning.provisionMaster(UUID.randomUUID().toString(), username,
-                        passwordEncoder.encode(masterPassword), id, name.trim(),
-                        masterEmail == null ? "" : masterEmail.trim());
-            } catch (RuntimeException provisioningFailed) {
-                // A tenancy must never be left without a superadmin — roll the just-created site back.
-                lifecycle.delete(id);
-                throw provisioningFailed;
-            }
-            activity.record(authentication.getName(), "site.created", id);
+            sitesOps.create(ConsoleCallers.platform(authentication), new SiteOperations.CreateSite(id, name,
+                    split(hosts), defaultLocale.trim(), localeList, normalizeTemplate(templateId),
+                    new SiteOperations.NewSuperadmin(masterUsername, masterPassword, masterEmail)), Mode.APPLY);
             redirect.addFlashAttribute("flash", "Created site '" + id + "' with its superadmin.");
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
@@ -221,18 +194,9 @@ public class SitesController {
                               Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            String username = masterUsername.trim();
-            if (masters.findByUsername(username).isPresent()) {
-                throw new IllegalArgumentException("'" + username + "' is already a tenant superadmin username");
-            }
-            DemoSiteInstaller.Outcome outcome =
-                    demoInstaller.install(demoId, split(host), username, masterPassword, setAsDefault);
-            if (outcome == DemoSiteInstaller.Outcome.ALREADY_EXISTS) {
-                redirect.addFlashAttribute("error", "A site '" + demoId + "' already exists.");
-            } else {
-                activity.record(authentication.getName(), "demo.installed", demoId);
-                redirect.addFlashAttribute("flash", "Installed demo site '" + demoId + "' with its superadmin.");
-            }
+            sitesOps.installDemo(ConsoleCallers.platform(authentication), demoId, split(host),
+                    new SiteOperations.NewSuperadmin(masterUsername, masterPassword, null), setAsDefault, Mode.APPLY);
+            redirect.addFlashAttribute("flash", "Installed demo site '" + demoId + "' with its superadmin.");
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
         }
@@ -241,20 +205,20 @@ public class SitesController {
 
     @PostMapping("/{id}/suspend")
     public String suspend(@PathVariable String id, Authentication authentication, RedirectAttributes redirect) {
-        return lifecycleAction(authentication, redirect, () -> lifecycle.suspend(id), "Suspended '" + id + "'.",
-                "site.suspended", id);
+        return lifecycleAction(authentication, redirect,
+                caller -> sitesOps.suspend(caller, id, Mode.APPLY), "Suspended '" + id + "'.");
     }
 
     @PostMapping("/{id}/resume")
     public String resume(@PathVariable String id, Authentication authentication, RedirectAttributes redirect) {
-        return lifecycleAction(authentication, redirect, () -> lifecycle.resume(id), "Resumed '" + id + "'.",
-                "site.resumed", id);
+        return lifecycleAction(authentication, redirect,
+                caller -> sitesOps.resume(caller, id, Mode.APPLY), "Resumed '" + id + "'.");
     }
 
     @PostMapping("/{id}/delete")
     public String delete(@PathVariable String id, Authentication authentication, RedirectAttributes redirect) {
-        return lifecycleAction(authentication, redirect, () -> lifecycle.delete(id), "Deleted '" + id + "'.",
-                "site.deleted", id);
+        return lifecycleAction(authentication, redirect,
+                caller -> sitesOps.delete(caller, id, Mode.APPLY), "Deleted '" + id + "'.");
     }
 
     /**
@@ -264,8 +228,8 @@ public class SitesController {
      */
     @PostMapping("/{id}/disable-captcha")
     public String disableCaptcha(@PathVariable String id, Authentication authentication, RedirectAttributes redirect) {
-        return lifecycleAction(authentication, redirect, () -> siteProtection.disableCaptcha(id),
-                "Disabled login CAPTCHA for '" + id + "'.", "site.captcha-disabled", id);
+        return lifecycleAction(authentication, redirect,
+                caller -> sitesOps.disableCaptcha(caller, id, Mode.APPLY), "Disabled login CAPTCHA for '" + id + "'.");
     }
 
     /**
@@ -289,12 +253,8 @@ public class SitesController {
         }
         try {
             // The base URL rides in the same dialog: absent (an older form) keeps it, blank means derived.
-            if (baseUrl == null) {
-                lifecycle.updateHosts(id, split(hosts));
-            } else {
-                lifecycle.updateHosts(id, split(hosts), baseUrl);
-            }
-            activity.record(authentication.getName(), "site.hosts-updated", id);
+            sitesOps.setHosts(ConsoleCallers.platform(authentication), id, split(hosts),
+                    baseUrl == null ? SiteOperations.Patch.keep() : SiteOperations.Patch.of(baseUrl), Mode.APPLY);
             redirect.addFlashAttribute("flash", "Updated hosts for '" + id + "'.");
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
@@ -312,7 +272,8 @@ public class SitesController {
      *
      * <p>{@code quota} is the site's own monthly bandwidth cap ({@link SiteBandwidthQuotas}): a size such as
      * {@code 50GB}, {@code 0} for no cap, blank for the platform default. Absent (the field is disabled because the
-     * server sets this site's cap) leaves it alone. It is checked before anything is saved, and applies at once:
+     * server sets this site's cap) leaves it alone. It is checked before anything is saved, and applies at once
+     * ({@link SiteOperations#update}, the operation the admin API calls too):
      * the over-quota set is recomputed on save, so raising a cap reopens a blocked site immediately.
      *
      * <p>{@code storage} is the site's own storage ceiling for its files ({@link SiteStorageCeilings}), in the same
@@ -335,42 +296,14 @@ public class SitesController {
                     SiteConfigInput.splitTags(locales));
             boolean quotaChanges = quota != null && quotas.hostLock(id).isEmpty();
             Long quotaBytes = quotaChanges ? parseQuota(quota) : null;
-            boolean storageChanges = storage != null;
-            Long storageBytes = storageChanges ? parseCeiling(storage) : null;
-            lifecycle.updateConfig(id, valid.name(), valid.defaultLocale(), valid.locales());
-            // The comparison and the write are one atomic change, against the latest platform settings. A site deleted
-            // meanwhile gets no cap: its deletion cleared it, and this change must not put it back.
-            java.util.concurrent.atomic.AtomicBoolean quotaChanged = new java.util.concurrent.atomic.AtomicBoolean();
-            if (quotaChanges) {
-                platform.update(current -> {
-                    if (java.util.Objects.equals(current.siteQuotas().get(id), quotaBytes) || !sites.exists(id)) {
-                        return current;
-                    }
-                    quotaChanged.set(true);
-                    return current.withSiteQuota(id, quotaBytes);
-                });
-            }
-            java.util.concurrent.atomic.AtomicBoolean storageChanged = new java.util.concurrent.atomic.AtomicBoolean();
-            if (storageChanges) {
-                platform.update(current -> {
-                    if (java.util.Objects.equals(current.siteStorageCeilings().get(id), storageBytes)) {
-                        return current;
-                    }
-                    storageChanged.set(true);
-                    return current.withSiteStorageCeiling(id, storageBytes);
-                });
-            }
-            if (storageChanged.get()) {
-                activity.record(authentication.getName(), "site.storage-ceiling-changed",
-                        id + " (" + (storageBytes == null ? "default" : storageBytes + " bytes") + ")");
-            }
-            if (quotaChanged.get()) {
-                bandwidth.refreshQuotas();
-                activity.record(authentication.getName(), "site.quota-changed",
-                        id + " (" + (quotaBytes == null ? "default" : quotaBytes + " bytes") + ")");
-            }
-            activity.record(authentication.getName(), "site.updated", id + " (" + valid.locales().stream()
-                    .map(Locale::toLanguageTag).collect(Collectors.joining(",")) + ")");
+            Long storageBytes = storage != null ? parseCeiling(storage) : null;
+            sitesOps.update(ConsoleCallers.platform(authentication), id, new SiteOperations.UpdateSite(
+                    SiteOperations.Patch.of(valid.name()),
+                    SiteOperations.Patch.of(valid.defaultLocale().toLanguageTag()),
+                    SiteOperations.Patch.of(valid.locales().stream().map(Locale::toLanguageTag).toList()),
+                    quotaChanges ? SiteOperations.Patch.of(quotaBytes) : SiteOperations.Patch.keep(),
+                    storage != null ? SiteOperations.Patch.of(storageBytes) : SiteOperations.Patch.keep()),
+                    Mode.APPLY);
             redirect.addFlashAttribute("flash", messages.getMessage("op.sites.edit.saved", new Object[] {id},
                     "Updated '" + id + "'.", LocaleContextHolder.getLocale()));
         } catch (SiteConfigInput.Invalid invalid) {
@@ -433,12 +366,11 @@ public class SitesController {
         return Long.toString(bytes);
     }
 
-    private String lifecycleAction(Authentication authentication, RedirectAttributes redirect, Runnable action,
-                                   String success, String auditAction, String target) {
+    private String lifecycleAction(Authentication authentication, RedirectAttributes redirect,
+                                   java.util.function.Consumer<Caller> action, String success) {
         platformAuthority.require(authentication);
         try {
-            action.run();
-            activity.record(authentication.getName(), auditAction, target);
+            action.accept(ConsoleCallers.platform(authentication));   // the operation writes the activity line
             redirect.addFlashAttribute("flash", success);
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());

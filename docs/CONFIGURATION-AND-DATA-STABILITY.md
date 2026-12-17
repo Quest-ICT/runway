@@ -39,7 +39,7 @@ Within one **major** line (`1.x`):
 **Covered:** every key below, whether set in `external/application.yml`, as an environment variable (Spring's
 relaxed binding: `RUNWAY_STORAGE_EXTERNAL` sets `runway.storage.external`), or on the command line.
 
-**Where the list comes from.** The kernel builds `META-INF/spring-configuration-metadata.json` from its 18
+**Where the list comes from.** The kernel builds `META-INF/spring-configuration-metadata.json` from its 19
 `@ConfigurationProperties` classes and from
 `runway-app/src/main/resources/META-INF/additional-spring-configuration-metadata.json`, which describes the
 keys read through `@Value` or straight from the environment (the demo installer, two size caps, the plugin
@@ -50,6 +50,21 @@ root and the node name). An IDE uses the same file for completion and type check
 
 "Default" is the value the kernel uses when the key is absent. Where the shipped classpath `application.yml`
 sets a different value, both are shown.
+
+**`runway.api.*`** — the admin API (since 1.4.0; [API-STABILITY.md](API-STABILITY.md))
+
+| Key | Type | Default |
+|---|---|---|
+| `listen` | `host:port` on a loopback address, or `off` (read at startup) | `127.0.0.1:8091` |
+| `max-json-bytes` | long (bytes) | `1048576` (1 MiB) |
+| `max-upload-bytes.backup` | long (bytes) | `4294967296` (4 GiB) |
+| `max-upload-bytes.plugin` | long (bytes) | `268435456` (256 MiB) |
+| `max-upload-bytes.site-template` | long (bytes) | `67108864` (64 MiB) |
+| `max-upload-bytes.static-file` | long (bytes) | `26214400` (25 MiB) |
+| `max-upload-bytes.document` | long (bytes) | `26214400` (25 MiB) |
+| `max-upload-bytes.icon-svg` | long (bytes) | `262144` (256 KiB) |
+
+A non-loopback or malformed `listen`, or an upload cap below 1, stops the start.
 
 **`runway.app-activity.*`** — the application-realm activity log
 
@@ -414,6 +429,12 @@ supplies the default for an absent field. So:
 | `seed/site-templates/<id>/` | `SeedTemplateStore` | The site-template catalog new sites are born from (`template.yml` plus the seed files). |
 | `seed/site/` | `SeedTemplateStore` (legacy) | The pre-catalog seed folder; migrated into `seed/site-templates/default` on first run. |
 | `i18n/operator-messages[_xx].properties` | `OperatorMessageSource` | Optional operator re-translation of the console, above the bundled messages. |
+| `api-tokens.yml` | `ApiTokenStore` | The admin API's tokens (since 1.4.0): name, realm, site, keys, ranges, expiry, state and issuer, and only the SHA-256 of each secret. Owner-only. Never in a backup. |
+| `api-token-usage/<node>.yml` | `ApiTokenUsage` | When and from where each token was last used, one file per node. |
+| `site-incarnations.yml` | `SiteIncarnations` | A random id per site, minted when the site is created and kept by an in-place restore; a site token is bound to it, so a site re-created under the same id refuses the old site's tokens. |
+| `api-jobs/` | `ApiJobStore` | One record per admin API job (operation, state, report, captured log lines); ended jobs are pruned after 7 days. |
+| `api-uploads/` | `UploadService` | Chunked admin API uploads in progress or awaiting use, with their records; removed when used or after 24 hours. Needs disk room for the largest upload you allow. |
+| `api-idempotency/` | `IdempotencyService` | One record per `Idempotency-Key` (a digest of the request with secrets left out, and the answer); pruned after 7 days. |
 | `tls/` | the installer | A copied PKCS12 keystore when Runway terminates TLS itself. |
 | `acme-challenges/` | operator / ACME client (`runway.tls.redirect-http.acme-challenges-dir`) | Files served at `/.well-known/acme-challenge/`. |
 | `sites/` | `StorageLayout.sites()` (`runway.storage.sites`) | One folder per site (below). `sites/.restore-work/` is restore scratch space, never a site. |
@@ -432,7 +453,8 @@ Both journals (the application activity log and each site's audit log) share one
   2026-10-17T08:10:03.123-06:00	admin	appuser.deleted	alice (id 6f1c…)
   ```
 
-  `actor` is the operator's username (or a system marker); `action` is a stable dotted key
+  `actor` is the operator's username, `api:<token id>` for a change made through the admin API (the line's detail
+  then ends with `via=api token=<name> issuer=<principal id> ip=<address>`), or a system marker; `action` is a stable dotted key
   (`appuser.created`, `master.suspended`, `user.password-reset`, …); `detail` is free text (the target's name, an IP
   for a login). CR, LF, tab and NUL inside a field are written as a space, so a crafted value can never forge a
   line or a field.
@@ -605,6 +627,7 @@ binding is missing and the old "blank keeps the secret" applies.
 | `/static/**`, `/static/doc/**` | a site's host | The site's assets and documents. |
 | `/favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/manifest.webmanifest` | a site's host | Site icons and web app manifest. |
 | `/__plugin/<id>/static/**` | any | A plugin's static files (the path shape; the files are the plugin's). |
+| `/__api/v1/**` | the API listener (`runway.api.listen`); with source ranges, also the public listener over HTTPS | The admin API, under its own rules: [API-STABILITY.md](API-STABILITY.md). |
 
 **Reserved namespace.** Tenant content can never claim a path under `/__`, `/actuator`, `/app/`, or the exact
 routes `/error`, `/login`, `/logout`, `/forgot-password`, `/reset` (`mx.quest.runway.web.ReservedPaths`). New

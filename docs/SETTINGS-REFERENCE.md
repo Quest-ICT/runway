@@ -61,6 +61,20 @@ How large a request may be. Applies after a restart.
 | Largest form from a signed-in user (bytes) *(Advanced)* | `runway.http.max-form-content-bytes` | A plain form, not an upload, such as a whole site's Messages grid. Before sign-in the smaller limit above applies. Default 16777216 (16 MiB). | whole number from 262144 to 1073741824; default `16777216` |
 | Most fields in one form *(Advanced)* | `runway.http.max-form-keys` | How many fields one form may have, such as a whole site's Messages grid. Default 100000. | whole number from 1000 to 10000000; default `100000` |
 
+#### Admin API
+
+Limits of the admin API (/__api), which programs use with tokens issued under API tokens. Applies after a restart.
+
+| Setting | Key | What it does | Values |
+|---|---|---|---|
+| Largest JSON request body (bytes) *(Advanced)* | `runway.api.max-json-bytes` | The most an admin API call may send as its JSON body. Larger bodies are refused with 413 and the code request.too-large. Uploads have their own limits. Default 1048576 (1 MiB). | whole number from 1024 to 104857600; default `1048576` |
+| Largest backup upload (bytes) *(Advanced)* | `runway.api.max-upload-bytes.backup` | The largest backup a program may upload through the admin API, for a restore or a create-from-backup. Separate from the console's limit, so raising it widens no console form. Default 4294967296 (4 GiB). | whole number from 1 to 17179869184; default `4294967296` |
+| Largest plugin upload (bytes) *(Advanced)* | `runway.api.max-upload-bytes.plugin` | The largest plugin a program may upload through the admin API. Default 268435456 (256 MiB). | whole number from 1 to 17179869184; default `268435456` |
+| Largest site template upload (bytes) *(Advanced)* | `runway.api.max-upload-bytes.site-template` | The largest site template a program may upload through the admin API. Default 67108864 (64 MiB). | whole number from 1 to 17179869184; default `67108864` |
+| Largest static file upload (bytes) *(Advanced)* | `runway.api.max-upload-bytes.static-file` | The largest static file a program may upload to a site through the admin API. Default 26214400 (25 MiB). | whole number from 1 to 17179869184; default `26214400` |
+| Largest document upload (bytes) *(Advanced)* | `runway.api.max-upload-bytes.document` | The largest document a program may upload to a site through the admin API. Default 26214400 (25 MiB). | whole number from 1 to 17179869184; default `26214400` |
+| Largest SVG icon upload (bytes) *(Advanced)* | `runway.api.max-upload-bytes.icon-svg` | The largest SVG a program may upload to generate a site's icons through the admin API. Default 262144 (256 KiB). | whole number from 1 to 17179869184; default `262144` |
+
 #### Site storage
 
 How much each site may keep in its static files and documents. A site's own limit, set on Sites, wins over this default. Applies after a restart.
@@ -272,6 +286,7 @@ Set these in `external/application.yml` (or the environment). They stay out of t
 
 | Keys | Why not in the console |
 |---|---|
+| `runway.api.listen` | Opens a port at startup, and must stay on a loopback address: tokens without source CIDRs are accepted only on it, so a value set from a browser that pointed it at a network address would expose them. The server administrator chooses the port and the firewall around it. |
 | `runway.app-activity.enabled` | It switches off the operator activity log. If the console could turn it off, an operator could silence the record of their own actions. |
 | `runway.backups.offsite-dir` | A folder on the server that receives full site archives (user records, encrypted plugin secrets). Set from a browser it could point into a web-served folder or another site's folder; choosing and mounting the share is the server administrator's job. Shown read-only on Backups. |
 | `runway.cluster.enabled`<br>`runway.cluster.cluster-name`<br>`runway.cluster.topology`<br>`runway.cluster.session-ttl`<br>`runway.cluster.sessions-map-name`<br>`runway.cluster.events-topic-name`<br>`runway.cluster.embedded.discovery`<br>`runway.cluster.embedded.members`<br>`runway.cluster.embedded.port`<br>`runway.cluster.embedded.port-auto-increment`<br>`runway.cluster.client.addresses`<br>`runway.cluster.client.smart-routing` | Read before the application is built (the cluster member and the shared session store are created at startup), and every node must hold the same value; one node's console cannot change the others. |

@@ -1,5 +1,7 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.backup.RestoreOptions;
+import mx.quest.runway.backup.SiteMismatchException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -57,7 +59,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * records for the same acts in the platform's activity log: {@code backup.saved} and {@code backup.deleted} naming
  * the backup, {@code backup.downloaded} ({@code full}, {@code transfer}, or {@code full} and the stored backup's
  * name, when it is handed over; a HEAD request, or a range resuming one, is not a new download) and
- * {@code site.restored} (the backup's name, or {@code (upload)}). Who
+ * {@code site.restored} (the backup's name, or {@code (upload)}, then the choices: {@code users=… routing=keep}). Who
  * took a copy of the site, or replaced it, is what an administrator reviewing the site needs to know. A refused
  * act, or one that failed before changing anything, writes nothing.
  */
@@ -139,7 +141,7 @@ public class TenantBackupsController {
         Site site = boundTenancy();
         try {
             String name = backups.create(site.id());
-            siteLog.audit(site.id(), actor(authentication), "backup.saved", name);
+            siteLog.auditNow(site.id(), actor(authentication), "backup.saved", name);
             redirect.addFlashAttribute("flash", message("op.backups.created", "Backup created.") + " " + name);
         } catch (IOException e) {
             log.warn("backup create failed for {}", site.id(), e);
@@ -165,7 +167,7 @@ public class TenantBackupsController {
             return; // the headers only: no archive is built, and nothing is downloaded
         }
         backups.backup(site.id(), response.getOutputStream());
-        siteLog.audit(site.id(), actor(authentication), "backup.downloaded", "full");
+        siteLog.auditNow(site.id(), actor(authentication), "backup.downloaded", "full");
     }
 
 
@@ -189,7 +191,7 @@ public class TenantBackupsController {
             return;
         }
         backups.backup(site.id(), response.getOutputStream(), BackupService.BackupPurpose.TRANSFER);
-        siteLog.audit(site.id(), actor(authentication), "backup.downloaded", "transfer");
+        siteLog.auditNow(site.id(), actor(authentication), "backup.downloaded", "transfer");
     }
 
     /**
@@ -212,7 +214,7 @@ public class TenantBackupsController {
         // resumable ranges handled by the framework). A HEAD request takes no copy, and a range that does not start
         // at the beginning continues a download already recorded, so neither writes a line.
         if (!isHead(request) && startsAtTheBeginning(request.getHeader(HttpHeaders.RANGE))) {
-            siteLog.audit(site.id(), actor(authentication), "backup.downloaded", "full " + filename);
+            siteLog.auditNow(site.id(), actor(authentication), "backup.downloaded", "full " + filename);
         }
         return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + filename + "\"")
@@ -226,7 +228,7 @@ public class TenantBackupsController {
     public String delete(@PathVariable String name, Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
         if (backups.delete(site.id(), name)) {
-            siteLog.audit(site.id(), actor(authentication), "backup.deleted", name);
+            siteLog.auditNow(site.id(), actor(authentication), "backup.deleted", name);
         }
         redirect.addFlashAttribute("flash", message("op.backups.deleted", "Backup deleted."));
         return "redirect:/__admin/backups";
@@ -234,16 +236,22 @@ public class TenantBackupsController {
 
     /** Restore the site from a stored backup (destructive — master only). */
     @PostMapping("/__admin/backups/{name}/restore")
-    public String restoreStored(@PathVariable String name, Authentication authentication, RedirectAttributes redirect) {
+    public String restoreStored(@PathVariable String name, @RequestParam(defaultValue = "replace") String users,
+                                Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
         tenantAuthority.require(authentication, site.id());
         try {
-            backups.restoreStored(site.id(), name, true); // a site manager never changes how the site is reached
-            siteLog.audit(site.id(), actor(authentication), "site.restored", name);
+            // A site manager never changes how the site is reached, nor its suspension or maintenance state.
+            RestoreOptions options = RestoreOptions.site(AppBackupsController.usersChoice(users));
+            backups.restoreStored(site.id(), name, options);
+            siteLog.auditNow(site.id(), actor(authentication), "site.restored", name + " "
+                    + AppBackupsController.describe(options));
             redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup."));
             redirect.addFlashAttribute(AppBackupsController.REVIEW_HOSTS, Boolean.TRUE);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
+        } catch (SiteMismatchException e) {
+            redirect.addFlashAttribute("error", AppBackupsController.mismatch(messages, e));
         } catch (IOException | RuntimeException e) {
             log.warn("restore failed for {} from {}", site.id(), name, e);
             redirect.addFlashAttribute("error", message("op.backups.restoreFailed", "Restore failed."));
@@ -253,7 +261,8 @@ public class TenantBackupsController {
 
     /** Restore the site from an uploaded backup file (destructive — master only). */
     @PostMapping("/__admin/backups/restore")
-    public String restoreUpload(@RequestParam("file") MultipartFile file, Authentication authentication,
+    public String restoreUpload(@RequestParam("file") MultipartFile file,
+                                @RequestParam(defaultValue = "replace") String users, Authentication authentication,
                                 RedirectAttributes redirect) {
         Site site = boundTenancy();
         tenantAuthority.require(authentication, site.id());
@@ -266,12 +275,16 @@ public class TenantBackupsController {
             return "redirect:/__admin/backups";
         }
         try (InputStream in = file.getInputStream()) {
-            backups.restore(site.id(), in, true); // a site manager never changes how the site is reached
-            siteLog.audit(site.id(), actor(authentication), "site.restored", "(upload)");
+            RestoreOptions options = RestoreOptions.site(AppBackupsController.usersChoice(users));
+            backups.restore(site.id(), in, options);   // routing, suspension and maintenance stay as they are
+            siteLog.auditNow(site.id(), actor(authentication), "site.restored", "(upload) "
+                    + AppBackupsController.describe(options));
             redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup."));
             redirect.addFlashAttribute(AppBackupsController.REVIEW_HOSTS, Boolean.TRUE);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
+        } catch (SiteMismatchException e) {
+            redirect.addFlashAttribute("error", AppBackupsController.mismatch(messages, e));
         } catch (IOException | RuntimeException e) {
             log.warn("restore-from-upload failed for {}", site.id(), e);
             redirect.addFlashAttribute("error", message("op.backups.restoreFailed", "Restore failed."));

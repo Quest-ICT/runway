@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.AppRealmPaths;
 import mx.quest.runway.web.RequestPaths;
 import mx.quest.runway.web.TenantConsolePaths;
@@ -51,9 +52,10 @@ public class BandwidthLimitFilter extends OncePerRequestFilter {
 
     /**
      * Exempt: the application realm and the tenant console (sign-in and recovery included), so nobody is locked out
-     * of lifting the block. Asked of the decoded path ({@link RequestPaths#normalized}), like every exemption.
+     * of lifting the block. Asked of the decoded path ({@link RequestPaths#normalized}), like every exemption. The admin API ({@code /__api}) is exempt too: it
+     * enforces the site's state in each operation instead.
      */
     private static boolean isExempt(String path) {
-        return AppRealmPaths.isAppRealm(path) || TenantConsolePaths.isConsole(path);
+        return AppRealmPaths.isAppRealm(path) || TenantConsolePaths.isConsole(path) || ApiPaths.isApi(path);
     }
 }

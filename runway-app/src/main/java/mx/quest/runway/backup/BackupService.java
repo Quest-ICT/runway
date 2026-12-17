@@ -1,5 +1,6 @@
 package mx.quest.runway.backup;
 
+import io.swagger.v3.oas.annotations.media.Schema;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
@@ -18,6 +19,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -48,6 +50,8 @@ import mx.quest.runway.spi.RunwaySpi;
 import mx.quest.runway.spi.model.SiteRef;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.security.User;
+import mx.quest.runway.security.UserFile;
 import mx.quest.runway.storage.Yaml;
 import mx.quest.runway.storage.Zips;
 import org.slf4j.Logger;
@@ -150,7 +154,10 @@ public class BackupService {
     }
 
     /** A stored backup file: its name, size in bytes, and last-modified instant (ISO-8601). */
-    public record StoredBackup(String name, long sizeBytes, String modifiedAt) {
+    public record StoredBackup(
+            @Schema(description = "The backup's file name; it names the backup in every call.") String name,
+            @Schema(description = "Its size in bytes.") long sizeBytes,
+            @Schema(description = "When it was written, as an ISO 8601 instant.") String modifiedAt) {
     }
 
     // --- streaming backup / restore ----------------------------------------------------------------
@@ -265,6 +272,32 @@ public class BackupService {
     }
 
     /**
+     * Restores {@code siteId} from {@code in} as {@code options} say: what becomes of the
+     * site's accounts, whose routing it keeps, and whether it keeps its suspension and maintenance state. An archive
+     * of another site is refused before the live site is touched.
+     *
+     * @return what the restore did
+     * @throws SiteMismatchException            if the archive names another site
+     * @throws UnsupportedBackupFormatException if the archive declares a newer format than this build restores
+     * @throws IOException if the archive is not a valid Runway backup, is unreadable, or a zip entry escapes
+     */
+    public RestoreReport restore(String siteId, InputStream in, RestoreOptions options) throws IOException {
+        requireSafe(siteId);
+        Objects.requireNonNull(options, "options");
+        ReentrantLock lock = lockFor(siteId);
+        // The write scope wraps the lock (HostWriteScope): plugin event callbacks for RESTORED run once the lock is
+        // released — and after the participant imports, so a plugin reacting to the restore sees its data in place.
+        try (HostWriteScope scope = HostWriteScope.enter()) {
+            lock.lock();
+            try {
+                return doRestore(siteId, in, options);
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    /**
      * Restores {@code siteId} from {@code in}, as {@link #restore(String, InputStream)}; with {@code keepRouting} the
      * site keeps the hosts and base URL it has now instead of the archive's. How a site is reached is the platform's
      * to set ({@code MANAGE_SITE_HOSTS}), so a site manager's restore never changes it: an archive is theirs to
@@ -272,18 +305,8 @@ public class BackupService {
      * is unset.
      */
     public void restore(String siteId, InputStream in, boolean keepRouting) throws IOException {
-        requireSafe(siteId);
-        ReentrantLock lock = lockFor(siteId);
-        // The write scope wraps the lock (HostWriteScope): plugin event callbacks for RESTORED run once the lock is
-        // released — and after the participant imports, so a plugin reacting to the restore sees its data in place.
-        try (HostWriteScope scope = HostWriteScope.enter()) {
-            lock.lock();
-            try {
-                doRestore(siteId, in, keepRouting);
-            } finally {
-                lock.unlock();
-            }
-        }
+        restore(siteId, in, keepRouting ? RestoreOptions.site(RestoreOptions.Users.REPLACE)
+                : RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.ARCHIVE));
     }
 
     /**
@@ -295,23 +318,393 @@ public class BackupService {
         return lock != null && lock.isHeldByCurrentThread();
     }
 
-    private void doRestore(String siteId, InputStream in, boolean keepRouting) throws IOException {
-        Site live = keepRouting ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId)) : null;
-        Staged staged = stageAndSwap(siteId, in, true);
-        if (live != null) {
+    private RestoreReport doRestore(String siteId, InputStream in, RestoreOptions options) throws IOException {
+        // The live record is read only when an option needs it: an archive or a live site too damaged to parse still
+        // restores with the archive's routing, as it always has.
+        boolean needsLive = options.routing() == RestoreOptions.Routing.KEEP || options.keepLiveState();
+        Site live = needsLive ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId)) : null;
+        Path liveDir = layout.siteDir(siteId);
+        List<String> warnings = new ArrayList<>();
+        Staged staged = stageAndSwap(siteId, in, true, warnings, (manifest, staging) -> {
+            requireSameSite(siteId, manifest, staging);
+            applyUsers(options.users(), staging, liveDir);
+        });
+        List<String> released = List.of();
+        if (options.routing() == RestoreOptions.Routing.KEEP) {
             keepRouting(siteId, live);
         } else {
-            releaseHostsClaimedElsewhere(siteId);
+            released = releaseHostsClaimedElsewhere(siteId, warnings);
+        }
+        if (options.keepLiveState()) {
+            keepLiveState(siteId, live);
         }
         // The on-disk swap is what the caches track — evict + fan out RESTORED NOW, before the (failure-tolerant)
         // participant imports, so a participant error can never leave stale caches serving the pre-restore site.
         sites.evict(siteId);
         events.publishEvent(new SiteChangedEvent(siteId, SiteChangedEvent.Kind.RESTORED));
-        importParticipants(siteId, staged.pluginData());
+        List<RestoreReport.ParticipantOutcome> outcomes = importParticipants(siteId, staged.pluginData(),
+                staged.manifest());
         if (staged.settled()) {
             deleteRecursively(staged.work());
         } // else: the site's previous logs wait in it for the next restore or start (swapIntoPlace)
-        log.info("restored site '{}' from backup", siteId);
+        log.info("restored site '{}' from backup (users: {}, routing: {})", siteId, lower(options.users()),
+                lower(options.routing()));
+        Site restored = readableRecord(siteId);   // the report must never fail a restore that has happened
+        return report(siteId, staged.manifest(), staged.stats(), false, lower(options.users()),
+                reportedAccounts(layout.siteDir(siteId).resolve(USERS_FILE), warnings), lower(options.routing()),
+                restored == null ? List.of() : restored.hosts(), restored == null ? null : restored.baseUrl(),
+                released, outcomes, warnings);
+    }
+
+    /**
+     * A dry run of {@link #restore(String, InputStream, RestoreOptions)}:
+     * reads the archive once under the same per-entry cap, applies the same format gate, validity checks and
+     * site-mismatch refusal, and reports what the restore would do. Writes nothing, takes no lock and never touches
+     * the site's work folder. Whether a plugin's import would succeed cannot be known beforehand: such participants
+     * are reported as {@code offered}.
+     *
+     * @throws SiteMismatchException            if the archive names another site
+     * @throws UnsupportedBackupFormatException if the archive declares a newer format than this build restores
+     * @throws IOException if the site does not exist or the archive is not a valid Runway backup
+     */
+    public RestoreReport inspect(String siteId, InputStream in, RestoreOptions options) throws IOException {
+        requireSafe(siteId);
+        Objects.requireNonNull(options, "options");
+        if (!sites.exists(siteId)) {
+            throw new java.nio.file.NoSuchFileException("no site " + siteId);
+        }
+        Scan scan = scan(in);
+        for (String named : java.util.Arrays.asList(scan.manifest().siteId(), scan.site().id())) {
+            if (named != null && !named.isBlank() && !named.equals(siteId)) {
+                throw new SiteMismatchException(siteId, named);
+            }
+        }
+        List<String> warnings = notInstalled(scan);
+        List<RestoreReport.Account> users = switch (options.users()) {
+            case REPLACE -> archivedAccounts(scan, false, warnings);
+            case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList());
+            case KEEP -> reportedAccounts(layout.siteDir(siteId).resolve(USERS_FILE), warnings);
+            case NONE -> List.of();
+        };
+        List<String> hosts;
+        String baseUrl;
+        List<String> released = List.of();
+        if (options.routing() == RestoreOptions.Routing.ARCHIVE) {
+            List<String> archived = scan.site().hosts();
+            released = SiteHosts.claimedElsewhere(sites, siteId, archived);
+            List<String> taken = released;
+            hosts = archived.stream().filter(h -> !taken.contains(h)).toList();
+            baseUrl = scan.site().baseUrl();
+            if (!released.isEmpty()) {
+                warnings.add("restored without host(s) " + released + ": another site answers on them now");
+            }
+        } else {
+            Site live = sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId));
+            hosts = live.hosts();
+            baseUrl = live.baseUrl();
+        }
+        return report(siteId, scan.manifest(), scan.stats(), true, lower(options.users()), users,
+                lower(options.routing()), hosts, baseUrl, released, offered(scan), warnings);
+    }
+
+    /**
+     * A dry run of {@link #createFromBackup(String, String, List, InputStream, RestoreOptions.Users)}: the same id and
+     * host checks, and the archive read as {@link #inspect} reads it.
+     *
+     * @throws IllegalStateException    if a site with {@code newId} already exists
+     * @throws IllegalArgumentException if a host is malformed or already belongs to another site, or for {@code KEEP}
+     */
+    public RestoreReport inspectCreate(String newId, List<String> hosts, InputStream in, RestoreOptions.Users users)
+            throws IOException {
+        if (users == RestoreOptions.Users.KEEP) {
+            throw new IllegalArgumentException("a new site has no accounts to keep: use replace, disable or none");
+        }
+        requireSafe(newId);
+        if (sites.exists(newId)) {
+            throw new IllegalStateException("a site with id '" + newId + "' already exists");
+        }
+        List<String> normalized = SiteHosts.normalize(hosts);
+        SiteHosts.requireUnclaimed(sites, newId, normalized);
+        Scan scan = scan(in);
+        List<String> warnings = notInstalled(scan);
+        List<RestoreReport.Account> accounts = switch (users) {
+            case REPLACE -> archivedAccounts(scan, false, warnings);
+            case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList());
+            case NONE, KEEP -> List.of();
+        };
+        return report(newId, scan.manifest(), scan.stats(), true, lower(users), accounts, "new",
+                normalized, scan.site().baseUrl(), List.of(), offered(scan), warnings);
+    }
+
+    /** What a dry run reads from an archive. */
+    private record Scan(BackupManifest manifest, ArchivedSite site, byte[] usersYaml, java.util.Set<String> pluginKeys,
+                        ArchiveStats stats) {
+    }
+
+    /**
+     * Reads an archive once, in memory and under the per-entry cap, as {@link #stageAndSwap} does: the same format
+     * gate, the same confinement check on site paths, the same validity rule. Only the manifest, {@code site.yml} and
+     * {@code users.yml} are kept; every other entry is counted and drained.
+     */
+    private Scan scan(InputStream in) throws IOException {
+        BackupManifest manifest = null;
+        byte[] siteYaml = null;
+        byte[] usersYaml = null;
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+        int siteFiles = 0;
+        int entries = 0;
+        long total = 0;
+        long largest = 0;
+        Path confinement = Path.of("staging");
+        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(in))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String name = entry.getName();
+                long size;
+                if (name.equals(MANIFEST)) {
+                    byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
+                    size = bytes.length;
+                    manifest = Yaml.read(new ByteArrayInputStream(bytes), BackupManifest.class);
+                    requireSupportedFormat(manifest);
+                } else if (name.startsWith(SITE_PREFIX)) {
+                    String rel = name.substring(SITE_PREFIX.length());
+                    PathSafety.resolveConfined(confinement, rel);   // the real restore refuses an escaping path
+                    if (rel.equals("site.yml") || rel.equals(USERS_FILE)) {
+                        byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
+                        size = bytes.length;
+                        if (rel.equals("site.yml")) {
+                            siteYaml = bytes;
+                        } else {
+                            usersYaml = bytes;
+                        }
+                    } else {
+                        size = Zips.copyBounded(zip, OutputStream.nullOutputStream(), maxEntryBytes);
+                    }
+                    siteFiles++;
+                } else if (name.startsWith(PLUGIN_PREFIX)) {
+                    String rest = name.substring(PLUGIN_PREFIX.length());
+                    int slash = rest.indexOf('/');
+                    if (slash > 0 && slash < rest.length() - 1) {
+                        keys.add(rest.substring(0, slash));
+                    }
+                    size = Zips.copyBounded(zip, OutputStream.nullOutputStream(), maxEntryBytes);
+                } else {
+                    size = Zips.copyBounded(zip, OutputStream.nullOutputStream(), maxEntryBytes);
+                }
+                entries++;
+                total += size;
+                largest = Math.max(largest, size);
+            }
+        }
+        if (manifest == null || siteFiles == 0 || siteYaml == null) {
+            throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
+        }
+        return new Scan(manifest, parseArchivedSite(siteYaml), usersYaml, keys,
+                new ArchiveStats(entries, total, largest));
+    }
+
+    /** The archive's accounts for a dry run; unreadable is a warning, as it would not fail the real restore. */
+    private static List<RestoreReport.Account> archivedAccounts(Scan scan, boolean disabled, List<String> warnings) {
+        try {
+            return accounts(parseUsers(scan.usersYaml()).stream().map(u -> disabled ? u.withEnabled(false) : u)
+                    .toList());
+        } catch (IOException unreadable) {
+            warnings.add("the backup's users.yml could not be read, so its accounts are not listed");
+            return List.of();
+        }
+    }
+
+    private List<String> notInstalled(Scan scan) {
+        List<String> warnings = new ArrayList<>();
+        for (String key : participantKeys(scan.manifest(), scan.pluginKeys())) {
+            if (participants.find(key).isEmpty()) {
+                warnings.add("participant '" + key + "' is not installed here, so its data stays unrestored");
+            }
+        }
+        return warnings;
+    }
+
+    private List<RestoreReport.ParticipantOutcome> offered(Scan scan) {
+        return participantKeys(scan.manifest(), scan.pluginKeys()).stream()
+                .map(key -> new RestoreReport.ParticipantOutcome(key,
+                        participants.find(key).isPresent() ? "offered" : "not-installed")).toList();
+    }
+
+    /** The files that hold a site's people, roles and grants. */
+    private static final String USERS_FILE = "users.yml";
+    private static final List<String> ACCOUNT_FILES = List.of(USERS_FILE, "roles.yml", "permissions.yml");
+
+    /** A check or change made on the staged site after validation and before the swap. */
+    @FunctionalInterface
+    private interface StagingStep {
+        void apply(BackupManifest manifest, Path staging) throws IOException;
+    }
+
+    /**
+     * Refuses an archive of another site: the manifest's site id and the archived {@code site.yml}'s id must each
+     * be absent or {@code target}. Restoring it would leave the target holding another site's identity.
+     */
+    private static void requireSameSite(String target, BackupManifest manifest, Path staging) throws IOException {
+        ArchivedSite archived = readArchivedSite(staging.resolve("site.yml"));
+        for (String named : java.util.Arrays.asList(manifest.siteId(), archived.id())) {
+            if (named != null && !named.isBlank() && !named.equals(target)) {
+                throw new SiteMismatchException(target, named);
+            }
+        }
+    }
+
+    /** Applies the accounts choice to the staged site: keep the live site's files, disable, or drop the archive's. */
+    private static void applyUsers(RestoreOptions.Users mode, Path staging, Path liveDir) throws IOException {
+        switch (mode) {
+            case REPLACE -> { }
+            case KEEP -> {
+                for (String name : ACCOUNT_FILES) {
+                    Path own = liveDir.resolve(name);
+                    Path archived = staging.resolve(name);
+                    if (Files.isRegularFile(own, LinkOption.NOFOLLOW_LINKS)) {
+                        Files.copy(own, archived, StandardCopyOption.REPLACE_EXISTING);
+                    } else {
+                        Files.deleteIfExists(archived);
+                    }
+                }
+            }
+            case DISABLE -> {
+                Path users = staging.resolve(USERS_FILE);
+                List<User> archived = readUsers(users);
+                if (!archived.isEmpty()) {
+                    try (OutputStream out = Files.newOutputStream(users)) {
+                        Yaml.write(out, new UserFile(archived.stream().map(u -> u.withEnabled(false)).toList()));
+                    }
+                }
+            }
+            case NONE -> {
+                for (String name : ACCOUNT_FILES) {
+                    Files.deleteIfExists(staging.resolve(name));
+                }
+            }
+            default -> throw new IllegalStateException("unknown users mode " + mode);
+        }
+    }
+
+    /** The users in a {@code users.yml}, read directly (never through a cache); empty when absent. */
+    private static List<User> readUsers(Path file) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return List.of();
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            return parseUsers(in.readAllBytes());
+        }
+    }
+
+    private static List<User> parseUsers(byte[] yaml) throws IOException {
+        if (yaml == null || yaml.length == 0) {
+            return List.of();
+        }
+        try {
+            UserFile file = Yaml.read(new ByteArrayInputStream(yaml), UserFile.class);
+            return file == null ? List.of() : file.users();
+        } catch (RuntimeException unreadable) {
+            throw new IOException("the backup's users.yml is not readable", unreadable);
+        }
+    }
+
+    /**
+     * The parts of an archived {@code site.yml} a restore decides on: its id, hosts and base URL. Read as plain YAML,
+     * not as a site record, so an archive from an older Runway, with fields since added or renamed, is still judged.
+     */
+    private record ArchivedSite(String id, List<String> hosts, String baseUrl) {
+    }
+
+    private static ArchivedSite readArchivedSite(Path file) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return new ArchivedSite(null, List.of(), null);
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            return parseArchivedSite(in.readAllBytes());
+        }
+    }
+
+    private static ArchivedSite parseArchivedSite(byte[] yaml) throws IOException {
+        Object parsed;
+        try {
+            parsed = yaml == null || yaml.length == 0 ? null : Yaml.read(new ByteArrayInputStream(yaml), Map.class);
+        } catch (RuntimeException unreadable) {
+            throw new IOException("not a valid Runway site backup (site.yml is unreadable)", unreadable);
+        }
+        if (!(parsed instanceof Map<?, ?> map)) {
+            return new ArchivedSite(null, List.of(), null);
+        }
+        List<String> hosts = map.get("hosts") instanceof List<?> list
+                ? list.stream().filter(java.util.Objects::nonNull).map(Object::toString).toList() : List.of();
+        return new ArchivedSite(map.get("id") == null ? null : map.get("id").toString(), hosts,
+                map.get("baseUrl") == null ? null : map.get("baseUrl").toString());
+    }
+
+    /** The accounts in {@code file} for a report; an unreadable file is a warning, never a failed restore. */
+    private static List<RestoreReport.Account> reportedAccounts(Path file, List<String> warnings) {
+        try {
+            return accounts(readUsers(file));
+        } catch (IOException | RuntimeException unreadable) {
+            warnings.add("the site's users.yml could not be read, so its accounts are not listed");
+            return List.of();
+        }
+    }
+
+    /** Accounts as a report shows them: username, tier and whether enabled; never a hash or an address. */
+    private static List<RestoreReport.Account> accounts(List<User> users) {
+        return users.stream().map(u -> new RestoreReport.Account(u.username(), tier(u), u.enabled())).toList();
+    }
+
+    private static String tier(User user) {
+        for (String tier : List.of(mx.quest.runway.security.Roles.SUPERADMIN, mx.quest.runway.security.Roles.ADMIN,
+                mx.quest.runway.security.Roles.OPERATOR)) {
+            if (user.roles().contains(tier)) {
+                return tier;
+            }
+        }
+        return null;
+    }
+
+    /** Puts the suspension and maintenance state the site had before the restore back on the restored record. */
+    private void keepLiveState(String siteId, Site live) throws IOException {
+        sites.evict(siteId);
+        Site restored = sites.find(siteId).orElseThrow(() -> new IOException("the restored site has no record"));
+        if (restored.status() != live.status() || restored.maintenance() != live.maintenance()
+                || !Objects.equals(restored.maintenanceMessage(), live.maintenanceMessage())) {
+            sites.save(restored.withStatus(live.status()).withMaintenance(live.maintenance(),
+                    live.maintenanceMessage()));
+        }
+    }
+
+    private static String lower(Enum<?> value) {
+        return value.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static RestoreReport report(String siteId, BackupManifest manifest, ArchiveStats stats, boolean dryRun,
+                                        String usersMode, List<RestoreReport.Account> accounts, String routingMode,
+                                        List<String> hosts, String baseUrl, List<String> released,
+                                        List<RestoreReport.ParticipantOutcome> participants, List<String> warnings) {
+        return new RestoreReport(siteId, manifest.siteId(), manifest.purpose(), manifest.formatVersion(), dryRun,
+                new RestoreReport.UsersOutcome(usersMode, accounts),
+                new RestoreReport.RoutingOutcome(routingMode, hosts == null ? List.of() : hosts, baseUrl, released),
+                participants, stats.entries(), stats.totalBytes(), stats.largestBytes(), warnings);
+    }
+
+    /** How many files an archive holds and how big they are uncompressed. */
+    private record ArchiveStats(int entries, long totalBytes, long largestBytes) {
+    }
+
+    /** The site's record, or {@code null} when it is absent or cannot be parsed. */
+    private Site readableRecord(String siteId) {
+        try {
+            sites.evict(siteId);
+            return sites.find(siteId).orElse(null);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
     }
 
     /** Puts the hosts and base URL the site had before the restore back on the restored record. */
@@ -331,25 +724,27 @@ public class BackupService {
      * drops the others, with a warning naming them. The operator re-adds a dropped host with Edit hosts once it
      * is free.
      */
-    private void releaseHostsClaimedElsewhere(String siteId) {
+    private List<String> releaseHostsClaimedElsewhere(String siteId, List<String> warnings) {
         sites.evict(siteId);
         Site restored;
         try {
             restored = sites.find(siteId).orElse(null);
         } catch (RuntimeException unreadable) {
-            return; // an unreadable record routes nowhere, so it claims nothing; the restore itself goes on
+            return List.of(); // an unreadable record routes nowhere, so it claims nothing; the restore itself goes on
         }
         if (restored == null) {
-            return;
+            return List.of();
         }
         synchronized (SiteHosts.CLAIMS) {
             List<String> taken = SiteHosts.claimedElsewhere(sites, siteId, restored.hosts());
             if (taken.isEmpty()) {
-                return;
+                return List.of();
             }
             List<String> kept = restored.hosts().stream().filter(host -> !taken.contains(host)).toList();
             sites.save(restored.withHosts(kept));
             log.warn("restored site '{}' without host(s) {}: another site answers on them now", siteId, taken);
+            warnings.add("restored without host(s) " + taken + ": another site answers on them now");
+            return taken;
         }
     }
 
@@ -366,6 +761,23 @@ public class BackupService {
      * @throws IOException           if the archive is not a valid Runway backup
      */
     public Site createFromBackup(String newId, String name, List<String> hosts, InputStream in) throws IOException {
+        createFromBackup(newId, name, hosts, in, RestoreOptions.Users.REPLACE);
+        return sites.find(newId).orElseThrow(() -> new IOException("the created site has no record"));
+    }
+
+    /**
+     * Creates a new site from a backup, as {@link #createFromBackup(String, String, List, InputStream)}, with the
+     * accounts choice: {@code REPLACE} brings the archive's people, roles and grants as they were,
+     * {@code DISABLE} brings them disabled, {@code NONE} brings none (the site's superadmins still reach it).
+     *
+     * @return what was created
+     * @throws IllegalArgumentException for {@code KEEP}, which a new site has nothing to keep for
+     */
+    public RestoreReport createFromBackup(String newId, String name, List<String> hosts, InputStream in,
+                                          RestoreOptions.Users users) throws IOException {
+        if (users == RestoreOptions.Users.KEEP) {
+            throw new IllegalArgumentException("a new site has no accounts to keep: use replace, disable or none");
+        }
         requireSafe(newId);
         // Refuse a malformed or taken host before staging the upload; the claim is checked again at the save.
         List<String> normalizedHosts = SiteHosts.normalize(hosts);
@@ -373,12 +785,12 @@ public class BackupService {
         hosts = normalizedHosts;
         // The write scope wraps the lock (HostWriteScope): plugin event callbacks run once it is released.
         try (HostWriteScope scope = HostWriteScope.enter()) {
-            return createFromBackupLocked(newId, name, hosts, in);
+            return createFromBackupLocked(newId, name, hosts, in, users);
         }
     }
 
-    private Site createFromBackupLocked(String newId, String name, List<String> hosts, InputStream in)
-            throws IOException {
+    private RestoreReport createFromBackupLocked(String newId, String name, List<String> hosts, InputStream in,
+                                                 RestoreOptions.Users users) throws IOException {
         ReentrantLock lock = lockFor(newId);
         lock.lock();
         try {
@@ -387,7 +799,10 @@ public class BackupService {
             if (sites.exists(newId)) {
                 throw new IllegalStateException("a site with id '" + newId + "' already exists");
             }
-            Staged staged = stageAndSwap(newId, in, false); // a new site starts its own logs
+            List<String> warnings = new ArrayList<>();
+            // A new site starts its own logs.
+            Staged staged = stageAndSwap(newId, in, false, warnings,
+                    (manifest, staging) -> applyUsers(users, staging, null));
             try {
                 // The staged site.yml still carries the SOURCE identity — no event has fired, so rewrite it now.
                 Site source = sites.find(newId).orElseThrow(() -> new IOException("restored site.yml is unreadable"));
@@ -405,9 +820,12 @@ public class BackupService {
                 // A backup import: mark it so birth-time default seeders (e.g. the favicon) stand down — an
                 // imported site must be a faithful copy of its backup, never gaining a default the source lacked.
                 events.publishEvent(SiteChangedEvent.createdFromBackup(newId));
-                importParticipants(newId, staged.pluginData());
-                log.info("created site '{}' from an uploaded backup", newId);
-                return created;
+                List<RestoreReport.ParticipantOutcome> outcomes = importParticipants(newId, staged.pluginData(),
+                        staged.manifest());
+                log.info("created site '{}' from an uploaded backup (users: {})", newId, lower(users));
+                return report(newId, staged.manifest(), staged.stats(), false, lower(users),
+                        reportedAccounts(layout.siteDir(newId).resolve(USERS_FILE), warnings), "new", created.hosts(),
+                        created.baseUrl(), List.of(), outcomes, warnings);
             } catch (IOException | RuntimeException failed) {
                 // The backup's site.yml didn't yield a valid site AFTER the swap — undo the half-created folder
                 // so no orphan (carrying the source id) is left behind, and no phantom blocks a retry.
@@ -424,7 +842,7 @@ public class BackupService {
 
     /** The result of staging a backup: the manifest, the plugin data to import, and the work dir to clean up. */
     private record Staged(BackupManifest manifest, Map<String, Map<String, byte[]>> pluginData, Path work,
-                          boolean settled) {
+                          boolean settled, ArchiveStats stats) {
     }
 
     /**
@@ -433,7 +851,8 @@ public class BackupService {
      * so create can rewrite the identity before anything observes the swapped-in files. {@code keepTransient}: the
      * live site's logs and stats stay with it (a restore), or are dropped (a new site starts its own).
      */
-    private Staged stageAndSwap(String siteId, InputStream in, boolean keepTransient) throws IOException {
+    private Staged stageAndSwap(String siteId, InputStream in, boolean keepTransient, List<String> warnings,
+                                StagingStep step) throws IOException {
         Path siteDir = layout.siteDir(siteId);
         Path work = workDir(siteId);
         Path staging = work.resolve("staging");
@@ -462,6 +881,9 @@ public class BackupService {
         Map<String, Map<String, byte[]>> pluginData = new LinkedHashMap<>();
         BackupManifest manifest = null;
         int stagedFiles = 0;
+        int entries = 0;
+        long total = 0;
+        long largest = 0;
         try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(in))) {
             ZipEntry entry;
             while ((entry = zip.getNextEntry()) != null) {
@@ -469,10 +891,12 @@ public class BackupService {
                     continue;
                 }
                 String name = entry.getName();
+                long size;
                 if (name.equals(MANIFEST)) {
                     // Bound the manifest read too — a bomb wearing manifest.yml's name would otherwise OOM the parser.
-                    manifest = Yaml.read(new ByteArrayInputStream(Zips.readBounded(zip, maxEntryBytes)),
-                            BackupManifest.class);
+                    byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
+                    size = bytes.length;
+                    manifest = Yaml.read(new ByteArrayInputStream(bytes), BackupManifest.class);
                     // Refuse a newer archive format as soon as we know it — before streaming the rest to disk.
                     requireSupportedFormat(manifest);
                 } else if (name.startsWith(SITE_PREFIX)) {
@@ -480,19 +904,23 @@ public class BackupService {
                     Files.createDirectories(target.getParent());
                     // Stream to disk under the per-entry cap so a highly-compressible entry can't fill the staging disk.
                     try (OutputStream fileOut = Files.newOutputStream(target)) {
-                        Zips.copyBounded(zip, fileOut, maxEntryBytes);
+                        size = Zips.copyBounded(zip, fileOut, maxEntryBytes);
                     }
                     restoreModificationTime(target, entry);
                     stagedFiles++;
                 } else if (name.startsWith(PLUGIN_PREFIX)) {
                     // Read into memory under the per-entry cap — the heap-exhaustion vector this guard closes.
-                    collectPluginEntry(pluginData, name.substring(PLUGIN_PREFIX.length()),
-                            Zips.readBounded(zip, maxEntryBytes));
+                    byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
+                    size = bytes.length;
+                    collectPluginEntry(pluginData, name.substring(PLUGIN_PREFIX.length()), bytes);
                 } else {
                     // Unrecognized entry: bound-drain it. Leaving it unread makes the next getNextEntry() inflate
                     // the whole (possibly bomb) entry while skipping — an unbounded CPU/time DoS past validation.
-                    Zips.copyBounded(zip, OutputStream.nullOutputStream(), maxEntryBytes);
+                    size = Zips.copyBounded(zip, OutputStream.nullOutputStream(), maxEntryBytes);
                 }
+                entries++;
+                total += size;
+                largest = Math.max(largest, size);
             }
         } catch (RuntimeException | IOException ex) {
             deleteRecursively(work);
@@ -505,9 +933,15 @@ public class BackupService {
             deleteRecursively(work);
             throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
         }
-        warnParticipantDrift(siteId, manifest, pluginData);
+        try {
+            step.apply(manifest, staging);   // the caller's checks and changes, with the live site still untouched
+        } catch (IOException | RuntimeException refused) {
+            deleteRecursively(work);
+            throw refused;
+        }
+        warnings.addAll(warnParticipantDrift(siteId, manifest, pluginData));
         boolean settled = swapIntoPlace(siteDir, staging, old, keepTransient);
-        return new Staged(manifest, pluginData, work, settled);
+        return new Staged(manifest, pluginData, work, settled, new ArchiveStats(entries, total, largest));
     }
 
     /**
@@ -530,7 +964,13 @@ public class BackupService {
     }
 
     /** Imports each plugin participant's data (failure-tolerant — a bad participant never fails the restore). */
-    private void importParticipants(String siteId, Map<String, Map<String, byte[]>> pluginData) {
+    private List<RestoreReport.ParticipantOutcome> importParticipants(String siteId,
+                                                                    Map<String, Map<String, byte[]>> pluginData,
+                                                                    BackupManifest manifest) {
+        Map<String, String> outcome = new LinkedHashMap<>();
+        for (String key : participantKeys(manifest, pluginData.keySet())) {
+            outcome.put(key, participants.find(key).isPresent() ? "imported" : "not-installed");
+        }
         SiteRef ref = new SiteRef(siteId);
         for (BackupParticipant participant : participants.all()) {
             try {
@@ -539,8 +979,13 @@ public class BackupService {
                 // Contained: the site files ARE restored; this participant's data is not. Logged (with the stack, once a
                 // minute per participant), counted against its plugin, and the next participant still runs.
                 participants.guard().record(participant, ContributionGuard.Axis.BACKUP_IMPORT, participant.key(), e);
+                if (outcome.containsKey(participant.key())) {
+                    outcome.put(participant.key(), "failed");
+                }
             }
         }
+        return outcome.entrySet().stream()
+                .map(e -> new RestoreReport.ParticipantOutcome(e.getKey(), e.getValue())).toList();
     }
 
     // --- stored backups (deployment-root backups/<siteId>/) ---------------------------------------
@@ -713,13 +1158,30 @@ public class BackupService {
 
     /** Restores a site from one of its stored backups; {@code keepRouting} as {@link #restore(String, InputStream, boolean)}. */
     public void restoreStored(String siteId, String name, boolean keepRouting) throws IOException {
+        restoreStored(siteId, name, keepRouting ? RestoreOptions.site(RestoreOptions.Users.REPLACE)
+                : RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.ARCHIVE));
+    }
+
+    /** Restores a site from one of its stored backups, as {@link #restore(String, InputStream, RestoreOptions)}. */
+    public RestoreReport restoreStored(String siteId, String name, RestoreOptions options) throws IOException {
+        try (InputStream in = Files.newInputStream(storedFile(siteId, name))) {
+            return restore(siteId, in, options);
+        }
+    }
+
+    /** A dry run of {@link #restoreStored(String, String, RestoreOptions)}. */
+    public RestoreReport inspectStored(String siteId, String name, RestoreOptions options) throws IOException {
+        try (InputStream in = Files.newInputStream(storedFile(siteId, name))) {
+            return inspect(siteId, in, options);
+        }
+    }
+
+    private Path storedFile(String siteId, String name) throws IOException {
         Path resolved = resolveBackup(siteId, name);
         if (resolved == null || !Files.isRegularFile(resolved)) {
-            throw new IOException("no such backup: " + name);
+            throw new java.nio.file.NoSuchFileException("no such backup: " + name);
         }
-        try (InputStream in = Files.newInputStream(resolved)) {
-            restore(siteId, in, keepRouting);
-        }
+        return resolved;
     }
 
     // --- internals ---------------------------------------------------------------------------------
@@ -772,18 +1234,27 @@ public class BackupService {
         }
     }
 
-    private void warnParticipantDrift(String siteId, BackupManifest manifest, Map<String, Map<String, byte[]>> data) {
-        for (String key : manifest.participants()) {
+    private List<String> warnParticipantDrift(String siteId, BackupManifest manifest,
+                                              Map<String, Map<String, byte[]>> data) {
+        List<String> warnings = new ArrayList<>();
+        for (String key : participantKeys(manifest, data.keySet())) {
             if (participants.find(key).isEmpty()) {
-                log.warn("backup of '{}' names participant '{}' which is not installed — its data stays unrestored",
-                        siteId, key);
+                log.warn("backup of '{}' carries data of participant '{}' which is not installed — it stays "
+                        + "unrestored", siteId, key);
+                warnings.add("participant '" + key + "' is not installed here, so its data stays unrestored");
             }
         }
-        for (String key : data.keySet()) {
-            if (participants.find(key).isEmpty()) {
-                log.warn("backup of '{}' carries plugin-data for absent participant '{}'", siteId, key);
-            }
+        return warnings;
+    }
+
+    /** Every participant the archive names or carries data for, manifest order first. */
+    private static java.util.Set<String> participantKeys(BackupManifest manifest, java.util.Collection<String> data) {
+        java.util.Set<String> keys = new java.util.LinkedHashSet<>();
+        if (manifest.participants() != null) {
+            keys.addAll(manifest.participants());
         }
+        keys.addAll(data);
+        return keys;
     }
 
     /**

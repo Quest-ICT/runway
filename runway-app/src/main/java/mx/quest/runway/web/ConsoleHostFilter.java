@@ -115,6 +115,15 @@ public class ConsoleHostFilter extends OncePerRequestFilter {
         response.sendError(HttpServletResponse.SC_NOT_FOUND);
     }
 
+    /**
+     * Whether the operator console may answer on {@code serverName} (the request's host, as received). The admin
+     * API's platform calls on the public listener follow the same rule, through this
+     * method, so the two cannot drift; the console's own matching is untouched by it.
+     */
+    public boolean allowsConsoleOn(String serverName) {
+        return allows(normalize(serverName), resolver.resolveExplicit(serverName));
+    }
+
     /** The rule from the class Javadoc. {@code site} is the site bound to {@code host}, with no fallback. */
     private boolean allows(String host, Optional<Site> site) {
         if (!allowed.isEmpty()) {

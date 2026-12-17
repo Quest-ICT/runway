@@ -72,6 +72,14 @@
                         <label class="form-label" id="cs-l-file" for="cs-file">Backup file</label>
                         <input class="form-control" id="cs-file" name="file" type="file" accept=".zip" required>
                     </div>
+                    <div class="col-md-6 mb-2">
+                        <label class="form-label" id="cs-l-users" for="cs-users">Accounts</label>
+                        <select class="form-select" id="cs-users" name="users">
+                            <option id="cs-users-replace" value="replace" selected>Bring the backup's accounts</option>
+                            <option id="cs-users-disable" value="disable">Bring the backup's accounts, disabled</option>
+                            <option id="cs-users-none" value="none">No accounts (its superadmins only)</option>
+                        </select>
+                    </div>
                 </div>
                 <button type="submit" class="btn btn-primary" id="cs-submit">Create site</button>
             </form>
@@ -96,6 +104,17 @@
                         <input class="sc-restore-csrf" type="hidden" name="_csrf" value="">
                         <input class="sc-restore-file form-control form-control-sm d-inline-block" type="file"
                                name="file" accept=".zip" style="width:auto" required>
+                        <select class="sc-restore-users form-select form-select-sm d-inline-block" name="users"
+                                aria-label="Accounts" style="width:auto">
+                            <option class="o-replace" value="replace" selected>Replace accounts with the backup's</option>
+                            <option class="o-keep" value="keep">Keep this site's accounts</option>
+                            <option class="o-disable" value="disable">Bring the backup's accounts, disabled</option>
+                        </select>
+                        <select class="sc-restore-routing form-select form-select-sm d-inline-block" name="routing"
+                                aria-label="Hosts" style="width:auto">
+                            <option class="o-archive" value="archive" selected>Use the backup's hosts</option>
+                            <option class="o-keep" value="keep">Keep this site's hosts</option>
+                        </select>
                         <button class="btn btn-sm btn-danger sc-restore" type="submit">Restore</button>
                     </form>
                 </div>
@@ -105,6 +124,17 @@
                         <span class="si-size text-secondary me-auto">size</span>
                         <form class="si-restore-form d-inline" method="post" action="#">
                             <input class="si-rcsrf" type="hidden" name="_csrf" value="">
+                            <select class="si-restore-users form-select form-select-sm d-inline-block" name="users"
+                                    aria-label="Accounts" style="width:auto">
+                            <option class="o-replace" value="replace" selected>Replace accounts with the backup's</option>
+                            <option class="o-keep" value="keep">Keep this site's accounts</option>
+                            <option class="o-disable" value="disable">Bring the backup's accounts, disabled</option>
+                            </select>
+                            <select class="si-restore-routing form-select form-select-sm d-inline-block" name="routing"
+                                    aria-label="Hosts" style="width:auto">
+                            <option class="o-archive" value="archive" selected>Use the backup's hosts</option>
+                            <option class="o-keep" value="keep">Keep this site's hosts</option>
+                            </select>
                             <button class="btn btn-sm si-restore" type="submit">Restore</button>
                         </form>
                         <form class="si-delete-form d-inline ms-1" method="post" action="#">

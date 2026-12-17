@@ -40,10 +40,29 @@ public class DashboardCardRegistry {
 
     /** The visible dashboard cards for {@code principal} in {@code realm} (+ bound {@code tenancyId}). */
     public List<Card> cardsFor(Realm realm, RunwayUserDetails principal, String tenancyId) {
+        return filtered(realm, decl -> visible(decl, principal, tenancyId));
+    }
+
+    /**
+     * The visible dashboard cards in {@code realm} for a caller whose permissions {@code holds} answers (an
+     * operation's {@code Caller}, person or token). A card that declares no permission is visible to every caller;
+     * one whose permission is not declared is visible to none.
+     */
+    public List<Card> cardsFor(Realm realm, java.util.function.Predicate<Permission> holds) {
+        return filtered(realm, decl -> {
+            if (decl.permission() == null || decl.permission().isBlank()) {
+                return true;
+            }
+            Permission permission = catalog.find(decl.permission()).orElse(null);
+            return permission != null && permission.realm() == realm && holds.test(permission);
+        });
+    }
+
+    private List<Card> filtered(Realm realm, CardFilter filter) {
         List<Card> cards = new ArrayList<>();
         for (LoadedPlugin plugin : runningPlugins.installed()) {
             for (PluginCardDecl decl : plugin.descriptor().dashboardCards()) {
-                if (decl.realm() != realm || !visible(decl, principal, tenancyId)) {
+                if (decl.realm() != realm || !filter.visible(decl)) {
                     continue;
                 }
                 cards.add(new Card(PluginTemplateResolver.PREFIX + plugin.id() + "/" + decl.fragment(),
@@ -52,6 +71,11 @@ public class DashboardCardRegistry {
         }
         cards.sort(Comparator.comparingInt(Card::order).thenComparing(Card::pluginId));
         return List.copyOf(cards);
+    }
+
+    @FunctionalInterface
+    private interface CardFilter {
+        boolean visible(PluginCardDecl decl);
     }
 
     private boolean visible(PluginCardDecl decl, RunwayUserDetails principal, String tenancyId) {

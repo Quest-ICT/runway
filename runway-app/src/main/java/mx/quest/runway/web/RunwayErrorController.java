@@ -15,6 +15,9 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.RequestMapping;
+import mx.quest.runway.api.ApiPaths;
+import mx.quest.runway.api.ApiProblem;
+import mx.quest.runway.api.ApiProblems;
 
 /**
  * Replaces Spring Boot's Whitelabel error page for every uncontrolled condition — an exception that bubbles to
@@ -59,6 +62,11 @@ public class RunwayErrorController implements ErrorController {
         // A console path refused on this host (ConsoleHostFilter) must look like any unknown page of the site that
         // answers here: the site's own 404, never the console error page with its "Back to the console" link.
         boolean refusedConsole = request.getAttribute(ConsoleHostFilter.REFUSED_ATTRIBUTE) != null;
+        // The admin API answers every error as a problem document, whatever produced it (no handler, the firewall,
+        // a body limit): a program must never have to parse an HTML page.
+        if (!refusedConsole && ApiPaths.isApi(path)) {
+            return apiError(status, path);
+        }
         if (!refusedConsole && (AppRealmPaths.isAppRealm(path) || path.startsWith("/__"))) {
             String home = AppRealmPaths.isAppRealm(path) ? "/__app"
                     : path.startsWith("/__admin") ? "/__admin" : "/";
@@ -69,6 +77,44 @@ public class RunwayErrorController implements ErrorController {
         Optional<Site> site = siteResolver.resolve(request.getServerName());
         Locale locale = site.map(Site::defaultLocale).orElse(Locale.ENGLISH);
         return errorPages.render(site.orElse(null), locale, status);
+    }
+
+    /** The problem document for an error on an admin API path, by status; the code names the kind of failure. */
+    private static ResponseEntity<String> apiError(HttpStatus status, String path) {
+        String code;
+        String detail;
+        switch (status) {
+            case NOT_FOUND -> {
+                code = "not-found";
+                detail = "Nothing is served at this path. The API's description lists every operation: "
+                        + "GET /__api/v1/app/openapi.json.";
+            }
+            case BAD_REQUEST -> {
+                code = "request.rejected";
+                detail = "The request was refused before it reached an operation: its path or headers are not "
+                        + "acceptable (an encoded or dot segment, for example). Send the plain path.";
+            }
+            case PAYLOAD_TOO_LARGE, CONTENT_TOO_LARGE -> {
+                code = "request.too-large";
+                detail = "The request body is larger than this operation accepts.";
+            }
+            case REQUEST_TIMEOUT -> {
+                code = "request.timeout";
+                detail = "The request body arrived too slowly. Send it again at a steady rate.";
+            }
+            default -> {
+                code = status.is5xxServerError() ? "internal.error" : "request.failed";
+                detail = status.is5xxServerError()
+                        ? "The server failed to complete the request. The server log has the details."
+                        : "The request could not be completed (" + status.value() + ").";
+            }
+        }
+        String body = new String(ApiProblems.toBytes(ApiProblem.of(status, code, detail, path)),
+                StandardCharsets.UTF_8);
+        return ResponseEntity.status(status)
+                .cacheControl(CacheControl.noStore())
+                .contentType(MediaType.parseMediaType(ApiProblem.MEDIA_TYPE))
+                .body(body);
     }
 
     /**

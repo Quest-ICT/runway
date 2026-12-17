@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.AppRealmPaths;
 import mx.quest.runway.web.RequestPaths;
 import mx.quest.runway.web.TenantConsolePaths;
@@ -48,10 +49,11 @@ public class MaintenanceSiteFilter extends OncePerRequestFilter {
     /**
      * Exempt: the application realm (operator console never locked out) <b>and</b> the tenant console realm
      * (so the site manager can sign in, recover a password and turn maintenance back off). Asked of the decoded
-     * path ({@link RequestPaths#normalized}), like every exemption.
+     * path ({@link RequestPaths#normalized}), like every exemption. The admin API ({@code /__api}) is exempt too: it
+     * enforces the site's state in each operation instead.
      */
     private static boolean isExempt(String path) {
-        return AppRealmPaths.isAppRealm(path) || TenantConsolePaths.isConsole(path);
+        return AppRealmPaths.isAppRealm(path) || TenantConsolePaths.isConsole(path) || ApiPaths.isApi(path);
     }
 
     /** A minimal self-contained maintenance page — no template engine (this filter runs before MVC). */

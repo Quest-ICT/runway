@@ -3,10 +3,8 @@ package mx.quest.runway.console;
 import java.util.List;
 import mx.quest.runway.authz.AuthorizationService;
 import mx.quest.runway.authz.Permissions;
-import mx.quest.runway.plugin.RunningPlugins;
-import mx.quest.runway.security.AppUserStore;
+import mx.quest.runway.ops.system.SystemOperations;
 import mx.quest.runway.security.RunwayUserDetails;
-import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.Realm;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
@@ -15,7 +13,8 @@ import org.springframework.web.bind.annotation.GetMapping;
 
 /**
  * The application-realm operator home ({@code /__app}) — a dashboard rendered through the {@code op-layout}
- * shell: at-a-glance counts (sites, application users, loaded plugins) over the already-tested stores, plus the
+ * shell: at-a-glance counts (sites, application users, loaded plugins) from {@link SystemOperations#dashboard}, the
+ * operation the admin API calls too, plus the
  * plugin dashboard-card host. {@link OperatorModelAdvice} supplies the chrome (app topbar, plugin menu).
  *
  * <p><b>Gate.</b> The dashboard content — the counts <em>and</em> the plugin cards — needs
@@ -28,17 +27,13 @@ import org.springframework.web.bind.annotation.GetMapping;
 @Controller
 public class AppHomeController {
 
-    private final SiteStore sites;
-    private final AppUserStore appUsers;
-    private final RunningPlugins runningPlugins;
+    private final SystemOperations system;
     private final DashboardCardRegistry cards;
     private final AuthorizationService authorization;
 
-    public AppHomeController(SiteStore sites, AppUserStore appUsers, RunningPlugins runningPlugins,
-                            DashboardCardRegistry cards, AuthorizationService authorization) {
-        this.sites = sites;
-        this.appUsers = appUsers;
-        this.runningPlugins = runningPlugins;
+    public AppHomeController(SystemOperations system, DashboardCardRegistry cards,
+                             AuthorizationService authorization) {
+        this.system = system;
         this.cards = cards;
         this.authorization = authorization;
     }
@@ -51,9 +46,10 @@ public class AppHomeController {
                 && authorization.mayAccess(principal, Permissions.VIEW_APP_DASHBOARD, null);
         model.addAttribute("canViewDashboard", dashboard);
         if (dashboard) {
-            model.addAttribute("countSites", sites.findAll().size());
-            model.addAttribute("countUsers", appUsers.list().size());
-            model.addAttribute("countPlugins", runningPlugins.installed().size());
+            SystemOperations.Dashboard counts = system.dashboard(ConsoleCallers.platform(authentication));
+            model.addAttribute("countSites", counts.sites());
+            model.addAttribute("countUsers", counts.appUsers());
+            model.addAttribute("countPlugins", counts.plugins());
         }
         model.addAttribute("dashboardCards",
                 dashboard ? cards.cardsFor(Realm.APPLICATION, principal, null) : List.of());

@@ -213,29 +213,29 @@ class TenantBackupsScreenTest {
         mvc.perform(post("/__admin/backups/create").session(admin).with(csrf()))
                 .andExpect(status().is3xxRedirection());
         String name = backups.list("acme").get(0).name();
-        verify(siteLog).audit("acme", "admin", "backup.saved", name);
+        verify(siteLog).auditNow("acme", "admin", "backup.saved", name);
 
         mvc.perform(get("/__admin/backups/download").session(admin)).andExpect(status().isOk());
-        verify(siteLog).audit("acme", "admin", "backup.downloaded", "full");
+        verify(siteLog).auditNow("acme", "admin", "backup.downloaded", "full");
         mvc.perform(get("/__admin/backups/download-transfer").session(admin)).andExpect(status().isOk());
-        verify(siteLog).audit("acme", "admin", "backup.downloaded", "transfer");
+        verify(siteLog).auditNow("acme", "admin", "backup.downloaded", "transfer");
         mvc.perform(get("/__admin/backups/" + name + "/download").session(admin)).andExpect(status().isOk());
-        verify(siteLog).audit("acme", "admin", "backup.downloaded", "full " + name);
+        verify(siteLog).auditNow("acme", "admin", "backup.downloaded", "full " + name);
 
         mvc.perform(post("/__admin/backups/" + name + "/restore").session(admin).with(csrf()))
                 .andExpect(flash().attributeExists("flash"));
-        verify(siteLog).audit("acme", "admin", "site.restored", name);
+        verify(siteLog).auditNow("acme", "admin", "site.restored", name + " users=replace routing=keep");
         byte[] zip = mvc.perform(get("/__admin/backups/download").session(admin)).andReturn()
                 .getResponse().getContentAsByteArray();
         mvc.perform(multipart("/__admin/backups/restore")
                         .file(new MockMultipartFile("file", "acme.zip", "application/zip", zip))
                         .session(admin).with(csrf()))
                 .andExpect(flash().attributeExists("flash"));
-        verify(siteLog).audit("acme", "admin", "site.restored", "(upload)");
+        verify(siteLog).auditNow("acme", "admin", "site.restored", "(upload) users=replace routing=keep");
 
         mvc.perform(post("/__admin/backups/" + name + "/delete").session(admin).with(csrf()))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog).audit("acme", "admin", "backup.deleted", name);
+        verify(siteLog).auditNow("acme", "admin", "backup.deleted", name);
     }
 
     /** A refused, failed or empty act writes nothing: the log says what happened, not what was tried. */
@@ -268,8 +268,8 @@ class TenantBackupsScreenTest {
                         .file(new MockMultipartFile("file", "junk.zip", "application/zip", new byte[] {1, 2, 3}))
                         .session(admin).with(csrf()))
                 .andExpect(flash().attributeExists("error"));
-        verify(siteLog, never()).audit(anyString(), anyString(), startsWith("backup."), anyString());
-        verify(siteLog, never()).audit(anyString(), anyString(), eq("site.restored"), anyString());
+        verify(siteLog, never()).auditNow(anyString(), anyString(), startsWith("backup."), anyString());
+        verify(siteLog, never()).auditNow(anyString(), anyString(), eq("site.restored"), anyString());
     }
 
     /** A backup over runway.backups.max-upload-bytes is refused before it is read, with the limit named. */
@@ -286,7 +286,7 @@ class TenantBackupsScreenTest {
                 .andExpect(status().is3xxRedirection())
                 .andExpect(flash().attribute("error", Matchers.containsString("at most 2 MB")));
         assertEquals(before, Files.readString(home, StandardCharsets.UTF_8), "the site was not replaced");
-        verify(siteLog, never()).audit(anyString(), anyString(), eq("site.restored"), anyString());
+        verify(siteLog, never()).auditNow(anyString(), anyString(), eq("site.restored"), anyString());
     }
 
     /** Without MANAGE_BACKUPS at all, nothing — not even a transfer copy. */

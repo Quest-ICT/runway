@@ -208,11 +208,11 @@ public class ConsoleUserService {
 
     /**
      * {@code target} with a new display name (blank ⇒ the username) and recovery email (blank ⇒ none), after the
-     * checks every console profile edit shares. Package-visible for the site-masters screen.
+     * checks every console profile edit shares. Public for the site-masters screen and its operations.
      *
      * @throws UserEditException when the name is too long or the email is not an address
      */
-    static User withProfile(User target, String displayName, String email) {
+    public static User withProfile(User target, String displayName, String email) {
         String name = blank(displayName) ? target.username() : displayName.trim();
         if (name.length() > MAX_DISPLAY_NAME) {
             throw new UserEditException("displayNameTooLong",
@@ -226,7 +226,7 @@ public class ConsoleUserService {
      *
      * @throws UserEditException when a non-blank value is not an address
      */
-    static String recoveryEmail(String email) {
+    public static String recoveryEmail(String email) {
         String mail = blank(email) ? "" : email.trim();
         if (!mail.isEmpty() && (mail.length() > MAX_EMAIL || !EMAIL.matcher(mail).matches())) {
             throw new UserEditException("invalidEmail", "'" + mail + "' is not a valid email address");

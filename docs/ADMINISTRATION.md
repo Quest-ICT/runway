@@ -68,7 +68,7 @@ a listing table's column menu). Day-to-day operational troubleshooting lives in
 | **Database** | **None.** The kernel is filesystem/YAML-backed on purpose; there is no SQL server to install or configure, and the first-run wizard never asks for one. Plugins that need one use PostgreSQL or MariaDB through the **database plugins** (§11.1). |
 | **CPU / RAM** | Modest. The service runs in one JVM; the shipped heap is `-Xms256m -Xmx1g` (`JAVA_OPTS` in the unit), which suits a small VM. Note the sizing interlock: each Argon2id password verification costs 19–32 MiB, and the hash pool is bounded (`runway.security.max-concurrent-hashes`, default 8) precisely so a login flood cannot exhaust heap — keep `-Xmx` comfortably above `max-concurrent-hashes × memory-cost`. |
 | **Disk** | The code footprint is small (a single fat jar). Plan capacity for **editable state**: `external/` (config + all site folders), `logs/`, and `backups/` (site backup archives can be large — see **§13**). |
-| **Network / ports** | One HTTP listener. By default Runway serves **plain HTTP on port 8080** and expects a reverse proxy (HAProxy/nginx/Caddy) in front to terminate TLS (**§7**). Change the port with `--server.port=` (`RUNWAY_OPTS`). Binding a privileged port (80/443) directly needs `CAP_NET_BIND_SERVICE` — see the unit (**§6**). |
+| **Network / ports** | One HTTP listener, plus the admin API's loopback port (`127.0.0.1:8091` by default, reachable only from the server itself; `runway.api.listen`, §17). Each Runway on one host needs its own API port or `off`. By default Runway serves **plain HTTP on port 8080** and expects a reverse proxy (HAProxy/nginx/Caddy) in front to terminate TLS (**§7**). Change the port with `--server.port=` (`RUNWAY_OPTS`). Binding a privileged port (80/443) directly needs `CAP_NET_BIND_SERVICE` — see the unit (**§6**). |
 
 Clustering is **opt-in and off by default** (`runway.cluster.enabled`, set in the external
 `application.yml`). Left off — the default, and what the sizing figures below assume — no Hazelcast member
@@ -1593,7 +1593,18 @@ the Backups screen shows the site's hosts and base URL **as they now are**, with
 check them before anything else, because a backup taken on another installation, or before the site moved, brings
 back how it was reached then. A restore made from the site's own console keeps the hosts and
 base URL the site has: how a site is reached is yours to set, never the site manager's, and a backup file is
-theirs to write. A host is a plain DNS name: no scheme, path,
+theirs to write. Since 1.4.0 the application console's restore asks two things, preselected to the
+behaviour above: **Hosts**, *Use the backup's hosts* or *Keep this site's hosts*; and **Accounts**, *Replace accounts
+with the backup's* (its users, roles and permissions as they were), *Keep this site's accounts*, or *Bring the backup's
+accounts, disabled* (each one stays disabled until you enable it). Keeping the hosts and disabling the accounts is the
+safe choice for a backup taken on another server, such as a development one: the restored site then answers only
+where it did, and no account from elsewhere can sign in before you have looked at it. **Create a site from a backup**
+asks the same about accounts, with *No accounts* in place of *Keep* (then only a superadmin you assign to it, or one
+assigned to every site, can manage it). A restore
+**refuses a backup of another site** (its `manifest.yml` or `site.yml` names a different site id) and changes
+nothing: *This backup is of site "a", not "b"*. Restoring one site's backup over another would leave the target with
+the other site's identity; bring it in with **Create a site from a backup** instead. Each restore's activity line
+records the choices (`users=… routing=…`). A host is a plain DNS name: no scheme, path,
 port (`example.com:8080`), wildcard (`*.example.com`) or underscore, and an international name is written in its
 `xn--` form. The port is never part of the match: a site answers on its hosts on whatever port Runway listens on.
 The **first** host is the primary one: the site's links are built on it unless a base URL is set. Leaving the list empty
@@ -2645,7 +2656,8 @@ site's: a malformed host, or one another site answers on, is refused before anyt
 *"Those hosts cannot be used:"* followed by the reason. Empty hosts are allowed (the site is
 then reachable only as the catch-all default). Everything else comes from the archive: the languages, the base URL
 (set it again in **Edit hosts** if it named the old site's host), the editorial level, the content, and the site's
-own users with their password hashes and permissions. The new site starts **active**. Its **superadmins** do not
+own users with their password hashes and permissions, unless you chose to bring them disabled or to bring no
+accounts (the account choices are explained in §10, with the restore). The new site starts **active**. Its **superadmins** do not
 come with it: they live in `external/site-users.yml`, outside the site folder, so assign one on **Site master
 users** (§10) — until then only the site's own users (and a superadmin assigned `"*"`, §10) can manage the new site.
 
@@ -2676,8 +2688,9 @@ with:
   unpublished revisions waiting for review and their `review.yml` records, which name the accounts that
   submitted and returned them (often email addresses) and the reviewer's free-text note. The recipient gets the
   site as published. The archive's `manifest.yml` lists every omission under `omitted:`, and the site's
-  **Backups** screen shows, under the transfer button, what a copy made now would leave out. Restoring a transfer
-  copy works as before: the omitted files are simply absent, and every plugin treats an absent file as empty.
+  **Backups** screen shows, under the transfer button, what a copy made now would leave out. A transfer copy is
+  brought in with **Create a site from a backup** (a restore refuses it over a site with another id, since the copy
+  keeps its own site's id): the omitted files are simply absent, and every plugin treats an absent file as empty.
 
 A **full backup keeps everything**, personal data included — it is for recovering this site, and a backup that
 silently dropped submissions would not restore the site you had. Treat backup files accordingly. Note also that
@@ -3232,5 +3245,105 @@ sudo ufw status                        # ufw
 
 **Passwords.** Set `runway.security.password-strength: HIGH` (or via the Settings screen) for
 higher-value deployments (**§8.1**); it applies to new/changed passwords only.
+
+## 17. The admin API and API tokens
+
+Runway has an HTTP API for programs and AI agents: what a person does in the console, a program does through
+`/__api/v1/`, under a token a person issued for it. The API calls the same operations as the console screens, so the
+same permissions, checks and audit lines apply; a program gets no back door. Its rules for staying compatible are in
+[API-STABILITY.md](API-STABILITY.md), and its full description, every operation, parameter and field, is the OpenAPI
+document `docs/api/openapi.json`, also served on the API listener at `GET /__api/v1/app/openapi.json` to platform
+tokens (a site token's client uses the shipped copy).
+
+**What the API covers in this release:** the server's state (about, health, dashboard, the template cache), sites
+(create, change, hosts, suspend, resume, delete, demos, the default site), site superadmins, site templates,
+backups (store, download, live archives, restore and create-from-backup, with a dry run), and each site's users,
+roles and permissions. The rest of the console follows group by group in later releases;
+`docs/api/console-coverage.yml` lists every console route with its API call, the release planned for it, or the
+reason it stays with people.
+
+### The loopback listener (`runway.api.listen`)
+
+The API answers on its own port, opened at startup on a loopback address: `127.0.0.1:8091` by default. Only programs
+on the server itself reach it, so the default needs no firewall change and no TLS. Set `runway.api.listen` to another
+loopback address and port if 8091 is taken, or leave it empty to turn the listener off. It must stay a loopback
+address: a token issued without address ranges is accepted only there. A program on another machine needs a token
+with source address ranges (below) and calls the public HTTPS address instead.
+
+### Issuing a token
+
+Tokens are issued in the console, never through the API: **Settings → API tokens** on the platform console for
+platform tokens, and **Settings → API tokens** on a site's console for that site's tokens. On the platform, the
+application superadmin and the platform administrators may issue; on a site, its superadmin and its ADMIN-tier users.
+
+1. Give the token a **name** (letters, digits, dots, underscores and hyphens, up to 64). It names the token in every
+   audit line, so name it after the program that uses it.
+2. Choose its **permissions**, or start from a preset (*Read only*, *Site refresh*). A token can hold only
+   permissions you hold yourself.
+3. Choose any **capabilities**: powers no role can be given, which only an issuer who holds them can put on a
+   token. The screen warns about four of them: installing plugins (equivalent to full control), setting people's
+   passwords (an account it creates outlives the token), restoring sites (replaces content and, unless told to keep
+   them, users and permissions), and downloading full archives (they contain password hashes and encrypted secrets).
+4. Set when it **expires**: 1 to 366 days.
+5. Leave **source address ranges** empty for a program on this server (loopback listener only), or list the ranges
+   a remote program calls from. A range that covers every address is refused.
+
+The token string, `rwt_…`, is shown **once**. Runway keeps only a hash of it (`external/api-tokens.yml`). Hand it to
+the program as a secret: an environment variable or a file only the program's user can read, never a URL, a command
+line others can see, or a repository. The program sends it as `Authorization: Bearer rwt_…`, and can check what its
+token holds with `GET /__api/v1/app/token` (or `/__api/v1/sites/{siteId}/token`).
+
+### What a token can do, and when it stops
+
+- A platform token acts on the platform; a site token on its own site only. Neither crosses over.
+- On every call the token's permission must be on the token **and** held by its issuer at that moment. If the issuer
+  is suspended or deleted, loses a permission on the token, or changes their password by any route, the token is
+  **suspended**. The issuer or an administrator can **reactivate** it on the screen, checked against the issuer as
+  they are then.
+- A token never manages tokens. Issuing, rotating, reactivating and revoking stay in the console.
+- A site token acts only on site users who hold nothing the token does not hold, hands out a role or permission only
+  when it holds every key involved, and cannot set its issuer's password.
+- **Rotate** replaces the secret: the old string stops at once and the new one is shown once. **Revoke** ends the
+  token for good. Deleting a site revokes its tokens, and a site created again under the same id never accepts
+  them; restoring a site in place keeps them.
+
+### What a program sees
+
+- **Errors** are problem documents (`application/problem+json`) with a stable `code` and a sentence saying what to do
+  next.
+- **Long operations** (storing a backup, a restore, a create-from-backup) answer `202` with a job to poll at the
+  `Location` it gives.
+- **Retries** are safe with an `Idempotency-Key` header on every `POST` except the upload-session calls (an upload
+  resumes by its own id): the same key answers with the same job or the same refusal, for 7 days.
+- **Dry runs** (`?dryRun=true`) check everything and change nothing; a restore's dry run reads the archive and reports
+  the accounts, routing and plugin data it would bring.
+- **Uploads** (a backup to restore, a site template) go in chunks through `/uploads`, each with its own cap
+  (`runway.api.max-upload-bytes.*`, listed in SETTINGS-REFERENCE.md under *Admin API*); a JSON body is capped by
+  `runway.api.max-json-bytes`.
+
+### The audit trail
+
+Every change a token makes is recorded where the console's change would be: the activity log for the platform, the
+site's audit log for a site. The actor is `api:<token id>`, and the line ends with
+`via=api token=<name> issuer=<who issued it> ip=<address>`. A site's lines for API changes are written to disk before
+the call answers, so a flood of other traffic cannot push them out. Issuing, rotating, reactivating and revoking a
+token are recorded too, and so is a wrong secret sent for an existing token (`api.auth-failed`, at most once a
+minute per token and address).
+
+### Rate limits
+
+API calls pass the same limiter as every other request (the protection plugin, §12): a burst past the limit gets `429`
+with `Retry-After`, and a well-behaved client waits that long and retries with the same `Idempotency-Key`. Every
+program on the server calls from `127.0.0.1`, so they share one bucket. If a reverse proxy on the same server
+forwards public traffic without `X-Forwarded-For`, that traffic shares the bucket too; configure the proxy to send
+the header and list it as trusted (§7) so visitors and programs are counted apart, and exempt its health check as
+§12 shows: otherwise a program's burst can make the proxy's health check fail and take the sites offline.
+
+### What stays with people
+
+The first-run wizard, issuing and managing tokens, signing in and out, password recovery, a person's own account
+screen, the console language and the sign-in defences (CAPTCHA, "remember this device") are not in the API, by
+design. Form pages with no data of their own (a new-item form, the preview window, the console home pages) are not
+mirrored either: the API's reads serve their data.
 
 Operational troubleshooting lives in [OPERATIONS.md](OPERATIONS.md).

@@ -1,5 +1,7 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.backup.RestoreOptions;
+import mx.quest.runway.backup.SiteMismatchException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -70,6 +72,8 @@ public class AppBackupsController {
 
     /** Flash attribute naming the site whose hosts the Backups screen shows for review after a restore. */
     static final String REVIEW_HOSTS = "reviewHostsOf";
+    /** Flash: the restore kept the site's own hosts, so the review panel must not say the backup's were applied. */
+    static final String REVIEW_KEPT = "reviewHostsKept";
 
     /** One site row: its id and the backups stored for it on the server. */
     public record SiteBackups(String siteId, List<StoredBackup> stored) {
@@ -153,6 +157,8 @@ public class AppBackupsController {
     /** Restore any site from an uploaded backup (replaces that site). */
     @PostMapping("/__app/backups/{siteId}/restore")
     public String restoreUpload(@PathVariable String siteId, @RequestParam("file") MultipartFile file,
+                                @RequestParam(defaultValue = "replace") String users,
+                                @RequestParam(defaultValue = "archive") String routing,
                                 Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         if (file == null || file.isEmpty()) {
@@ -164,12 +170,16 @@ public class AppBackupsController {
             return "redirect:/__app/backups";
         }
         try (InputStream in = file.getInputStream()) {
-            backups.restore(siteId, in);
-            activity.record(authentication.getName(), "site.restored", siteId + " (upload)");
+            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing));
+            backups.restore(siteId, in, options);
+            activity.record(authentication.getName(), "site.restored", siteId + " (upload) " + describe(options));
             redirect.addFlashAttribute("flash", message("op.appbackups.restored", "Site restored."));
             redirect.addFlashAttribute(REVIEW_HOSTS, siteId);
+            redirect.addFlashAttribute(REVIEW_KEPT, options.routing() == RestoreOptions.Routing.KEEP);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
+        } catch (SiteMismatchException e) {
+            redirect.addFlashAttribute("error", mismatch(messages, e));
         } catch (IOException | RuntimeException e) {
             log.warn("app-realm restore-from-upload failed for {}", siteId, e);
             redirect.addFlashAttribute("error", message("op.appbackups.restoreFailed", "Restore failed."));
@@ -180,15 +190,21 @@ public class AppBackupsController {
     /** Restore a site from one of its stored backups. */
     @PostMapping("/__app/backups/{siteId}/{name}/restore")
     public String restoreStored(@PathVariable String siteId, @PathVariable String name,
+                                @RequestParam(defaultValue = "replace") String users,
+                                @RequestParam(defaultValue = "archive") String routing,
                                 Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            backups.restoreStored(siteId, name);
-            activity.record(authentication.getName(), "site.restored", siteId + "/" + name);
+            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing));
+            backups.restoreStored(siteId, name, options);
+            activity.record(authentication.getName(), "site.restored", siteId + "/" + name + " " + describe(options));
             redirect.addFlashAttribute("flash", message("op.appbackups.restored", "Site restored."));
             redirect.addFlashAttribute(REVIEW_HOSTS, siteId);
+            redirect.addFlashAttribute(REVIEW_KEPT, options.routing() == RestoreOptions.Routing.KEEP);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
+        } catch (SiteMismatchException e) {
+            redirect.addFlashAttribute("error", mismatch(messages, e));
         } catch (IOException | RuntimeException e) {
             redirect.addFlashAttribute("error", message("op.appbackups.restoreFailed", "Restore failed."));
         }
@@ -210,6 +226,7 @@ public class AppBackupsController {
     @PostMapping("/__app/backups/create-site")
     public String createSite(@RequestParam String newId, @RequestParam(required = false) String name,
                              @RequestParam(required = false) String hosts, @RequestParam("file") MultipartFile file,
+                             @RequestParam(defaultValue = "replace") String users,
                              Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         if (file == null || file.isEmpty()) {
@@ -230,8 +247,10 @@ public class AppBackupsController {
             return "redirect:/__app/backups";
         }
         try (InputStream in = file.getInputStream()) {
-            backups.createFromBackup(newId.strip(), name, splitHosts(hosts), in);
-            activity.record(authentication.getName(), "site.created-from-backup", newId.strip());
+            RestoreOptions.Users accounts = usersChoice(users);
+            backups.createFromBackup(newId.strip(), name, splitHosts(hosts), in, accounts);
+            activity.record(authentication.getName(), "site.created-from-backup", newId.strip() + " users="
+                    + accounts.name().toLowerCase(java.util.Locale.ROOT));
             redirect.addFlashAttribute("flash", message("op.appbackups.created", "Site created from backup."));
             redirect.addFlashAttribute(REVIEW_HOSTS, newId.strip());
         } catch (UnsupportedBackupFormatException e) {
@@ -245,6 +264,33 @@ public class AppBackupsController {
             redirect.addFlashAttribute("error", message("op.appbackups.createFailed", "Could not create the site."));
         }
         return "redirect:/__app/backups";
+    }
+
+    /**
+     * The accounts choice a restore or create form sent, preselected to today's behaviour.
+     *
+     * @throws IllegalArgumentException for a value the form never offers
+     */
+    static RestoreOptions.Users usersChoice(String value) {
+        return RestoreOptions.Users.valueOf(value == null ? "REPLACE" : value.strip().toUpperCase(java.util.Locale.ROOT));
+    }
+
+    /** The routing choice a platform restore form sent. */
+    static RestoreOptions.Routing routingChoice(String value) {
+        return RestoreOptions.Routing.valueOf(value == null ? "ARCHIVE"
+                : value.strip().toUpperCase(java.util.Locale.ROOT));
+    }
+
+    /** The choices as an activity line records them. */
+    static String describe(RestoreOptions options) {
+        return "users=" + options.users().name().toLowerCase(java.util.Locale.ROOT) + " routing="
+                + options.routing().name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** The refusal of another site's archive, in the operator's language. */
+    static String mismatch(MessageSource messages, SiteMismatchException e) {
+        return messages.getMessage("op.restore.mismatch", new Object[] {e.archiveSiteId(), e.targetSiteId()},
+                e.getMessage(), LocaleContextHolder.getLocale());
     }
 
     private static List<String> splitHosts(String hosts) {

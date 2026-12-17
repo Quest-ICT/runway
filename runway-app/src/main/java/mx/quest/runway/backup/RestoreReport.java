@@ -1,0 +1,100 @@
+package mx.quest.runway.backup;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.util.List;
+
+/**
+ * What a restore did, or for a dry run would do, as data. It
+ * never carries a password hash, an e-mail address or a secret.
+ *
+ * @param siteId        the site restored or created
+ * @param archiveSiteId the site the archive was taken from
+ * @param purpose       the archive's purpose ({@code full} or {@code transfer}), or {@code null} for an older archive
+ * @param formatVersion the archive's format version
+ * @param dryRun        nothing was changed
+ * @param users         the accounts outcome
+ * @param routing       the routing outcome
+ * @param participants  each plugin's data in the archive, and what became of it
+ * @param entries       how many files the archive holds
+ * @param totalBytes    their uncompressed size
+ * @param largestBytes  the largest one's uncompressed size
+ * @param warnings      what the restore logged, or would log, as a warning
+ */
+public record RestoreReport(
+        @Schema(description = "The site restored or created.") String siteId,
+        @Schema(description = "The site the archive was taken from.") String archiveSiteId,
+        @Schema(description = "The archive's purpose (`full` or `transfer`), or `null` for an older archive.")
+                String purpose,
+        @Schema(description = "The archive's format version.") int formatVersion,
+        @Schema(description = "Nothing was changed.") boolean dryRun,
+        @Schema(description = "The accounts outcome.") UsersOutcome users,
+        @Schema(description = "The routing outcome.") RoutingOutcome routing,
+        @Schema(description = "Each plugin's data in the archive, and what became of it.")
+                List<ParticipantOutcome> participants,
+        @Schema(description = "How many files the archive holds.") int entries,
+        @Schema(description = "Their uncompressed size.") long totalBytes,
+        @Schema(description = "The largest one's uncompressed size.") long largestBytes,
+        @Schema(description = "What the restore logged, or would log, as a warning.") List<String> warnings) {
+
+    public RestoreReport {
+        participants = List.copyOf(participants);
+        warnings = List.copyOf(warnings);
+    }
+
+    /**
+     * @param mode     {@code replace}, {@code keep}, {@code disable} or {@code none}
+     * @param accounts the site's accounts after the restore (for {@code keep}, the site's own)
+     */
+    public record UsersOutcome(
+            @Schema(description = "`replace`, `keep`, `disable` or `none`.") String mode,
+            @Schema(description = "The site's accounts after the restore (for `keep`, the site's own).")
+                    List<Account> accounts) {
+        public UsersOutcome {
+            accounts = List.copyOf(accounts);
+        }
+    }
+
+    /**
+     * One account, without its hash or e-mail address.
+     *
+     * @param username its login name
+     * @param tier     its tier role ({@code ADMIN}, {@code EDITOR}, …), or {@code null}
+     * @param enabled  it may sign in
+     */
+    public record Account(
+            @Schema(description = "Its login name.") String username,
+            @Schema(description = "Its tier role (`ADMIN`, `EDITOR`, …), or `null`.") String tier,
+            @Schema(description = "It may sign in.") boolean enabled) {
+    }
+
+    /**
+     * @param mode     {@code keep} or {@code archive}
+     * @param hosts    the hosts the site answers on after the restore
+     * @param baseUrl  its base URL after the restore, or {@code null} when derived
+     * @param released the archive's hosts left out because another site answers on them
+     */
+    public record RoutingOutcome(
+            @Schema(description = "`keep` or `archive`.") String mode,
+            @Schema(description = "The hosts the site answers on after the restore.") List<String> hosts,
+            @Schema(description = "Its base URL after the restore, or `null` when derived.") String baseUrl,
+            @Schema(description = "The archive's hosts left out because another site answers on them.")
+                    List<String> released) {
+        public RoutingOutcome {
+            hosts = List.copyOf(hosts);
+            released = List.copyOf(released);
+        }
+    }
+
+    /**
+     * @param key     the participant's key in the archive
+     * @param outcome {@code imported}, {@code failed}, {@code not-installed} (its plugin is absent here, so its data
+     *                is skipped) or, in a dry run, {@code offered} (whether its import would succeed cannot be known
+     *                beforehand)
+     */
+    public record ParticipantOutcome(
+            @Schema(description = "The participant's key in the archive.") String key,
+            @Schema(description = "`imported`, `failed`, `not-installed` (its plugin is absent here, so its data is "
+                    + "skipped) or, in a dry run, `offered` (whether its import would succeed cannot be known "
+                    + "beforehand).") String outcome) {
+    }
+}

@@ -1,6 +1,10 @@
 package mx.quest.runway.console;
 
-import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.sites.SiteOperations;
+import mx.quest.runway.ops.sites.SiteTemplateOperations;
+import org.springframework.security.core.Authentication;
 import mx.quest.runway.site.SeedTemplateStore;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
@@ -38,17 +42,17 @@ public class SiteTemplatesController {
     private static final String LIST = "redirect:/__app/site-templates";
 
     private final SeedTemplateStore catalog;
-    private final AppActivityLog activity;
+    private final SiteTemplateOperations operations;
     private final MessageSource messages;
     private final mx.quest.runway.web.UploadLimits uploadLimits;
 
-    public SiteTemplatesController(SeedTemplateStore catalog, AppActivityLog activity,
+    public SiteTemplatesController(SeedTemplateStore catalog, SiteTemplateOperations operations,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                    mx.quest.runway.web.UploadLimits uploadLimits) {
         this.uploadLimits = uploadLimits;
         this.messages = messages;
         this.catalog = catalog;
-        this.activity = activity;
+        this.operations = operations;
     }
 
     // ---- catalog -----------------------------------------------------------
@@ -64,14 +68,14 @@ public class SiteTemplatesController {
     @PostMapping("/new")
     public String create(@RequestParam String id, @RequestParam(required = false) String name,
                          @RequestParam(required = false) String description,
-                         @RequestParam(required = false) String copyFrom, RedirectAttributes redirect) {
+                         @RequestParam(required = false) String copyFrom, Authentication authentication,
+                         RedirectAttributes redirect) {
         try {
-            catalog.createTemplate(id, name, description, copyFrom);
-            activity.record(actor(), "site-template.created", id.trim());
+            operations.create(ConsoleCallers.platform(authentication), id, name, description, copyFrom, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.sitetpl.flash.created", "Created template.", id.trim()));
             return "redirect:/__app/site-templates/" + id.trim();
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", error(invalid));
+        } catch (OperationException invalid) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, invalid));
             return LIST;
         }
     }
@@ -79,7 +83,8 @@ public class SiteTemplatesController {
     @PostMapping("/import")
     public String importZip(@RequestParam String id, @RequestParam(required = false) String name,
                             @RequestParam(required = false) String description,
-                            @RequestParam("file") MultipartFile file, RedirectAttributes redirect) {
+                            @RequestParam("file") MultipartFile file, Authentication authentication,
+                            RedirectAttributes redirect) {
         try {
             if (file == null || file.isEmpty()) {
                 redirect.addFlashAttribute("error", message("op.sitetpl.flash.chooseZip",
@@ -92,13 +97,13 @@ public class SiteTemplatesController {
                         "The file is too large: this upload accepts at most " + size + ".", size));
                 return LIST;
             }
-            catalog.importZip(id, name, description, file.getBytes());
-            activity.record(actor(), "site-template.imported", id.trim());
+            operations.importZip(ConsoleCallers.platform(authentication), id, name, description, file.getBytes(),
+                    Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.sitetpl.flash.imported", "Imported template.",
                     id.trim()));
             return "redirect:/__app/site-templates/" + id.trim();
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", error(invalid));
+        } catch (OperationException invalid) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, invalid));
             return LIST;
         } catch (java.io.IOException io) {
             redirect.addFlashAttribute("error", message("op.sitetpl.flash.unreadable",
@@ -126,27 +131,28 @@ public class SiteTemplatesController {
     /** Renames a template and replaces its description; the id, and every site born from it, are unaffected. */
     @PostMapping("/{templateId}/details")
     public String details(@PathVariable String templateId, @RequestParam(required = false) String name,
-                          @RequestParam(required = false) String description, RedirectAttributes redirect) {
+                          @RequestParam(required = false) String description, Authentication authentication,
+                          RedirectAttributes redirect) {
         try {
-            catalog.updateDetails(templateId, name, description);
-            activity.record(actor(), "site-template.renamed", templateId);
+            operations.updateDetails(ConsoleCallers.platform(authentication), templateId,
+                    SiteOperations.Patch.of(name), SiteOperations.Patch.of(description), Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.sitetpl.flash.renamed",
                     "Saved the name and description.", templateId));
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", error(invalid));
+        } catch (OperationException invalid) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, invalid));
         }
         return "redirect:/__app/site-templates/" + templateId;
     }
 
     @PostMapping("/{templateId}/delete")
-    public String delete(@PathVariable String templateId, RedirectAttributes redirect) {
+    public String delete(@PathVariable String templateId, Authentication authentication,
+                         RedirectAttributes redirect) {
         try {
-            catalog.deleteTemplate(templateId);
-            activity.record(actor(), "site-template.deleted", templateId);
+            operations.delete(ConsoleCallers.platform(authentication), templateId, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.sitetpl.flash.deleted", "Deleted template.",
                     templateId));
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", error(invalid));
+        } catch (OperationException invalid) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, invalid));
         }
         return LIST;
     }
@@ -187,41 +193,50 @@ public class SiteTemplatesController {
 
     @PostMapping("/{templateId}/save")
     public String save(@PathVariable String templateId, @RequestParam String name,
-                       @RequestParam(required = false) String content, RedirectAttributes redirect) {
+                       @RequestParam(required = false) String content, Authentication authentication,
+                       RedirectAttributes redirect) {
         if (!exists(templateId, redirect)) {
             return LIST;
         }
         try {
-            catalog.save(templateId, name, content == null ? "" : content);
+            operations.saveFile(ConsoleCallers.platform(authentication), templateId, name, content, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.sitetpl.flash.saved", "Saved.", name));
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", error(invalid));
+        } catch (OperationException invalid) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, invalid));
         }
         return "redirect:/__app/site-templates/" + templateId;
     }
 
     @PostMapping("/{templateId}/reset")
-    public String reset(@PathVariable String templateId, @RequestParam String name, RedirectAttributes redirect) {
+    public String reset(@PathVariable String templateId, @RequestParam String name, Authentication authentication,
+                        RedirectAttributes redirect) {
         if (!exists(templateId, redirect)) {
             return LIST;
         }
         try {
-            boolean removed = catalog.reset(templateId, name);
+            boolean removed;
+            try {
+                removed = catalog.isOverridden(templateId, name);
+            } catch (IllegalArgumentException notASeedFile) {
+                removed = false; // the operation below refuses the name with its own message
+            }
+            operations.resetFile(ConsoleCallers.platform(authentication), templateId, name, Mode.APPLY);
             redirect.addFlashAttribute("flash", removed
                     ? message("op.sitetpl.flash.reset", "Reset to the platform default.", name)
                     : message("op.sitetpl.flash.alreadyDefault", "Already the platform default.", name));
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", error(invalid));
+        } catch (OperationException invalid) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, invalid));
         }
         return "redirect:/__app/site-templates/" + templateId;
     }
 
     @PostMapping("/{templateId}/reset-all")
-    public String resetAll(@PathVariable String templateId, RedirectAttributes redirect) {
+    public String resetAll(@PathVariable String templateId, Authentication authentication,
+                           RedirectAttributes redirect) {
         if (!exists(templateId, redirect)) {
             return LIST;
         }
-        int removed = catalog.resetAll(templateId);
+        int removed = operations.resetAll(ConsoleCallers.platform(authentication), templateId, Mode.APPLY);
         redirect.addFlashAttribute("flash", removed == 0
                 ? message("op.sitetpl.flash.allDefault", "This template already matches the platform default.")
                 : messages.getMessage("op.sitetpl.flash.resetAll", new Object[] {removed},
@@ -244,23 +259,8 @@ public class SiteTemplatesController {
                 .map(SeedTemplateStore.SeedFile::descriptionKey).orElse("");
     }
 
-    /** The signed-in operator (from the security context — these methods take no {@code Authentication}). */
-    private static String actor() {
-        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
-        return auth == null ? "system" : auth.getName();
-    }
-
     /** A message in the operator's language; {@code args} are shown as given (never formatted as numbers). */
     private String message(String key, String fallback, String... args) {
         return messages.getMessage(key, args.length == 0 ? null : args, fallback, LocaleContextHolder.getLocale());
-    }
-
-    /** A refusal in the operator's language when the catalog gave it a code, else its own text. */
-    private String error(IllegalArgumentException invalid) {
-        if (invalid instanceof SeedTemplateStore.Invalid coded) {
-            return messages.getMessage("op.sitetpl.error." + coded.code(), coded.args(), invalid.getMessage(),
-                    LocaleContextHolder.getLocale());
-        }
-        return invalid.getMessage();
     }
 }

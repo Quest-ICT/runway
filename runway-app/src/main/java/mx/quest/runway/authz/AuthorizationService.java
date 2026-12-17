@@ -77,6 +77,39 @@ public class AuthorizationService {
     }
 
     /**
+     * Whether the API token {@code token} may exercise {@code permission} in {@code tenancyId}. Fail-closed, and every condition must hold:
+     * <ol>
+     *   <li>the realms match (a token never crosses realms);</li>
+     *   <li>a site token acts only for its own site: {@code tenancyId} must be its site;</li>
+     *   <li>the permission is declared;</li>
+     *   <li>the token was issued with that key (a token never holds a role or the wildcard, and the grant files are
+     *       never read for it);</li>
+     *   <li>its issuer, as stored now, passes {@link #mayAccess(RunwayUserDetails, Permission, String)} for the same
+     *       permission and tenancy: a token is never more than its issuer is at the moment of the call.</li>
+     * </ol>
+     */
+    public boolean tokenMayAccess(TokenPrincipal token, Permission permission, String tenancyId) {
+        if (token == null || permission == null) {
+            return false;
+        }
+        if (token.realm() != permission.realm()) {
+            return false;
+        }
+        if (token.realm() == Realm.TENANT && (tenancyId == null || !tenancyId.equals(token.siteId()))) {
+            return false;
+        }
+        if (!catalog.isDeclared(permission.key()) || !token.permissions().contains(permission.key())) {
+            return false;
+        }
+        if (!mayAccess(token.issuer(), permission, tenancyId)) {
+            log.debug("mayAccess denied: token {} holds {} but its issuer no longer does", token.tokenId(),
+                    permission.key());
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * Whether {@code principal} is the master for the scope — the pinned application principal, or a
      * tenant-master assigned to the resolved tenancy (the tenancy-scoped short-circuit).
      */

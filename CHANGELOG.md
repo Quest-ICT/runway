@@ -2,6 +2,191 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] — 2026-12-17
+
+_A minor release that adds the admin API: programs can manage the server's state, sites, site superadmins, site
+templates, backups, and each site's users, roles and permissions through `/__api/v1`, under tokens people issue in
+the console. Restore gains explicit choices for accounts and hosts, a dry run, and refuses another site's backup. The
+plugin contract is unchanged (SPI `1.2.0`): every plugin that runs on 1.3.0 loads unchanged._
+
+**Admin API:** `v1` is new in this release: the System, Sites, Site superadmins, Site templates, Backups, Site users,
+and Site roles and permissions groups. Its compatibility rules are in `docs/API-STABILITY.md`; its description is
+`docs/api/openapi.json`.
+
+### Upgrading — read this first
+
+**From `1.3.0`: a kernel upgrade, no flag.** From `1.2.0` or earlier, read the *Upgrading* sections of the releases
+in between first, then install this release directly. Paths are the installer defaults (`/opt/runway`,
+`/opt/runway-data`).
+
+**A second port opens: `127.0.0.1:8091`.** The admin API listens on its own loopback port. Nothing outside the server
+can reach it and no firewall change is needed. If that port is already taken on the server (another service, or a
+second Runway on the same machine), Runway does not start: before upgrading, give each instance its own port with
+`runway.api.listen: "127.0.0.1:<port>"` in `/opt/runway-data/external/application.yml`, or turn the API off with
+`runway.api.listen: "off"`. Check with `ss -ltn 'sport = :8091'`, which must print nothing but its header.
+
+**Restore asks two questions now.** The restore forms ask what becomes of the site's accounts and, on the platform
+console, whose hosts the site keeps. Each is preselected to what restore did before: replace the accounts and, on
+the platform console, use the backup's hosts. Choose *Keep this site's hosts* for a backup taken on another server. A
+restore of another site's backup, a transfer copy included, is refused; use *Create a site from a backup* for that.
+
+**Programs share the server's rate-limit bucket.** API calls come from `127.0.0.1`, like a reverse proxy on the same
+server that sends no `X-Forwarded-For`. Before giving a program a token, exempt the proxy's health check as
+Administration §12 shows, so a program's burst cannot make the health check fail.
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.4.0.bin
+sudo ./runway-1.4.0.bin -y
+```
+
+The essential plugin moves with the kernel to `1.4.0` (its descriptor changes in version only, and its jar is
+rebuilt), so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.4.0/seed/ (the repair copy — Administration §12)
+```
+
+**3. Check.**
+- **About Runway** shows `1.4.0`.
+- On **Plugins**, every row is *Loaded* and none *Blocked*; protection shows `1.4.0`.
+- **Settings → API tokens** opens, on the platform console and on a site's console.
+- On the server, `curl -s http://127.0.0.1:8091/__api/v1/app/about` answers `401` with a JSON problem document
+  (`"code":"auth.required"`): the listener is up and wants a token.
+
+**4. Rollback**, if needed: `sudo bash runway-1.3.0.bin -y` puts 1.3.0 back, its protection files included. 1.3.0
+does not open the API port and ignores the API's files (`external/api-tokens.yml`, `external/api-jobs/`,
+`external/api-uploads/`, `external/api-idempotency/`, `external/api-token-usage/`, `external/site-incarnations.yml`);
+it logs `ignoring settings key '…'` for each `runway.api.*` key set in the console and starts normally. Tokens issued
+under 1.4.0 work again after upgrading later, so revoke the ones you no longer need before rolling back.
+
+### Added
+
+- **Admin API transport.** A second listener, bound to a loopback address only (`runway.api.listen`, default
+  `127.0.0.1:8091`, or `off`), serves the admin API and nothing else; any other path on it answers `404`. A request
+  counts as local only when it arrived on this listener, never because its client address looks local. A
+  non-loopback or malformed value refuses to start.
+- **The `/__api` prefix** is reserved for the kernel, like `/__app` and `/__admin`: no page or plugin route can use
+  it. Its security chain is stateless and accepts only `Authorization: Bearer` tokens; cookies and sessions are
+  ignored.
+- **Problem documents.** Every admin API error is `application/problem+json` (RFC 9457) with a stable `code`, also
+  before setup (`503 setup.incomplete`), at the edge (`429 rate-limited` with `Retry-After`, `403 blocked`), for
+  unknown paths and for bodies over `runway.api.max-json-bytes` (`413 request.too-large`, a new setting under
+  Settings → Server settings → Admin API).
+- **API tokens.** Settings → API tokens, on the application console (platform tokens; the master and wildcard
+  administrators) and on each site's console (that site's tokens; its superadmin and ADMIN-tier users). A token is
+  `rwt_<id>_<secret>`, shown once; only the SHA-256 of its secret is stored, in `external/api-tokens.yml`, outside
+  every site folder. A token holds only the permissions ticked at issue, never more than its issuer holds, and is
+  re-checked against its issuer on every call: it is suspended when the issuer is suspended or deleted, changes
+  password, or loses a permission on it, until someone reactivates it. Tokens expire (1 to 366 days), can be
+  rotated and revoked, show their last use, and are revoked when their site is deleted; a site re-created under the
+  same id never honours an older site's tokens. Without source ranges a token works only on the loopback listener;
+  with them, also from those addresses over HTTPS. Issuing, rotating, reactivating and revoking are for people only.
+  Only the person who issued a token can rotate it; anyone who manages tokens there can revoke it. A job a token
+  queued checks the token and its issuer again when it starts. Every change is in the realm's audit log.
+- **Capabilities.** The powers that were the master's or a wildcard administrator's alone are now named keys that a
+  token can hold one by one: `RESTORE_SITES`, `CREATE_SITES`, `DOWNLOAD_FULL_BACKUPS`, `RESTART`, `SET_CREDENTIALS`
+  beside the existing `MANAGE_*` platform keys, and `RESTORE_SITE`, `DOWNLOAD_FULL_BACKUP`, `MANAGE_ROLES`,
+  `VIEW_SITE_LOGS`, `SET_SITE_CREDENTIALS` for a site. They cannot be granted to a role or a person. New grantable
+  keys `READ_SETTINGS` and `READ_SITE_SETTINGS` are declared now (and in the *Read only* preset) for the redacted
+  settings reads planned for `1.5.0`; no call in this release uses them.
+- **`GET /__api/v1/app/token` and `GET /__api/v1/sites/{siteId}/token`** return the calling token's identity,
+  permissions and expiry.
+- **Jobs.** Long API operations answer `202` with a job (`GET …/jobs`, `GET …/jobs/{id}`) that reports its outcome
+  as data. Jobs on one site run in order; jobs on different sites run side by side; whole-server work waits for
+  running site jobs and holds new ones back. At shutdown running jobs finish; jobs cut by a crash are marked
+  `job.interrupted` at the next start. Records are kept for 7 days.
+- **`Idempotency-Key`** on the API's `POST`s (not the upload-session calls, which resume by their own id): the same
+  key and request run once and replay the answer; the same key with another request is `409 idempotency.mismatch`.
+  A password is not part of the comparison, so no digest of it is kept on disk.
+- **Upload sessions** (`…/uploads`): files sent in chunks of up to 64 MiB, resumable, checked by size and SHA-256,
+  owned by the token that opened them, kept apart from stored backups, and deleted after 24 hours unused. Each kind
+  has its own cap under Settings → Server settings → Admin API (`runway.api.max-upload-bytes.*`), separate from the
+  console's upload limits.
+- **OpenAPI description**, generated by springdoc 3.0.3 from the annotated API controllers and served to platform
+  tokens at `/__api/v1/app/openapi.json` and `/__api/v1/app/openapi.yaml` (a site token's client uses the shipped
+  `docs/api/openapi.json`). No Swagger UI is shipped.
+- **System calls.** `GET /__api/v1/app/about` (version, build, node, uptime, Java, each plugin's state, what a
+  restart would apply), `GET /__api/v1/app/health` (storage, essential plugins, quarantined role stores and, with
+  `VIEW_TENANCIES`, each site's health), `GET /__api/v1/app/dashboard` (the dashboard's counts and cards,
+  `VIEW_APP_DASHBOARD`) and `POST /__api/v1/app/template-cache/clear` (`CONFIGURE_PLATFORM`, with `?dryRun=true`).
+  The console's dashboard and its *Clear template cache* action now run through the same operations, which check
+  the caller themselves. An action taken with a token is logged with the actor `api:<token-id>` and the token's
+  name, issuer and client address.
+- **Sites calls.** `GET/POST /__api/v1/app/sites`, `GET/PATCH/DELETE …/sites/{id}`, `PUT …/sites/{id}/hosts`,
+  `POST …/sites/{id}/suspend|resume|disable-captcha`, `GET/PUT …/default-site`, `GET …/demos` and
+  `POST …/sites/install-demo`, each with `?dryRun=true`. Creating a site or installing a demo needs `CREATE_SITES`
+  and `SET_CREDENTIALS`; the lifecycle `MANAGE_TENANCIES`; hosts `MANAGE_SITE_HOSTS` (the default site's also
+  `MANAGE_TENANCIES`); the default site `CONFIGURE_PLATFORM`. A `PATCH` changes only the fields it names, and refuses a
+  field it does not take. The console's Sites screen runs through the same operations.
+- **Site superadmin calls.** `GET/POST /__api/v1/app/site-superadmins`, `GET/PATCH/DELETE …/{id}` and
+  `POST …/{id}/assign|unassign|enable|disable|reset-password`. Every change needs `MANAGE_TENANT_MASTERS`; creating
+  one, assigning a site and setting a password also need `SET_CREDENTIALS`. A site never loses its last superadmin.
+  An assignment or a password reset is now also written to the affected site's audit log, from the console as well.
+- **Site template calls.** `GET/POST /__api/v1/app/site-templates`, `GET/PATCH/DELETE …/{id}`, `GET …/{id}/files`,
+  `GET/PUT/DELETE …/{id}/files/{name}` (delete resets the file to the platform default), `POST …/{id}/reset`,
+  `GET …/{id}/export` and `POST …/site-templates/import` (from an upload of kind `site-template`), all with
+  `MANAGE_STYLES`. Saving or resetting a template file is now written to the activity log, from the console as well.
+- **Backup calls.** For a platform token on any site (`/__api/v1/app/sites/{id}/…`) and a site token on its own
+  (`/__api/v1/sites/{id}/…`): `GET/POST …/backups` (storing one is a job), `GET/DELETE …/backups/{name}` (the download
+  takes `Range` and carries `ETag` and `Repr-Digest: sha-256`), `GET …/archive?purpose=full|transfer`, and
+  `POST …/restore` (a job; `users` required, and `routing` on the platform; a stored backup's name or an upload's id),
+  plus `POST /__api/v1/app/sites/from-backup` (a job; `users` replace, disable or none; any but `none` also needs
+  `SET_CREDENTIALS`, since the archive's accounts arrive with its password hashes). Restores and creates take
+  `?dryRun=true`, which reads the archive and answers with the report at once. A job's report lists the accounts
+  (never hashes), the routing outcome and each plugin's data. Full archives need `DOWNLOAD_FULL_BACKUPS` or
+  `DOWNLOAD_FULL_BACKUP`.
+- **Site user calls.** For a site token on its own site: `GET/POST /__api/v1/sites/{id}/users`,
+  `GET/PATCH/DELETE …/users/{userId}`, `POST …/users/{userId}/suspend|resume|reset-password`, and
+  `GET /__api/v1/sites/{id}/dashboard`. Roles and permissions, all with `MANAGE_ROLES`: `GET …/permissions`,
+  `PUT/DELETE …/users/{userId}/roles/{role}` and `…/users/{userId}/permissions/{key}`, `POST …/roles`,
+  `DELETE …/roles/{role}`, `PUT/DELETE …/roles/{role}/permissions/{key}` and `…/roles/{role}/inherits/{parent}`.
+  Creating a user, setting a password or changing a recovery address also needs `SET_SITE_CREDENTIALS`. A token
+  acts only on users who hold nothing it does not hold (an administrator holds every key of the site, capabilities
+  included), never on its issuer's password or recovery address, and hands out or takes away a tier, role or
+  permission only when it holds every key involved. Every change is written to the site's audit log with the token's name.
+- **The API describes itself.** Every operation, parameter and field carries a description in the OpenAPI 3.1
+  document served at `GET /__api/v1/app/openapi.json` (and `…/openapi.yaml`); a copy ships as
+  `docs/api/openapi.json`. `docs/api/console-coverage.yml` lists every console route with its API call, the release
+  planned for it, or the reason it stays with people, and a test keeps both in step with the code.
+  `docs/API-STABILITY.md` states what `/__api/v1/` promises its clients, and the Administration manual has a new
+  chapter (§17) on the API and its tokens.
+
+### Changed
+
+- **Restore choices.** The application console's restore asks whether the site keeps its hosts or takes the backup's,
+  and what becomes of its accounts: replaced by the backup's (as before), kept as they are, or brought in disabled.
+  A site's own restore asks about accounts, and now also keeps the site's suspension and maintenance state.
+  **Create a site from a backup** can bring the accounts, bring them disabled, or bring none. The activity line
+  records the choices.
+- **A restore refuses another site's backup** (its manifest or `site.yml` names a different site) before anything
+  changes. Bring such a backup in with *Create a site from a backup*.
+- **Audit lines for changes are written at once.** A site's audit line for a change made in the console or through
+  the API (a user, a role, a superadmin, a backup, a token) is on disk before the action answers, instead of going
+  through the queue a flood of traffic can fill. Access lines, refused sign-ins and refused token secrets keep the
+  queue.
+- **The site console's Users screen** runs on the same operation as the API. Creating a user now refuses an empty
+  or blank password and checks the recovery address and the display name's length as an edit does, and a few
+  refusals read differently (an invalid access tier, an unknown user).
+- **Other new refusals in the console:** creating a site, installing a demo or creating a superadmin refuses a blank
+  password; creating a site checks its name and languages the way editing one does.
+- **Restore lines name the choices.** `site.restored` now ends with the choices made, for example
+  `acme/backup-20261217-101500-001.zip users=replace routing=archive` in the platform's activity log (`acme (upload)
+  …` for an uploaded file) and `backup-20261217-101500-001.zip users=replace routing=keep` in the site's audit log;
+  `site.created-from-backup` ends with `users=…`. A change made through the API writes the same shapes.
+- **A transfer copy is brought in with *Create a site from a backup*.** It keeps its own site's id, so a restore over
+  a site with another id is now refused (it used to leave the target's record naming the other site).
+- Principal ids starting with `api-` are reserved for API tokens; a user record with one is refused.
+- The admin API names its site in the path (`/__api/v1/sites/{siteId}/…`), never through the Host header, and the
+  suspended, maintenance, bandwidth and essential-plugin gates leave `/__api` to the API's own checks.
+
 ## [1.3.0] — 2026-12-08
 
 _A minor release: every console upload has its own size limit (a backup to restore, a plugin, a site template), and

@@ -1,0 +1,260 @@
+package mx.quest.runway.backup;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import mx.quest.runway.security.Roles;
+import mx.quest.runway.security.User;
+import mx.quest.runway.security.UserStore;
+import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteStatus;
+import mx.quest.runway.site.SiteStore;
+import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.StorageProperties;
+import mx.quest.runway.storage.YamlStore;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * The restore choices: what becomes of the accounts, whose routing the site keeps, the
+ * live state a site manager's restore keeps, the refusal of another site's archive, and the dry run that changes
+ * nothing.
+ */
+class BackupRestoreOptionsTest {
+
+    private static final String HASH = "$argon2id$v=19$m=19456,t=2,p=1$SECRET-SALT$SECRET-HASH";
+
+    @TempDir
+    Path external;
+    private StorageLayout layout;
+    private SiteStore sites;
+    private BackupService svc;
+
+    @BeforeEach
+    void setUp() {
+        StorageProperties props = new StorageProperties();
+        props.setExternal(external);
+        props.setBackups(external.resolve("backups"));
+        layout = StorageLayout.from(props);
+        sites = new SiteStore(layout, new YamlStore());
+        svc = new BackupService(layout, sites, new BackupParticipantRegistry(List.of()), event -> { });
+        site("alpha", List.of("alpha.test"), SiteStatus.ACTIVE);
+        site("bravo", List.of("bravo.test"), SiteStatus.ACTIVE);
+    }
+
+    // --- mismatch ---
+
+    @Test
+    void anotherSitesArchiveIsRefusedAndTheTargetIsUntouched() throws IOException {
+        users("bravo", user("b-admin", true));
+        byte[] alpha = backup("alpha");
+        String before = Files.readString(layout.siteDir("bravo").resolve("site.yml"));
+        SiteMismatchException refused = (SiteMismatchException) catchIt(() -> svc.restore("bravo",
+                new ByteArrayInputStream(alpha), RestoreOptions.platform(RestoreOptions.Users.REPLACE,
+                        RestoreOptions.Routing.ARCHIVE)));
+        assertThat(refused.archiveSiteId()).isEqualTo("alpha");
+        assertThat(refused.targetSiteId()).isEqualTo("bravo");
+        assertThat(Files.readString(layout.siteDir("bravo").resolve("site.yml"))).isEqualTo(before);
+        assertThat(usernames("bravo")).containsExactly("b-admin");
+        assertThatThrownBy(() -> svc.inspect("bravo", new ByteArrayInputStream(alpha),
+                RestoreOptions.site(RestoreOptions.Users.REPLACE))).isInstanceOf(SiteMismatchException.class);
+        assertThatThrownBy(() -> svc.restore("bravo", new ByteArrayInputStream(alpha), true))
+                .as("the console's older entry points get the same guard").isInstanceOf(SiteMismatchException.class);
+    }
+
+    // --- users ---
+
+    @Test
+    void replaceBringsTheArchivesAccountsAsTheyWere() throws IOException {
+        users("alpha", user("old-admin", true));
+        byte[] archive = backup("alpha");
+        users("alpha", user("new-admin", true));
+        RestoreReport report = svc.restore("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.KEEP));
+        assertThat(usernames("alpha")).containsExactly("old-admin");
+        assertThat(report.users().mode()).isEqualTo("replace");
+        assertThat(report.users().accounts()).containsExactly(new RestoreReport.Account("old-admin", Roles.ADMIN,
+                true));
+        assertThat(report.toString()).doesNotContain("SECRET", "@example.com");
+    }
+
+    @Test
+    void keepLeavesTheSitesOwnAccountsRolesAndGrants() throws IOException {
+        users("alpha", user("old-admin", true));
+        Files.writeString(layout.siteDir("alpha").resolve("roles.yml"), "roles: []\n# archived\n");
+        byte[] archive = backup("alpha");
+        users("alpha", user("new-admin", true));
+        Files.writeString(layout.siteDir("alpha").resolve("roles.yml"), "roles: []\n# live\n");
+        Files.deleteIfExists(layout.siteDir("alpha").resolve("permissions.yml"));
+        RestoreReport report = svc.restore("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.site(RestoreOptions.Users.KEEP));
+        assertThat(usernames("alpha")).containsExactly("new-admin");
+        assertThat(Files.readString(layout.siteDir("alpha").resolve("roles.yml"))).contains("# live");
+        assertThat(report.users().accounts()).extracting(RestoreReport.Account::username).containsExactly(
+                "new-admin");
+    }
+
+    @Test
+    void disableBringsTheArchivesAccountsDisabled() throws IOException {
+        users("alpha", user("old-admin", true), user("old-editor", true));
+        byte[] archive = backup("alpha");
+        RestoreReport report = svc.restore("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.site(RestoreOptions.Users.DISABLE));
+        assertThat(new UserStore(new YamlStore()).list(layout.siteDir("alpha").resolve("users.yml")))
+                .extracting(User::enabled).containsOnly(false);
+        assertThat(report.users().accounts()).extracting(RestoreReport.Account::enabled).containsOnly(false);
+    }
+
+    // --- routing and live state ---
+
+    @Test
+    void routingIsKeptOrTakenFromTheArchiveLessHostsTakenSince() throws IOException {
+        byte[] archive = backup("alpha");   // hosts alpha.test
+        sites.save(sites.find("alpha").orElseThrow().withHosts(List.of("now.test")));
+        RestoreReport kept = svc.restore("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.KEEP));
+        assertThat(kept.routing().hosts()).containsExactly("now.test");
+        assertThat(hosts("alpha")).containsExactly("now.test");
+
+        sites.save(sites.find("bravo").orElseThrow().withHosts(List.of("bravo.test", "alpha.test")));
+        RestoreReport archived = svc.restore("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.ARCHIVE));
+        assertThat(archived.routing().released()).containsExactly("alpha.test");
+        assertThat(archived.routing().hosts()).isEmpty();
+        assertThat(archived.warnings()).anyMatch(w -> w.contains("alpha.test"));
+    }
+
+    @Test
+    void aSiteManagersRestoreKeepsTheSuspensionAndMaintenanceState() throws IOException {
+        byte[] archive = backup("alpha");   // taken while active
+        sites.save(sites.find("alpha").orElseThrow().withStatus(SiteStatus.SUSPENDED).withMaintenance(true, "Soon"));
+        svc.restore("alpha", new ByteArrayInputStream(archive), RestoreOptions.site(RestoreOptions.Users.REPLACE));
+        sites.evict("alpha");
+        Site after = sites.find("alpha").orElseThrow();
+        assertThat(after.status()).isEqualTo(SiteStatus.SUSPENDED);
+        assertThat(after.maintenance()).isTrue();
+        assertThat(after.maintenanceMessage()).isEqualTo("Soon");
+
+        svc.restore("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.ARCHIVE));
+        sites.evict("alpha");
+        assertThat(sites.find("alpha").orElseThrow().status()).as("a platform restore takes the archive's state")
+                .isEqualTo(SiteStatus.ACTIVE);
+    }
+
+    // --- dry run ---
+
+    @Test
+    void aDryRunReportsWithoutChangingAnything() throws IOException {
+        users("alpha", user("old-admin", true));
+        byte[] archive = backup("alpha");
+        users("alpha", user("new-admin", true));
+        String usersBefore = Files.readString(layout.siteDir("alpha").resolve("users.yml"));
+        RestoreReport report = svc.inspect("alpha", new ByteArrayInputStream(archive),
+                RestoreOptions.platform(RestoreOptions.Users.DISABLE, RestoreOptions.Routing.ARCHIVE));
+        assertThat(report.dryRun()).isTrue();
+        assertThat(report.archiveSiteId()).isEqualTo("alpha");
+        assertThat(report.users().accounts()).containsExactly(new RestoreReport.Account("old-admin", Roles.ADMIN,
+                false));
+        assertThat(report.routing().hosts()).containsExactly("alpha.test");
+        assertThat(report.entries()).isPositive();
+        assertThat(report.totalBytes()).isPositive();
+        assertThat(Files.readString(layout.siteDir("alpha").resolve("users.yml"))).isEqualTo(usersBefore);
+        assertThat(Files.exists(layout.sites().resolve(".restore-work"))).isFalse();
+        assertThat(report.toString()).doesNotContain("SECRET");
+    }
+
+    @Test
+    void aDryRunRefusesWhatTheRestoreWouldRefuse() {
+        assertThatThrownBy(() -> svc.inspect("alpha", new ByteArrayInputStream(new byte[] {1, 2, 3}),
+                RestoreOptions.site(RestoreOptions.Users.REPLACE))).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> svc.inspect("ghost", new ByteArrayInputStream(new byte[0]),
+                RestoreOptions.site(RestoreOptions.Users.REPLACE))).isInstanceOf(IOException.class);
+    }
+
+    // --- create from a backup ---
+
+    @Test
+    void createFromABackupBringsTheAccountsReplacedDisabledOrNone() throws IOException {
+        users("alpha", user("old-admin", true));
+        byte[] archive = backup("alpha");
+        svc.createFromBackup("copy-none", "Copy", List.of("none.test"), new ByteArrayInputStream(archive),
+                RestoreOptions.Users.NONE);
+        assertThat(Files.exists(layout.siteDir("copy-none").resolve("users.yml"))).isFalse();
+        RestoreReport disabled = svc.createFromBackup("copy-off", "Copy", List.of("off.test"),
+                new ByteArrayInputStream(archive), RestoreOptions.Users.DISABLE);
+        assertThat(disabled.users().accounts()).extracting(RestoreReport.Account::enabled).containsOnly(false);
+        assertThat(disabled.routing().hosts()).containsExactly("off.test");
+        assertThatThrownBy(() -> svc.createFromBackup("copy-keep", "Copy", List.of(),
+                new ByteArrayInputStream(archive), RestoreOptions.Users.KEEP))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(sites.exists("copy-keep")).isFalse();
+
+        RestoreReport dry = svc.inspectCreate("copy-dry", List.of("dry.test"), new ByteArrayInputStream(archive),
+                RestoreOptions.Users.REPLACE);
+        assertThat(dry.siteId()).isEqualTo("copy-dry");
+        assertThat(dry.users().accounts()).extracting(RestoreReport.Account::username).containsExactly("old-admin");
+        assertThat(sites.exists("copy-dry")).isFalse();
+        assertThatThrownBy(() -> svc.inspectCreate("alpha", List.of(), new ByteArrayInputStream(archive),
+                RestoreOptions.Users.REPLACE)).isInstanceOf(IllegalStateException.class);
+    }
+
+    // --- helpers ---
+
+    private void site(String id, List<String> hosts, SiteStatus status) {
+        sites.save(new Site(id, id, hosts, Locale.ENGLISH, List.of(Locale.ENGLISH), null, status));
+    }
+
+    private static User user(String username, boolean enabled) {
+        return new User(username + "-id", username, HASH, username, username + "@example.com", enabled, false,
+                Realm.TENANT, Set.of(Roles.ADMIN), List.of());
+    }
+
+    private void users(String siteId, User... users) throws IOException {
+        Path file = layout.siteDir(siteId).resolve("users.yml");
+        Files.deleteIfExists(file);
+        UserStore store = new UserStore(new YamlStore());
+        for (User user : users) {
+            store.save(file, user);
+        }
+    }
+
+    private List<String> usernames(String siteId) {
+        return new UserStore(new YamlStore()).list(layout.siteDir(siteId).resolve("users.yml")).stream()
+                .map(User::username).toList();
+    }
+
+    private List<String> hosts(String siteId) {
+        sites.evict(siteId);
+        return sites.find(siteId).orElseThrow().hosts();
+    }
+
+    private byte[] backup(String siteId) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        svc.backup(siteId, out);
+        return out.toByteArray();
+    }
+
+    private interface Call {
+        void run() throws Exception;
+    }
+
+    private static Exception catchIt(Call call) {
+        try {
+            call.run();
+        } catch (Exception e) {
+            return e;
+        }
+        throw new AssertionError("expected a refusal");
+    }
+}

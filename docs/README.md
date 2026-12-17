@@ -12,6 +12,7 @@ needs directly.
 | [`../README.md`](../README.md) | Anyone | What Runway is, and **quick install + first access** |
 | [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) | Plugin authors | Writing a Runway plugin: descriptor, contribution seams, settings, permissions, packaging |
 | [SPI-STABILITY.md](SPI-STABILITY.md) | Plugin authors, maintainers | What the extension API (`runway-spi`) promises the code compiled against it, and the rules by which it may evolve from `1.0.0` |
+| [API-STABILITY.md](API-STABILITY.md) | Authors of programs and agents that call the admin API | What the admin API (`/__api/v1/`) promises its clients from `1.4.0`, how to stay compatible, and what is not covered. The API itself is described by [`api/openapi.json`](api/openapi.json); [`api/console-coverage.yml`](api/console-coverage.yml) maps every console route to its API call |
 | [ADMINISTRATION.md](ADMINISTRATION.md) | **Application administrators** | Install, configure, run; install/manage plugins; create and manage sites and application users; protection, backups, monitoring, upgrades |
 | [SITE-MANAGER-GUIDE.md](SITE-MANAGER-GUIDE.md) | **Site managers & limited users (e.g. designers)** | Configure a site and its plugins; create users; roles & permissions; create/edit pages; the page-authoring contract for designers |
 | [OPERATIONS.md](OPERATIONS.md) | Operators | Day-2 operations: health checks, troubleshooting, tuning, backup/restore, incident recovery |

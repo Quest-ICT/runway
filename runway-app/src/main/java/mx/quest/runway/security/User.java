@@ -43,8 +43,16 @@ public record User(String principalId, String username, String passwordHash, Str
 
     private static final long serialVersionUID = 1L;
 
+    /** The principal-id prefix reserved for API tokens ({@code api-<token id>}). */
+    public static final String RESERVED_PRINCIPAL_PREFIX = "api-";
+
     public User {
         principalId = PathSafety.requireSafeId(principalId); // stable, path/key-safe identity; throws if not
+        if (principalId.startsWith(RESERVED_PRINCIPAL_PREFIX)) {
+            // Reserved for API tokens: no person may ever share a token's identity.
+            throw new IllegalArgumentException("principal ids starting with '" + RESERVED_PRINCIPAL_PREFIX
+                    + "' are reserved for API tokens: " + principalId);
+        }
         if (username == null || username.isBlank()) {
             throw new IllegalArgumentException("user " + principalId + " has a blank username");
         }

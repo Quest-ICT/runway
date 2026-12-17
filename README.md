@@ -138,6 +138,7 @@ The documentation delivered with Runway lives in **[`docs/`](docs/README.md)** �
 - **[Administration](docs/ADMINISTRATION.md)** — for the operators who install and run the platform
 - **[Site Manager & Designer Guide](docs/SITE-MANAGER-GUIDE.md)** — for the people who manage a site (and designers who edit pages)
 - **[Operations](docs/OPERATIONS.md)** and a **[Glossary](docs/GLOSSARY.md)**
+- **[Admin API stability](docs/API-STABILITY.md)** — what the admin API for programs and AI agents promises from `1.4.0`; the API is described in [docs/api/openapi.json](docs/api/openapi.json)
 - **[SPI stability](docs/SPI-STABILITY.md)** and **[Configuration & data stability](docs/CONFIGURATION-AND-DATA-STABILITY.md)** — what stays compatible from `1.0.0`
 - **[Settings reference](docs/SETTINGS-REFERENCE.md)** — every setting, its values and default, and where it is set
 - **[Known limitations](docs/KNOWN-LIMITATIONS.md)** — what Runway does not do yet

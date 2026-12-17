@@ -285,12 +285,13 @@ public class RuntimeInfoService {
     }
 
     /**
-     * The logical node name — the configured {@code runway.node.name}, or the OS host name when that is blank.
+     * The logical node name — the one set in Platform settings, else the configured {@code runway.node.name}, else
+     * the OS host name.
      * A human-friendly identity for the node serving the request, distinct from the raw {@code os host name}
      * and worth setting when several nodes run the platform behind a load balancer (so a page/log can be traced
      * to a specific node). Read straight off the {@link Environment} — it is a display-only value.
      */
-    private String nodeName() {
+    public String nodeName() {
         Optional<String> override = platform.get().node();   // Platform settings takes precedence, applied live
         if (override.isPresent()) {
             return override.get();

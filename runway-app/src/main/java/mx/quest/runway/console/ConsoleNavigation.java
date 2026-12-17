@@ -85,6 +85,7 @@ public class ConsoleNavigation {
             Entry.gated("settings", "settings", "/__app/settings", Gate.PLATFORM_ADMIN),
             Entry.gated("server-settings", "settings", "/__app/config/server", Gate.PLATFORM_ADMIN),
             Entry.gated("embed-hosts", "settings", "/__app/embed-hosts", Gate.PLATFORM_ADMIN),
+            Entry.gated("api-tokens", "settings", "/__app/api-tokens", Gate.PLATFORM_ADMIN),
             Entry.open("about", "settings", "/__app/about"));
 
     /** A site's console topbar ({@code admin-topbar}). */
@@ -107,7 +108,8 @@ public class ConsoleNavigation {
             Entry.permission("icons", "settings", "/__admin/icons", Permissions.CONFIGURE_SITE),
             Entry.permission("manifest", "settings", "/__admin/manifest", Permissions.CONFIGURE_SITE),
             Entry.permission("backups", "settings", "/__admin/backups", Permissions.MANAGE_BACKUPS),
-            Entry.permission("maintenance", "settings", "/__admin/maintenance", Permissions.MAINTENANCE_MODE));
+            Entry.permission("maintenance", "settings", "/__admin/maintenance", Permissions.MAINTENANCE_MODE),
+            Entry.gated("api-tokens", "settings", "/__admin/api-tokens", Gate.TENANT_ADMIN));
 
     private final AuthorizationService authorization;
     private final PlatformAuthority platformAuthority;

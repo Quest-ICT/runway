@@ -28,6 +28,14 @@ class SiteTemplatesControllerTest {
 
     private SeedTemplateStore catalog;
 
+    /** A signed-in platform operator, as the console's chain supplies one. */
+    private static final org.springframework.security.core.Authentication AUTH =
+            new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(
+                    new mx.quest.runway.security.RunwayUserDetails(new mx.quest.runway.security.User("op-id", "op",
+                            "x", "Op", "", true, false, mx.quest.runway.spi.model.Realm.APPLICATION,
+                            java.util.Set.of(mx.quest.runway.security.Roles.SYSTEM_ADMIN), java.util.List.of())),
+                    null, java.util.List.of());
+
     private SiteTemplatesController controller() {
         StorageProperties props = new StorageProperties();
         props.setExternal(external);
@@ -37,7 +45,17 @@ class SiteTemplatesControllerTest {
         activityProps.setEnabled(false); // no audit side effects in this unit test
         var multipart = new org.springframework.boot.servlet.autoconfigure.MultipartProperties();
         multipart.setMaxFileSize(org.springframework.util.unit.DataSize.ofMegabytes(256));
-        return new SiteTemplatesController(catalog, new mx.quest.runway.log.AppActivityLog(layout, activityProps),
+        var activity = new mx.quest.runway.log.AppActivityLog(layout, activityProps);
+        // The request gate (MANAGE_STYLES) is the console's; this unit test exercises the screen, so every key passes.
+        var guard = new mx.quest.runway.ops.OperationGuard(null) {
+            @Override
+            public boolean may(mx.quest.runway.ops.Caller caller, mx.quest.runway.authz.Permission permission,
+                               String tenancy) {
+                return true;
+            }
+        };
+        return new SiteTemplatesController(catalog,
+                new mx.quest.runway.ops.sites.SiteTemplateOperations(guard, catalog, activity),
                 operatorMessages(), new mx.quest.runway.web.UploadLimits(multipart, 0, 0, 0, 0, 0, 0));
     }
 
@@ -66,21 +84,21 @@ class SiteTemplatesControllerTest {
         catalog.createTemplate("corp", "Corporate", "", null);
         in(Locale.ENGLISH, () -> {
             RedirectAttributesModelMap redirect = redirect();
-            c.details("corp", "Corporate 2", "", redirect);
+            c.details("corp", "Corporate 2", "", AUTH, redirect);
             assertEquals("Saved the name and description of template \"corp\".",
                     redirect.getFlashAttributes().get("flash"));
             RedirectAttributesModelMap refused = redirect();
-            c.details("default", "Mine", "", refused);
+            c.details("default", "Mine", "", AUTH, refused);
             assertEquals("The built-in default template's name cannot be changed.",
                     refused.getFlashAttributes().get("error"));
         });
         in(Locale.forLanguageTag("es"), () -> {
             RedirectAttributesModelMap redirect = redirect();
-            c.details("corp", "Corporate 3", "", redirect);
+            c.details("corp", "Corporate 3", "", AUTH, redirect);
             assertEquals("Se guardaron el nombre y la descripción de la plantilla \"corp\".",
                     redirect.getFlashAttributes().get("flash"));
             RedirectAttributesModelMap tooLong = redirect();
-            c.details("corp", "x".repeat(129), "", tooLong);
+            c.details("corp", "x".repeat(129), "", AUTH, tooLong);
             assertEquals("El nombre tiene más de 128 caracteres.", tooLong.getFlashAttributes().get("error"));
             RedirectAttributesModelMap none = redirect();
             c.files("ghost", new ConcurrentModel(), none);
@@ -88,7 +106,7 @@ class SiteTemplatesControllerTest {
             RedirectAttributesModelMap all = redirect();
             catalog.save("default", "_master.html", "a");
             catalog.save("default", "index.html", "b");
-            c.resetAll("default", all);
+            c.resetAll("default", AUTH, all);
             assertEquals("Se restablecieron 2 archivos al valor predeterminado de la plataforma.",
                     all.getFlashAttributes().get("flash"));
         });
@@ -111,7 +129,7 @@ class SiteTemplatesControllerTest {
     void createRedirectsToTheNewTemplate() {
         SiteTemplatesController c = controller();
         RedirectAttributesModelMap redirect = redirect();
-        String view = c.create("corp", "Corporate", "look", "default", redirect);
+        String view = c.create("corp", "Corporate", "look", "default", AUTH, redirect);
         assertEquals("redirect:/__app/site-templates/corp", view);
         assertTrue(catalog.templateExists("corp"));
         assertTrue(redirect.getFlashAttributes().containsKey("flash"));
@@ -121,7 +139,7 @@ class SiteTemplatesControllerTest {
     void createRejectsAReservedIdWithAFlash() {
         SiteTemplatesController c = controller();
         RedirectAttributesModelMap redirect = redirect();
-        assertEquals("redirect:/__app/site-templates", c.create("default", "x", "", null, redirect));
+        assertEquals("redirect:/__app/site-templates", c.create("default", "x", "", null, AUTH, redirect));
         assertTrue(redirect.getFlashAttributes().containsKey("error"));
     }
 
@@ -147,10 +165,10 @@ class SiteTemplatesControllerTest {
         assertTrue(((String) model.get("content")).contains("<style>"), "edit loads the effective content");
 
         assertEquals("redirect:/__app/site-templates/default",
-                c.save("default", "index.html", "HELLO", redirect()));
+                c.save("default", "index.html", "HELLO", AUTH, redirect()));
         assertEquals("HELLO", catalog.readText("default", "index.html"));
 
-        c.reset("default", "index.html", redirect());
+        c.reset("default", "index.html", AUTH, redirect());
         assertFalse(catalog.isOverridden("default", "index.html"), "reset dropped the override");
     }
 
@@ -159,7 +177,7 @@ class SiteTemplatesControllerTest {
         SiteTemplatesController c = controller();
         catalog.save("default", "_master.html", "a");
         catalog.save("default", "index.html", "b");
-        c.resetAll("default", redirect());
+        c.resetAll("default", AUTH, redirect());
         assertFalse(catalog.isOverridden("default", "_master.html"));
         assertFalse(catalog.isOverridden("default", "index.html"));
     }
@@ -168,11 +186,11 @@ class SiteTemplatesControllerTest {
     void deleteRemovesATemplateButRefusesTheDefault() {
         SiteTemplatesController c = controller();
         catalog.createTemplate("temp", "Temp", "", null);
-        assertEquals("redirect:/__app/site-templates", c.delete("temp", redirect()));
+        assertEquals("redirect:/__app/site-templates", c.delete("temp", AUTH, redirect()));
         assertFalse(catalog.templateExists("temp"));
 
         RedirectAttributesModelMap redirect = redirect();
-        c.delete("default", redirect);
+        c.delete("default", AUTH, redirect);
         assertTrue(redirect.getFlashAttributes().containsKey("error"));
         assertTrue(catalog.templateExists("default"));
     }
@@ -199,7 +217,7 @@ class SiteTemplatesControllerTest {
         SiteTemplatesController c = controller();
         byte[] zip = catalog.exportZip("default");
         MockMultipartFile file = new MockMultipartFile("file", "default.zip", "application/zip", zip);
-        String view = c.importZip("imported", "Imported", "", file, redirect());
+        String view = c.importZip("imported", "Imported", "", file, AUTH, redirect());
         assertEquals("redirect:/__app/site-templates/imported", view);
         assertTrue(catalog.templateExists("imported"));
     }
@@ -219,7 +237,7 @@ class SiteTemplatesControllerTest {
         SiteTemplatesController c = controller();
         MockMultipartFile empty = new MockMultipartFile("file", "x.zip", "application/zip", new byte[0]);
         RedirectAttributesModelMap redirect = redirect();
-        assertEquals("redirect:/__app/site-templates", c.importZip("x", "X", "", empty, redirect));
+        assertEquals("redirect:/__app/site-templates", c.importZip("x", "X", "", empty, AUTH, redirect));
         assertTrue(redirect.getFlashAttributes().containsKey("error"));
     }
 
@@ -229,7 +247,7 @@ class SiteTemplatesControllerTest {
         catalog.createTemplate("corp", "Corporate", "old look", null);
         byte[] master = catalog.read("corp", "_master.html");
         RedirectAttributesModelMap redirect = redirect();
-        assertEquals("redirect:/__app/site-templates/corp", c.details("corp", "  Corporate 2026 ", " new look ", redirect));
+        assertEquals("redirect:/__app/site-templates/corp", c.details("corp", "  Corporate 2026 ", " new look ", AUTH, redirect));
         assertTrue(redirect.getFlashAttributes().containsKey("flash"));
         SeedTemplateStore.SiteTemplate t = catalog.template("corp");
         assertEquals("Corporate 2026", t.name());
@@ -238,7 +256,7 @@ class SiteTemplatesControllerTest {
         org.junit.jupiter.api.Assertions.assertArrayEquals(master, catalog.read("corp", "_master.html"),
                 "the files are untouched");
 
-        c.details("corp", " ", "", redirect());
+        c.details("corp", " ", "", AUTH, redirect());
         assertEquals("corp", catalog.template("corp").name(), "a blank name falls back to the id");
     }
 
@@ -249,7 +267,7 @@ class SiteTemplatesControllerTest {
         for (String[] attempt : new String[][] {{"default", "Mine", ""}, {"ghost", "X", ""},
                 {"corp", "x".repeat(129), ""}, {"corp", "ok", "d".repeat(1001)}}) {
             RedirectAttributesModelMap redirect = redirect();
-            c.details(attempt[0], attempt[1], attempt[2], redirect);
+            c.details(attempt[0], attempt[1], attempt[2], AUTH, redirect);
             assertTrue(redirect.getFlashAttributes().containsKey("error"), "refused: " + attempt[0]);
         }
         assertEquals("Corporate", catalog.template("corp").name(), "nothing changed");

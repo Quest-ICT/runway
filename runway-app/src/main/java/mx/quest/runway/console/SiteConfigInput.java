@@ -16,17 +16,17 @@ import java.util.Locale;
  * be <em>in</em> that set — it is never silently added, because a default the operator did not list is a mistake
  * to show, not to repair. The result lists the default first (the {@link mx.quest.runway.site.Site} convention).
  */
-final class SiteConfigInput {
+public final class SiteConfigInput {
 
     private SiteConfigInput() {
     }
 
     /** A validated name + language set, ready for {@code updateConfig}. */
-    record Valid(String name, Locale defaultLocale, List<Locale> locales) {
+    public record Valid(String name, Locale defaultLocale, List<Locale> locales) {
     }
 
     /** A refused submission: {@code messageKey} is an operator-console key, {@code fallback} its English text. */
-    static final class Invalid extends IllegalArgumentException {
+    public static final class Invalid extends IllegalArgumentException {
         private static final long serialVersionUID = 1L;
         private final String messageKey;
 
@@ -35,7 +35,7 @@ final class SiteConfigInput {
             this.messageKey = messageKey;
         }
 
-        String messageKey() {
+        public String messageKey() {
             return messageKey;
         }
     }
@@ -49,7 +49,7 @@ final class SiteConfigInput {
      * @return the validated configuration, default locale first
      * @throws Invalid if a rule fails; nothing has been written
      */
-    static Valid validate(String name, String defaultLocale, List<String> localeTags) {
+    public static Valid validate(String name, String defaultLocale, List<String> localeTags) {
         if (name == null || name.isBlank()) {
             throw new Invalid("op.config.error.blankName", "The site name cannot be blank.");
         }
@@ -66,7 +66,7 @@ final class SiteConfigInput {
     }
 
     /** Splits a comma-separated tag list (the Sites screen's single text field) into tags. */
-    static List<String> splitTags(String csv) {
+    public static List<String> splitTags(String csv) {
         List<String> out = new ArrayList<>();
         if (csv != null) {
             for (String token : csv.split(",")) {

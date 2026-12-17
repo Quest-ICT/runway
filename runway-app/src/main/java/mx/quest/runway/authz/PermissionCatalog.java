@@ -69,9 +69,14 @@ public class PermissionCatalog {
                 Permissions.MANAGE_DOCUMENTS, Permissions.MANAGE_BACKUPS, Permissions.APPROVE_PAGES,
                 Permissions.VIEW_SITE_INSIGHTS,
                 Permissions.VIEW_APP_DASHBOARD, Permissions.VIEW_TENANCIES, Permissions.MANAGE_STYLES,
-                Permissions.MANAGE_SITE_HOSTS, Permissions.VIEW_BANDWIDTH, Permissions.VIEW_AUDIT);
+                Permissions.MANAGE_SITE_HOSTS, Permissions.VIEW_BANDWIDTH, Permissions.VIEW_AUDIT,
+                Permissions.READ_SETTINGS, Permissions.READ_SITE_SETTINGS);
         reserve(Permissions.MANAGE_TENANCIES, Permissions.MANAGE_TENANT_MASTERS, Permissions.MANAGE_APP_USERS,
-                Permissions.CONFIGURE_PLATFORM, Permissions.MANAGE_PLUGINS, Permissions.MANAGE_PROTECTION);
+                Permissions.CONFIGURE_PLATFORM, Permissions.MANAGE_PLUGINS, Permissions.MANAGE_PROTECTION,
+                Permissions.RESTORE_SITES, Permissions.CREATE_SITES, Permissions.DOWNLOAD_FULL_BACKUPS,
+                Permissions.RESTART, Permissions.SET_CREDENTIALS,
+                Permissions.RESTORE_SITE, Permissions.DOWNLOAD_FULL_BACKUP, Permissions.MANAGE_ROLES,
+                Permissions.VIEW_SITE_LOGS, Permissions.SET_SITE_CREDENTIALS);
     }
 
     /** The declared permission for {@code key}, or empty when undeclared (a check for it fails closed). */

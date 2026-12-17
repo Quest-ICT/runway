@@ -10,7 +10,7 @@
          Restoring here already required a platform administrator, who may edit any site's hosts. -->
     <attr sel="#ab-review" th:if="${reviewSite != null}"/>
     <attr sel="#ab-review-title" th:text="#{op.restore.review.title(${reviewSite?.id()})}"/>
-    <attr sel="#ab-review-hint" th:text="#{op.restore.review.hint}"/>
+    <attr sel="#ab-review-hint" th:text="${reviewHostsKept == true} ? #{op.restore.review.keptPlatform.hint} : #{op.restore.review.hint}"/>
     <attr sel="#ab-review-l-hosts" th:text="#{op.sites.hosts.short}"/>
     <attr sel="#ab-review-hosts" th:text="${reviewSite == null or reviewSite.hosts().isEmpty()} ? (${reviewIsDefault} ? #{op.restore.review.noHosts} : #{op.restore.review.unreachable}) : ${#strings.listJoin(reviewSite.hosts(), ', ')}"/>
     <attr sel="#ab-review-l-base" th:text="#{op.sites.base}"/>
@@ -53,6 +53,24 @@
     <attr sel="#site-card//.sc-restore-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#site-card//.sc-restore" th:text="#{op.appbackups.restore}"/>
+    <attr sel="#site-card//.sc-restore-users" th:attr="aria-label=#{op.restore.users.label}"/>
+    <attr sel="#site-card//.sc-restore-users//.o-replace" th:text="#{op.restore.users.replace}"/>
+    <attr sel="#site-card//.sc-restore-users//.o-keep" th:text="#{op.restore.users.keep}"/>
+    <attr sel="#site-card//.sc-restore-users//.o-disable" th:text="#{op.restore.users.disable}"/>
+    <attr sel="#site-card//.sc-restore-routing" th:attr="aria-label=#{op.restore.routing.label}"/>
+    <attr sel="#site-card//.sc-restore-routing//.o-archive" th:text="#{op.restore.routing.archive}"/>
+    <attr sel="#site-card//.sc-restore-routing//.o-keep" th:text="#{op.restore.routing.keep}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-users" th:attr="aria-label=#{op.restore.users.label}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-users//.o-replace" th:text="#{op.restore.users.replace}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-users//.o-keep" th:text="#{op.restore.users.keep}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-users//.o-disable" th:text="#{op.restore.users.disable}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-routing" th:attr="aria-label=#{op.restore.routing.label}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-routing//.o-archive" th:text="#{op.restore.routing.archive}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-routing//.o-keep" th:text="#{op.restore.routing.keep}"/>
+    <attr sel="#cs-l-users" th:text="#{op.restore.users.label}"/>
+    <attr sel="#cs-users-replace" th:text="#{op.restore.users.bring}"/>
+    <attr sel="#cs-users-disable" th:text="#{op.restore.users.disable}"/>
+    <attr sel="#cs-users-none" th:text="#{op.restore.users.none}"/>
     <!-- The per-site restore file input has no visible label; it is named by the site it restores. -->
     <attr sel="#site-card//.sc-restore-file" th:attr="aria-label=#{op.appbackups.a11y.file(${row.siteId()})}"/>
 

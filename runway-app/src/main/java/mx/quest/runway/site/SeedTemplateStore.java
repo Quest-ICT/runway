@@ -62,7 +62,7 @@ public class SeedTemplateStore {
         private final String code;
         private final String[] args;
 
-        Invalid(String code, String message, String... args) {
+        public Invalid(String code, String message, String... args) {
             super(message);
             this.code = code;
             this.args = args.clone();

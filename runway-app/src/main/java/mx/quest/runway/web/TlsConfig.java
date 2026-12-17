@@ -89,7 +89,9 @@ public class TlsConfig {
         int configured = Integer.parseInt(environment.getProperty("server.port", "8080"));
         return () -> {
             for (var connector : server.getConnectors()) {
-                if (connector instanceof ServerConnector sc && !REDIRECT_CONNECTOR_NAME.equals(sc.getName())) {
+                // Neither the redirect side-listener nor the admin API's loopback listener is the HTTPS one.
+                if (connector instanceof ServerConnector sc && !REDIRECT_CONNECTOR_NAME.equals(sc.getName())
+                        && !mx.quest.runway.api.ApiListener.CONNECTOR_NAME.equals(sc.getName())) {
                     int bound = sc.getLocalPort();
                     if (bound > 0) {
                         return bound;

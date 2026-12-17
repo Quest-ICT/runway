@@ -22,7 +22,7 @@ import mx.quest.runway.endpoint.EndpointDispatchFilter.BodyTooLargeException;
  *
  * <p>Not thread-safe; a request belongs to one thread.
  */
-final class BoundedBodyRequest extends HttpServletRequestWrapper {
+public final class BoundedBodyRequest extends HttpServletRequestWrapper {
 
     private final long cap;
     private BoundedStream stream;
@@ -32,13 +32,18 @@ final class BoundedBodyRequest extends HttpServletRequestWrapper {
      * @param request the request to bound
      * @param cap     the most body bytes any reader may take ({@code >= 0})
      */
-    BoundedBodyRequest(HttpServletRequest request, long cap) {
+    public BoundedBodyRequest(HttpServletRequest request, long cap) {
         super(request);
         this.cap = Math.max(0, cap);
     }
 
+    /** The most body bytes any reader may take. */
+    public long cap() {
+        return cap;
+    }
+
     /** Whether a reader tried to read past the cap. */
-    boolean exceeded() {
+    public boolean exceeded() {
         return exceeded;
     }
 

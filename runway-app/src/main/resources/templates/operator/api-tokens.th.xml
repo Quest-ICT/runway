@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- API tokens (both consoles): the tokens of this realm (rows over ${rows}), the one-time display of a token just
+     issued or rotated (${issued}, a flash attribute), and the issue form. ${basePath} is /__app/api-tokens or
+     /__admin/api-tokens; every form posts under it. -->
+<thlogic>
+    <attr sel="#tk-pretitle" th:text="${pretitle}"/>
+    <attr sel="#tk-heading" th:text="#{op.tokens.heading}"/>
+    <attr sel="#tk-intro" th:text="#{op.tokens.intro}"/>
+    <attr sel="#tk-endpoint-label" th:text="#{op.tokens.endpoint}"/>
+    <attr sel="#tk-endpoint" th:text="${endpoint}"/>
+
+    <attr sel="#tk-issued" th:if="${issued != null}"/>
+    <attr sel="#tk-issued-title" th:text="#{op.tokens.issued.title}"/>
+    <attr sel="#tk-issued-text" th:text="#{op.tokens.issued.text}"/>
+    <attr sel="#tk-issued-name" th:text="${issued?.name}"/>
+    <attr sel="#tk-issued-token" th:text="${issued?.token}"/>
+
+    <attr sel="#tk-h-name" th:text="#{op.tokens.col.name}"/>
+    <attr sel="#tk-h-permissions" th:text="#{op.tokens.col.permissions}"/>
+    <attr sel="#tk-h-issuer" th:text="#{op.tokens.col.issuer}"/>
+    <attr sel="#tk-h-expires" th:text="#{op.tokens.col.expires}"/>
+    <attr sel="#tk-h-lastused" th:text="#{op.tokens.col.lastused}"/>
+    <attr sel="#tk-h-state" th:text="#{op.tokens.col.state}"/>
+    <attr sel="#tk-h-actions" th:text="#{op.plugins.col.actions}"/>
+
+    <attr sel="#tk-empty" th:if="${rows.isEmpty()}"/>
+    <attr sel="#tk-empty-text" th:text="#{op.tokens.empty}"/>
+    <attr sel="#tk-row" th:each="r : ${rows}" th:id="${null}"/>
+    <attr sel="#tk-row//.tk-name" th:text="${r.name()}"/>
+    <attr sel="#tk-row//.tk-id" th:text="${r.id()}"/>
+    <attr sel="#tk-row//.tk-cidrs"
+          th:text="${r.cidrs().isEmpty()} ? #{op.tokens.loopbackOnly} : ${#strings.listJoin(r.cidrs(), ', ')}"/>
+    <attr sel="#tk-row//.tk-key" th:each="k : ${r.keys()}" th:text="${k}"/>
+    <attr sel="#tk-row//.tk-issuer" th:text="${r.issuer()}"/>
+    <attr sel="#tk-row//.tk-expires" th:text="${r.expires()}"/>
+    <attr sel="#tk-row//.tk-lastused" th:text="${r.lastUsed() != null} ? ${r.lastUsed()} : #{op.tokens.never}"/>
+    <attr sel="#tk-row//.tk-state" th:text="#{'op.tokens.state.' + ${r.state()}}"
+          th:classappend="${r.state() == 'active'} ? 'bg-green-lt' : (${r.state() == 'revoked' or r.state() == 'expired'} ? 'bg-secondary-lt' : 'bg-orange-lt')"/>
+    <attr sel="#tk-row//.tk-reason" th:if="${r.reason() != null}" th:text="#{'op.tokens.reason.' + ${r.reason()}}"/>
+
+    <attr sel="#tk-row//.tk-reactivate-form" th:if="${r.state() == 'suspended'}" th:action="${basePath} + '/reactivate'"/>
+    <attr sel="#tk-row//.tk-csrf1"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#tk-row//.tk-id1" th:value="${r.id()}"/>
+    <attr sel="#tk-row//.tk-reactivate" th:text="#{op.tokens.reactivate}" th:title="#{op.tokens.reactivate.tip}"/>
+
+    <attr sel="#tk-row//.tk-rotate-form" th:if="${r.state() != 'revoked' and r.mine()}" th:action="${basePath} + '/rotate'"/>
+    <attr sel="#tk-row//.tk-csrf2"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#tk-row//.tk-id2" th:value="${r.id()}"/>
+    <attr sel="#tk-row//.tk-rotate" th:text="#{op.tokens.rotate}" th:title="#{op.tokens.rotate.tip}"
+          th:attr="data-confirm=#{op.tokens.rotate.confirm(${r.name()})}"/>
+
+    <attr sel="#tk-row//.tk-revoke-form" th:if="${r.state() != 'revoked'}" th:action="${basePath} + '/revoke'"/>
+    <attr sel="#tk-row//.tk-csrf3"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#tk-row//.tk-id3" th:value="${r.id()}"/>
+    <attr sel="#tk-row//.tk-revoke" th:text="#{op.tokens.revoke}"
+          th:attr="data-confirm=#{op.tokens.revoke.confirm(${r.name()})}"/>
+
+    <attr sel="#tk-l-issue" th:text="#{op.tokens.issue}"/>
+    <attr sel="#tk-form" th:action="${basePath}"/>
+    <attr sel="#tk-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#tk-l-name" th:text="#{op.tokens.field.name}"/>
+    <attr sel="#tk-name-hint" th:text="#{op.tokens.field.name.hint}"/>
+    <attr sel="#tk-l-days" th:text="#{op.tokens.field.days}"/>
+    <attr sel="#tk-days" th:title="#{op.tokens.field.days.tip}"/>
+    <attr sel="#tk-l-preset" th:text="#{op.tokens.field.preset}"/>
+    <attr sel="#tk-preset" th:each="p : ${presets}" th:id="${null}"/>
+    <attr sel="#tk-preset//.tk-preset-input" th:value="${p.id()}" th:checked="${p.id() == ''}"/>
+    <attr sel="#tk-preset//.tk-preset-label" th:text="#{'op.tokens.preset.' + ${p.id() == '' ? 'none' : p.id()}}"/>
+    <attr sel="#tk-preset-hint" th:text="#{op.tokens.field.preset.hint}"/>
+    <attr sel="#tk-l-permissions" th:text="#{op.tokens.field.permissions}"/>
+    <attr sel="#tk-perm" th:each="k : ${permissions}" th:id="${null}"/>
+    <attr sel="#tk-perm//.tk-perm-input" th:value="${k.key()}"/>
+    <attr sel="#tk-perm//.tk-perm-label" th:text="${k.label()}"/>
+    <attr sel="#tk-perm//.tk-perm-key" th:text="${k.key()}"/>
+    <attr sel="#tk-l-capabilities" th:text="#{op.tokens.field.capabilities}"/>
+    <attr sel="#tk-cap-hint" th:text="#{op.tokens.field.capabilities.hint}"/>
+    <attr sel="#tk-cap" th:each="k : ${capabilities}" th:id="${null}"/>
+    <attr sel="#tk-cap//.tk-cap-input" th:value="${k.key()}"/>
+    <attr sel="#tk-cap//.tk-cap-label" th:text="${k.label()}"/>
+    <attr sel="#tk-cap//.tk-cap-key" th:text="${k.key()}"/>
+    <attr sel="#tk-cap//.tk-cap-warn" th:if="${k.warning() != null}" th:text="#{'op.tokens.warn.' + ${k.warning()}}"/>
+    <attr sel="#tk-cap-none" th:if="${capabilities.isEmpty()}" th:text="#{op.tokens.field.capabilities.none}"/>
+    <attr sel="#tk-l-cidrs" th:text="#{op.tokens.field.cidrs}"/>
+    <attr sel="#tk-cidrs" th:title="#{op.tokens.field.cidrs.tip}"/>
+    <attr sel="#tk-cidrs-hint" th:text="#{op.tokens.field.cidrs.hint}"/>
+    <attr sel="#tk-issue" th:text="#{op.tokens.issueBtn}"/>
+</thlogic>

@@ -66,6 +66,12 @@
                     <form method="post" action="/__admin/backups/restore" enctype="multipart/form-data">
                         <input id="bk-upload-csrf" type="hidden" name="_csrf" value="">
                         <input type="file" name="file" accept=".zip" class="form-control mb-2" id="bk-file" aria-labelledby="bk-l-restore" required>
+                        <label class="form-label" id="bk-l-users" for="bk-users">Accounts</label>
+                        <select class="form-select mb-2" id="bk-users" name="users">
+                                <option id="bk-users-replace" value="replace" selected>Replace accounts with the backup's</option>
+                                <option id="bk-users-keep" value="keep">Keep this site's accounts</option>
+                                <option id="bk-users-disable" value="disable">Bring the backup's accounts, disabled</option>
+                        </select>
                         <button type="submit" class="btn btn-danger" id="bk-upload-restore">Upload &amp; restore</button>
                     </form>
                 </div>
@@ -100,6 +106,12 @@
                         <a class="btn btn-sm bk-dl" href="#">Download</a>
                         <form class="d-inline bk-restore-form" method="post" action="#">
                             <input class="bk-rcsrf" type="hidden" name="_csrf" value="">
+                            <select class="bk-restore-users form-select form-select-sm d-inline-block" name="users"
+                                    aria-label="Accounts" style="width:auto">
+                                <option class="o-replace" value="replace" selected>Replace accounts with the backup's</option>
+                                <option class="o-keep" value="keep">Keep this site's accounts</option>
+                                <option class="o-disable" value="disable">Bring the backup's accounts, disabled</option>
+                            </select>
                             <button type="submit" class="btn btn-sm btn-danger bk-restore">Restore</button>
                         </form>
                         <form class="d-inline bk-delete-form" method="post" action="#">

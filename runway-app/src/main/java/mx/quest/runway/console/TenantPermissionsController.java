@@ -36,7 +36,7 @@ public class TenantPermissionsController extends AbstractPermissionsController {
 
     @Override
     protected void audit(String actor, String action, String detail) {
-        siteLog.audit(tenancyId(), actor, action, detail);
+        siteLog.auditNow(tenancyId(), actor, action, detail);
     }
 
     @Override

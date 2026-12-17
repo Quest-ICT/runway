@@ -17,6 +17,10 @@ elsewhere:
 
 # Set only in the host's external/application.yml (or the environment), with the reason it cannot be in the console.
 host-only:
+  runway.api.listen: >-
+    Opens a port at startup, and must stay on a loopback address: tokens without source CIDRs are accepted only on
+    it, so a value set from a browser that pointed it at a network address would expose them. The server
+    administrator chooses the port and the firewall around it.
   runway.app-activity.enabled: >-
     It switches off the operator activity log. If the console could turn it off, an operator could silence the record
     of their own actions.

@@ -60,4 +60,41 @@ class SiteContextFilterTest {
         filter.doFilter(request, new MockHttpServletResponse(), chain);
         assertNull(boundDuringRequest[0], "no site bound for an unknown host");
     }
+
+    @Test
+    void anApiSitePathBindsTheNamedSiteAndIgnoresTheHost(@TempDir Path tmp) throws Exception {
+        SiteResolver resolver = resolverWithAcme(tmp);
+        new SiteStore(StorageLayout.from(external(tmp)), new YamlStore()).save(
+                new Site("shop", "Shop", List.of("shop.test"), EN, List.of(EN), null, SiteStatus.ACTIVE));
+
+        assertEquals("shop", boundFor(resolver, "acme.test", "/__api/v1/sites/shop/backups"),
+                "the path names the site; the Host header is never consulted");
+    }
+
+    @Test
+    void anApiPathForAnUnknownSiteOrThePlatformBindsNothing(@TempDir Path tmp) throws Exception {
+        SiteResolver resolver = resolverWithAcme(tmp);
+
+        assertNull(boundFor(resolver, "acme.test", "/__api/v1/sites/nope/backups"),
+                "an unknown site id binds nothing, never the Host's site");
+        assertNull(boundFor(resolver, "acme.test", "/__api/v1/app/sites"),
+                "a platform call binds no site, so the Host's (or default) site cannot leak into it");
+        assertNull(boundFor(resolver, "acme.test", "/%5F%5Fapi/v1/app/sites"),
+                "an encoded spelling of the API is the API too");
+    }
+
+    private static StorageProperties external(Path tmp) {
+        StorageProperties props = new StorageProperties();
+        props.setExternal(tmp);
+        return props;
+    }
+
+    private static String boundFor(SiteResolver resolver, String host, String uri) throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", uri);
+        request.setServerName(host);
+        String[] bound = {"sentinel"};
+        new SiteContextFilter(resolver).doFilter(request, new MockHttpServletResponse(),
+                (req, resp) -> bound[0] = resolver.current().map(Site::id).orElse(null));
+        return bound[0];
+    }
 }

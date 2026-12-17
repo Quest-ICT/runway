@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>API tokens</title></head>
+<body>
+<div id="content">
+    <div class="page-header d-print-none mb-3">
+        <div class="row align-items-center">
+            <div class="col">
+                <div class="page-pretitle" id="tk-pretitle">Application</div>
+                <h2 class="page-title" id="tk-heading">API tokens</h2>
+            </div>
+        </div>
+    </div>
+
+    <div class="alert alert-info" role="note">
+        <div id="tk-intro">Programs use the admin API with a token issued here.</div>
+        <div class="mt-1"><span id="tk-endpoint-label">On this server:</span> <code id="tk-endpoint">http://127.0.0.1:8091/__api/v1/app</code></div>
+    </div>
+
+    <div class="alert alert-success" role="status" id="tk-issued">
+        <h4 class="alert-title" id="tk-issued-title">Copy the token now</h4>
+        <div id="tk-issued-text">It is shown once and cannot be shown again.</div>
+        <div class="mt-2"><span class="fw-bold" id="tk-issued-name">name</span></div>
+        <div class="mt-1"><code class="user-select-all text-break" id="tk-issued-token">rwt_…</code></div>
+    </div>
+
+    <div class="card mb-3">
+        <div class="table-responsive">
+            <table class="table table-vcenter card-table" data-listing-table="runway.apitokens">
+                <thead>
+                <tr>
+                    <th scope="col" data-col-key="name" id="tk-h-name">Name</th>
+                    <th scope="col" data-col-key="permissions" id="tk-h-permissions">Permissions</th>
+                    <th scope="col" data-col-key="issuer" id="tk-h-issuer">Issued by</th>
+                    <th scope="col" data-col-key="expires" id="tk-h-expires">Expires</th>
+                    <th scope="col" data-col-key="lastused" id="tk-h-lastused">Last used</th>
+                    <th scope="col" data-col-key="state" id="tk-h-state">State</th>
+                    <th scope="col" data-nosort data-col-key="actions" id="tk-h-actions" class="w-1">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr id="tk-empty"><td colspan="7" class="text-secondary text-center" id="tk-empty-text">No tokens.</td></tr>
+                <tr id="tk-row">
+                    <td><span class="tk-name fw-bold">name</span><br><code class="tk-id text-secondary small">id</code>
+                        <div class="tk-cidrs small text-secondary">loopback only</div></td>
+                    <td class="small"><code class="tk-key me-1">KEY</code></td>
+                    <td class="tk-issuer">root</td>
+                    <td class="tk-expires small">2027-01-01</td>
+                    <td class="tk-lastused small text-secondary">never</td>
+                    <td><span class="badge tk-state">active</span><div class="tk-reason small text-secondary">reason</div></td>
+                    <td class="text-nowrap">
+                        <form class="d-inline tk-reactivate-form" method="post" action="/__app/api-tokens/reactivate">
+                            <input class="tk-csrf1" type="hidden" name="_csrf" value="">
+                            <input class="tk-id1" type="hidden" name="id" value="">
+                            <button type="submit" class="btn btn-sm tk-reactivate">Reactivate</button>
+                        </form>
+                        <form class="d-inline tk-rotate-form" method="post" action="/__app/api-tokens/rotate">
+                            <input class="tk-csrf2" type="hidden" name="_csrf" value="">
+                            <input class="tk-id2" type="hidden" name="id" value="">
+                            <button type="submit" class="btn btn-sm tk-rotate">Rotate</button>
+                        </form>
+                        <form class="d-inline tk-revoke-form" method="post" action="/__app/api-tokens/revoke">
+                            <input class="tk-csrf3" type="hidden" name="_csrf" value="">
+                            <input class="tk-id3" type="hidden" name="id" value="">
+                            <button type="submit" class="btn btn-sm btn-danger tk-revoke">Revoke</button>
+                        </form>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-header"><h3 class="card-title" id="tk-l-issue">Issue a token</h3></div>
+        <div class="card-body">
+            <form method="post" action="/__app/api-tokens" class="row g-3" id="tk-form">
+                <input id="tk-csrf" type="hidden" name="_csrf" value="">
+                <div class="col-md-5"><label class="form-label" id="tk-l-name" for="tk-name">Name</label>
+                    <input class="form-control" id="tk-name" name="name" required pattern="[A-Za-z0-9._\-]{1,64}" maxlength="64" placeholder="site-refresh-node1" autocomplete="off" spellcheck="false">
+                    <small class="form-hint" id="tk-name-hint">Letters, digits, dots, underscores and hyphens.</small></div>
+                <div class="col-md-3"><label class="form-label" id="tk-l-days" for="tk-days">Expires in (days)</label>
+                    <input class="form-control" id="tk-days" name="days" type="number" min="1" max="366" value="90" required></div>
+                <div class="col-12"><span class="form-label d-block" id="tk-l-preset">Start from</span>
+                    <label class="form-check form-check-inline" id="tk-preset">
+                        <input class="form-check-input tk-preset-input" type="radio" name="preset" value="">
+                        <span class="form-check-label tk-preset-label">None</span></label>
+                    <small class="form-hint d-block" id="tk-preset-hint">A preset adds its permissions to the ones you tick.</small></div>
+                <div class="col-12"><span class="form-label d-block" id="tk-l-permissions">Permissions</span>
+                    <label class="form-check" id="tk-perm">
+                        <input class="form-check-input tk-perm-input" type="checkbox" name="permissions" value="">
+                        <span class="form-check-label"><span class="tk-perm-label">Label</span> <code class="tk-perm-key small text-secondary">KEY</code></span></label></div>
+                <div class="col-12"><span class="form-label d-block" id="tk-l-capabilities">Capabilities</span>
+                    <small class="form-hint d-block mb-2" id="tk-cap-hint">Powers no role can hold.</small>
+                    <label class="form-check" id="tk-cap">
+                        <input class="form-check-input tk-cap-input" type="checkbox" name="permissions" value="">
+                        <span class="form-check-label"><span class="tk-cap-label">Label</span> <code class="tk-cap-key small text-secondary">KEY</code>
+                            <span class="tk-cap-warn text-danger small d-block">warning</span></span></label>
+                    <div class="text-secondary small" id="tk-cap-none">You hold no capabilities to give.</div></div>
+                <div class="col-md-8"><label class="form-label" id="tk-l-cidrs" for="tk-cidrs">Source address ranges</label>
+                    <textarea class="form-control" id="tk-cidrs" name="cidrs" rows="2" placeholder="203.0.113.10/32" spellcheck="false"></textarea>
+                    <small class="form-hint" id="tk-cidrs-hint">Empty: the token works only on the loopback listener.</small></div>
+                <div class="col-12"><button type="submit" class="btn btn-primary" id="tk-issue">Issue token</button></div>
+            </form>
+        </div>
+    </div>
+</div>
+</body>
+</html>

@@ -75,4 +75,33 @@ class EdgeRejectFilterTest {
         assertEquals("GET", seen.get().method());
         assertEquals("/x", seen.get().path());
     }
+
+    @Test
+    void anApiCallIsRefusedWithAProblemDocumentAndTheSameRetryAfter() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("PUT", "/__api/v1/app/uploads/u1");
+        request.setRemoteAddr("127.0.0.1");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        MockFilterChain chain = new MockFilterChain();
+        new EdgeRejectFilter(r -> EdgeVerdict.reject(429, 3), new EdgeRejectionRecorder(null, false, 60))
+                .doFilter(request, response, chain);
+
+        assertEquals(429, response.getStatus());
+        assertEquals("3", response.getHeader("Retry-After"));
+        assertEquals("no-store", response.getHeader("Cache-Control"));
+        assertTrue(response.getContentType().startsWith("application/problem+json"), response.getContentType());
+        String body = response.getContentAsString();
+        assertTrue(body.contains("\"code\":\"rate-limited\""), body);
+        assertTrue(body.contains("Retry-After"), body);
+        assertNull(chain.getRequest(), "the chain must NOT be reached on a reject");
+    }
+
+    @Test
+    void anApiCallFromABlockedAddressGetsTheBlockedCode() throws Exception {
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/__api/v1/app/about");
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        new EdgeRejectFilter(r -> EdgeVerdict.reject(403), new EdgeRejectionRecorder(null, false, 60))
+                .doFilter(request, response, new MockFilterChain());
+        assertEquals(403, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":\"blocked\""));
+    }
 }

@@ -179,4 +179,21 @@ class SiteLogServiceTest {
         svc.audit("acme", "-", "login.failure", "user=c");
         assertEquals(7, svc.droppedCount(), "a full queue drops an audit line too: the reserve is not unbounded");
     }
+
+    @Test
+    void anOperationsAuditLineIsOnDiskWhenTheCallReturnsEvenWithTheQueueFull() {
+        props.setQueueCapacity(16);
+        SiteLogService svc = new SiteLogService(layout, configs, props);
+        svc.acceptWithoutWriting();
+        for (int i = 0; i < 40; i++) {
+            svc.audit("acme", "-", "login.failure", "user=" + i); // a flood fills the queue; nothing is written
+        }
+        assertTrue(svc.tail("acme", LogKind.AUDIT, 10).isEmpty(), "the queued lines are not on disk yet");
+        long dropped = svc.droppedCount();
+        svc.auditNow("acme", "api:t_1", "user.created", "bob (OPERATOR) via=api token=agent");
+        List<String> lines = svc.tail("acme", LogKind.AUDIT, 10);
+        assertEquals(1, lines.size(), "the operation's line bypassed the full queue");
+        assertTrue(lines.get(0).contains("api:t_1\tuser.created\tbob (OPERATOR) via=api token=agent"));
+        assertEquals(dropped, svc.droppedCount(), "nothing dropped for it");
+    }
 }

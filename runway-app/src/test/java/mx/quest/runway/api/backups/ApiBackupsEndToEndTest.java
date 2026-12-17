@@ -1,0 +1,330 @@
+package mx.quest.runway.api.backups;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Locale;
+import java.util.Set;
+import mx.quest.runway.api.ApiListener;
+import mx.quest.runway.api.job.ApiJob;
+import mx.quest.runway.api.job.ApiJobScheduler;
+import mx.quest.runway.api.token.ApiTokenService;
+import mx.quest.runway.backup.BackupService;
+import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.security.AppUserStore;
+import mx.quest.runway.security.PasswordEncoders;
+import mx.quest.runway.security.PasswordStrength;
+import mx.quest.runway.security.Roles;
+import mx.quest.runway.security.RunwayUserDetails;
+import mx.quest.runway.security.SiteUserStore;
+import mx.quest.runway.security.User;
+import mx.quest.runway.security.UserStore;
+import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteStatus;
+import mx.quest.runway.site.SiteStore;
+import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.StorageProperties;
+import mx.quest.runway.storage.YamlStore;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * Backups over HTTP on the loopback listener: stored backups and their
+ * resumable download, live archives, restore and create-from-backup as jobs with their dry runs, the required choices,
+ * the refusal of another site's archive, and the keys each call needs in both realms.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class ApiBackupsEndToEndTest {
+
+    private static final String PW = "Secret-Pass-7";
+
+    @DynamicPropertySource
+    static void config(DynamicPropertyRegistry registry) throws IOException {
+        Path external = Files.createTempDirectory("runway-api-backups");
+        StorageProperties props = new StorageProperties();
+        props.setExternal(external);
+        props.setBackups(external.resolve("backups"));
+        StorageLayout layout = StorageLayout.from(props);
+        YamlStore yaml = new YamlStore();
+        SiteStore sites = new SiteStore(layout, yaml);
+        UserStore users = new UserStore(yaml);
+        String hash = PasswordEncoders.argon2id(PasswordStrength.STANDARD).encode(PW);
+        for (String id : List.of("alpha", "bravo", "charlie")) {
+            sites.save(new Site(id, id, List.of(id + ".test"), Locale.ENGLISH, List.of(Locale.ENGLISH), null,
+                    SiteStatus.ACTIVE));
+            users.save(layout.siteDir(id).resolve("users.yml"), new User(id + "-admin", id + "admin", hash, "A", "",
+                    true, false, Realm.TENANT, Set.of(Roles.ADMIN), List.of()));
+        }
+        users.save(external.resolve("app-users.yml"), new User("app-master", "root", hash, "Root", "", true, true,
+                Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
+        registry.add("runway.storage.external", () -> external.toString());
+        registry.add("runway.storage.backups", () -> external.resolve("backups").toString());
+        registry.add("runway.security.app-master-id", () -> "app-master");
+    }
+
+    @Autowired
+    private ApiListener listener;
+    @Autowired
+    private ApiTokenService tokens;
+    @Autowired
+    private AppUserStore appUsers;
+    @Autowired
+    private SiteUserStore siteUsers;
+    @Autowired
+    private SiteStore sites;
+    @Autowired
+    private BackupService backups;
+    @Autowired
+    private AppActivityLog activity;
+    @Autowired
+    private mx.quest.runway.api.job.ApiJobScheduler scheduler;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @Test
+    void aStoredBackupIsTakenAsAJobListedAndDownloadedResumably() throws Exception {
+        String keeper = platform("bk-keeper", "MANAGE_TENANCIES", "DOWNLOAD_FULL_BACKUPS");
+        HttpResponse<String> queued = send(keeper, "POST", "/__api/v1/app/sites/alpha/backups", null);
+        assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+        assertThat(queued.headers().firstValue("Location")).hasValueSatisfying(l -> assertThat(l)
+                .startsWith("/__api/v1/app/jobs/j_"));
+        String job = awaitJob(keeper, queued.headers().firstValue("Location").orElseThrow());
+        assertThat(job).contains("\"state\":\"succeeded\"", "\"name\":\"backup-");
+        String name = job.replaceAll(".*\"name\":\"(backup-[^\"]+)\".*", "$1");
+        assertThat(send(keeper, "GET", "/__api/v1/app/sites/alpha/backups", null).body()).contains(name);
+
+        HttpResponse<byte[]> whole = bytes(keeper, "/__api/v1/app/sites/alpha/backups/" + name, null);
+        assertThat(whole.statusCode()).isEqualTo(200);
+        assertThat(whole.headers().firstValue("ETag")).isPresent();
+        assertThat(whole.headers().firstValue("Repr-Digest")).contains("sha-256=:" + Base64.getEncoder()
+                .encodeToString(MessageDigest.getInstance("SHA-256").digest(whole.body())) + ":");
+        HttpResponse<byte[]> part = bytes(keeper, "/__api/v1/app/sites/alpha/backups/" + name, "bytes=0-9");
+        assertThat(part.statusCode()).isEqualTo(206);
+        assertThat(part.body()).hasSize(10);
+        assertThat(activity.tail(50)).anyMatch(l -> l.contains("backup.downloaded") && l.contains("via=api"));
+
+        assertCode(send(platform("bk-viewer", "VIEW_TENANCIES"), "GET", "/__api/v1/app/sites/alpha/backups/" + name,
+                null), 403, "DOWNLOAD_FULL_BACKUPS");
+        assertCode(send(platform("bk-no-delete", "DOWNLOAD_FULL_BACKUPS"), "DELETE",
+                "/__api/v1/app/sites/alpha/backups/" + name, null), 403, "MANAGE_TENANCIES");
+        assertThat(send(keeper, "DELETE", "/__api/v1/app/sites/alpha/backups/" + name, null).statusCode())
+                .isEqualTo(200);
+        assertCode(send(keeper, "GET", "/__api/v1/app/sites/alpha/backups/" + name, null), 404, "backup.not-found");
+    }
+
+    @Test
+    void aLiveArchiveNeedsTheKeyOfItsPurpose() throws Exception {
+        String transfer = platform("arc-transfer", "MANAGE_TENANCIES");
+        HttpResponse<byte[]> copy = bytes(transfer, "/__api/v1/app/sites/alpha/archive?purpose=transfer", null);
+        assertThat(copy.statusCode()).isEqualTo(200);
+        assertThat(copy.body()).startsWith((byte) 'P', (byte) 'K');
+        assertCode(send(transfer, "GET", "/__api/v1/app/sites/alpha/archive?purpose=full", null), 403,
+                "DOWNLOAD_FULL_BACKUPS");
+        assertCode(send(transfer, "GET", "/__api/v1/app/sites/alpha/archive?purpose=secret", null), 400,
+                "request.invalid-parameter");
+    }
+
+    @Test
+    void aRestoreNeedsItsChoicesAndADryRunChangesNothing() throws Exception {
+        String name = backups.create("bravo");
+        String restorer = platform("restorer", "RESTORE_SITES");
+        String path = "/__api/v1/app/sites/bravo/restore";
+        assertCode(send(restorer, "POST", path, "{\"backup\":\"" + name + "\",\"routing\":\"keep\"}"), 400,
+                "backup.invalid-option");
+        assertCode(send(restorer, "POST", path, "{\"backup\":\"" + name + "\",\"users\":\"keep\"}"), 400,
+                "routing");
+        assertCode(send(restorer, "POST", path, "{\"users\":\"keep\",\"routing\":\"keep\"}"), 400,
+                "backup.invalid-option");
+        assertCode(send(restorer, "POST", path, "{\"backup\":\"nope.zip\",\"users\":\"keep\",\"routing\":\"keep\"}"),
+                404, "backup.not-found");
+        assertCode(send(platform("restore-blind", "MANAGE_TENANCIES"), "POST", path,
+                "{\"backup\":\"" + name + "\",\"users\":\"keep\",\"routing\":\"keep\"}"), 403, "RESTORE_SITES");
+
+        sites.save(sites.find("bravo").orElseThrow().withHosts(List.of("bravo.now")));
+        HttpResponse<String> dry = send(restorer, "POST", path + "?dryRun=true",
+                "{\"backup\":\"" + name + "\",\"users\":\"disable\",\"routing\":\"archive\"}");
+        assertThat(dry.statusCode()).as(dry.body()).isEqualTo(200);
+        assertThat(dry.body()).contains("\"dryRun\":true", "\"mode\":\"disable\"", "\"username\":\"bravoadmin\"",
+                "\"enabled\":false", "\"hosts\":[\"bravo.test\"]").doesNotContain("$argon2", PW);
+        assertThat(sites.find("bravo").orElseThrow().hosts()).containsExactly("bravo.now");
+
+        HttpResponse<String> queued = send(restorer, "POST", path,
+                "{\"backup\":\"" + name + "\",\"users\":\"keep\",\"routing\":\"keep\"}");
+        assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+        String job = awaitJob(restorer, queued.headers().firstValue("Location").orElseThrow());
+        assertThat(job).contains("\"state\":\"succeeded\"", "\"mode\":\"keep\"", "\"hosts\":[\"bravo.now\"]");
+        sites.evict("bravo");
+        assertThat(sites.find("bravo").orElseThrow().hosts()).containsExactly("bravo.now");
+        assertThat(activity.tail(50)).anyMatch(l -> l.contains("site.restored") && l.contains("users=keep routing=keep")
+                && l.contains("via=api"));
+    }
+
+    @Test
+    void anotherSitesUploadedArchiveIsRefusedAndCanBecomeANewSite() throws Exception {
+        String token = platform("migrator", "RESTORE_SITES", "CREATE_SITES");
+        ByteArrayOutputStream alpha = new ByteArrayOutputStream();
+        backups.backup("alpha", alpha);
+        String upload = upload(token, alpha.toByteArray());
+
+        HttpResponse<String> dry = send(token, "POST", "/__api/v1/app/sites/charlie/restore?dryRun=true",
+                "{\"uploadId\":\"" + upload + "\",\"users\":\"replace\",\"routing\":\"archive\"}");
+        assertCode(dry, 409, "backup.site-mismatch");
+        assertThat(dry.body()).contains("\"archiveSiteId\":\"alpha\"");
+        HttpResponse<String> queued = send(token, "POST", "/__api/v1/app/sites/charlie/restore",
+                "{\"uploadId\":\"" + upload + "\",\"users\":\"replace\",\"routing\":\"archive\"}");
+        assertThat(queued.statusCode()).isEqualTo(202);
+        assertThat(awaitJob(token, queued.headers().firstValue("Location").orElseThrow()))
+                .contains("\"state\":\"failed\"", "backup.site-mismatch");
+        assertThat(sites.find("charlie").orElseThrow().hosts()).containsExactly("charlie.test");
+
+        String again = upload(token, alpha.toByteArray());
+        HttpResponse<String> dryCreate = send(token, "POST", "/__api/v1/app/sites/from-backup?dryRun=true",
+                "{\"siteId\":\"delta\",\"hosts\":[\"delta.test\"],\"uploadId\":\"" + again + "\",\"users\":\"none\"}");
+        assertThat(dryCreate.statusCode()).as(dryCreate.body()).isEqualTo(200);
+        assertThat(dryCreate.body()).contains("\"siteId\":\"delta\"", "\"accounts\":[]");
+        assertThat(sites.exists("delta")).isFalse();
+        HttpResponse<String> created = send(token, "POST", "/__api/v1/app/sites/from-backup",
+                "{\"siteId\":\"delta\",\"hosts\":[\"delta.test\"],\"uploadId\":\"" + again + "\",\"users\":\"none\"}");
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(202);
+        assertThat(awaitJob(token, created.headers().firstValue("Location").orElseThrow()))
+                .contains("\"state\":\"succeeded\"");
+        assertThat(sites.exists("delta")).isTrue();
+        assertThat(send(token, "GET", "/__api/v1/app/uploads/" + again, null).statusCode())
+                .as("the upload is deleted once the job ends").isEqualTo(404);
+        assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
+                "{\"siteId\":\"alpha\",\"uploadId\":\"u_x\",\"users\":\"none\"}"), 409, "site.exists");
+        assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
+                "{\"siteId\":\"echo\",\"uploadId\":\"u_x\",\"users\":\"keep\"}"), 400, "backup.invalid-option");
+        // the archive's accounts come with hashes someone chose: bringing them needs the credentials capability
+        assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
+                "{\"siteId\":\"echo\",\"uploadId\":\"u_x\",\"users\":\"replace\"}"), 403, "SET_CREDENTIALS");
+        assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
+                "{\"siteId\":\"echo\",\"uploadId\":\"u_x\",\"users\":\"disable\"}"), 403, "SET_CREDENTIALS");
+    }
+
+    @Test
+    void aSiteTokenNeedsItsSiteCapabilitiesAndSeesOnlyItsOwnSitesJobs() throws Exception {
+        String name = backups.create("bravo");
+        String plain = siteToken("bravo", "bk-plain", "MANAGE_BACKUPS");
+        assertCode(send(plain, "POST", "/__api/v1/sites/bravo/restore",
+                "{\"backup\":\"" + name + "\",\"users\":\"replace\"}"), 403, "RESTORE_SITE");
+        assertCode(send(plain, "GET", "/__api/v1/sites/bravo/backups/" + name, null), 403, "DOWNLOAD_FULL_BACKUP");
+        assertCode(send(plain, "GET", "/__api/v1/sites/bravo/archive?purpose=full", null), 403,
+                "DOWNLOAD_FULL_BACKUP");
+        assertThat(send(plain, "GET", "/__api/v1/sites/bravo/backups", null).statusCode())
+                .as("positive control: the token works for what it holds").isEqualTo(200);
+
+        String charlie = siteToken("charlie", "bk-charlie", "RESTORE_SITE", "MANAGE_BACKUPS");
+        ApiJob job = scheduler.submit("site.restore", "site", "charlie", charlie.substring(4, 16), "RESTORE_SITE",
+                ApiJobScheduler.Lane.site("charlie"), id -> Map.of("ok", true));
+        assertThat(awaitJob(charlie, "/__api/v1/sites/charlie/jobs/" + job.id()))
+                .as("positive control: its own site's token reads it").contains("\"state\":\"succeeded\"");
+        String bravo = siteToken("bravo", "bk-bravo-restorer", "RESTORE_SITE", "MANAGE_BACKUPS");
+        assertThat(send(bravo, "GET", "/__api/v1/sites/bravo/jobs/" + job.id(), null).statusCode())
+                .as("another site's job, even with the same key").isEqualTo(404);
+        assertThat(send(bravo, "GET", "/__api/v1/sites/bravo/jobs", null).body()).doesNotContain(job.id());
+    }
+
+    @Test
+    void aSiteTokenRestoresItsOwnSiteAndNoOther() throws Exception {
+        String name = backups.create("charlie");
+        RunwayUserDetails admin = new RunwayUserDetails(siteUsers.findByPrincipalId("charlie", "charlie-admin")
+                .orElseThrow());
+        String token = tokens.issue(admin, new ApiTokenService.IssueRequest("site-restorer", Realm.TENANT, "charlie",
+                Set.of("RESTORE_SITE", "MANAGE_BACKUPS"), 30, List.of())).token();
+        assertThat(send(token, "GET", "/__api/v1/sites/charlie/backups", null).body()).contains(name);
+        HttpResponse<String> queued = send(token, "POST", "/__api/v1/sites/charlie/restore",
+                "{\"backup\":\"" + name + "\",\"users\":\"replace\"}");
+        assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+        assertThat(queued.headers().firstValue("Location").orElseThrow()).startsWith("/__api/v1/sites/charlie/jobs/");
+        assertThat(awaitJob(token, queued.headers().firstValue("Location").orElseThrow()))
+                .contains("\"state\":\"succeeded\"", "\"mode\":\"keep\"");
+        assertCode(send(token, "POST", "/__api/v1/sites/alpha/restore", "{\"backup\":\"x\",\"users\":\"replace\"}"),
+                403, "auth.wrong-realm");
+    }
+
+    // --- helpers ---
+
+    private String awaitJob(String token, String location) throws Exception {
+        for (int i = 0; i < 400; i++) {
+            String body = send(token, "GET", location, null).body();
+            if (body.contains("\"state\":\"succeeded\"") || body.contains("\"state\":\"failed\"")) {
+                return body;
+            }
+            Thread.sleep(25);
+        }
+        throw new AssertionError("job did not end: " + location);
+    }
+
+    private String upload(String token, byte[] file) throws Exception {
+        HttpResponse<String> opened = send(token, "POST", "/__api/v1/app/uploads", "{\"kind\":\"backup\",\"size\":"
+                + file.length + ",\"sha256\":\"" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(file)) + "\"}");
+        assertThat(opened.statusCode()).as(opened.body()).isEqualTo(201);
+        String id = opened.body().replaceAll(".*\"id\":\"(u_[A-Za-z0-9]+)\".*", "$1");
+        HttpResponse<String> chunk = client.send(HttpRequest.newBuilder(uri("/__api/v1/app/uploads/" + id))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/octet-stream")
+                .header("Content-Range", "bytes 0-" + (file.length - 1) + "/" + file.length)
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(file)).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(chunk.statusCode()).as(chunk.body()).isEqualTo(200);
+        assertThat(send(token, "POST", "/__api/v1/app/uploads/" + id + "/complete", "").statusCode()).isEqualTo(200);
+        return id;
+    }
+
+    private static void assertCode(HttpResponse<String> response, int status, String text) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+        assertThat(response.body()).contains(text);
+    }
+
+    private String siteToken(String site, String name, String... keys) {
+        RunwayUserDetails admin = new RunwayUserDetails(siteUsers.findByPrincipalId(site, site + "-admin")
+                .orElseThrow());
+        return tokens.issue(admin, new ApiTokenService.IssueRequest(name, Realm.TENANT, site, Set.of(keys), 30,
+                List.of())).token();
+    }
+
+    private String platform(String name, String... keys) {
+        RunwayUserDetails master = new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow());
+        return tokens.issue(master, new ApiTokenService.IssueRequest(name, Realm.APPLICATION, null, Set.of(keys), 30,
+                List.of())).token();
+    }
+
+    private HttpResponse<byte[]> bytes(String token, String path, String range) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token);
+        if (range != null) {
+            builder.header("Range", range);
+        }
+        return client.send(builder.GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private HttpResponse<String> send(String token, String method, String path, String json) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token);
+        if (json == null) {
+            builder.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            builder.header("Content-Type", "application/json").method(method,
+                    HttpRequest.BodyPublishers.ofString(json));
+        }
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + listener.boundPort() + path);
+    }
+}

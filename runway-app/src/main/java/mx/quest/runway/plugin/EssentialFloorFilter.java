@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.AppRealmPaths;
 import mx.quest.runway.web.RequestPaths;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -41,7 +42,8 @@ public class EssentialFloorFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
         Site site = resolver.current().orElse(null);
-        if (floor.failed() && site != null && !AppRealmPaths.isAppRealm(RequestPaths.normalized(request))) {
+        String path = RequestPaths.normalized(request);
+        if (floor.failed() && site != null && !AppRealmPaths.isAppRealm(path) && !ApiPaths.isApi(path)) {
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             response.setContentType("text/plain;charset=UTF-8");
             response.getOutputStream().write(

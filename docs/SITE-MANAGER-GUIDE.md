@@ -239,7 +239,8 @@ the anonymizing setting below applies to the access log only); password recovery
 `user.password-reset`, `user.deleted`); static files (`static.uploaded`, `static.folder-created`, `static.deleted`);
 backups made on your console (§12): a backup saved on the server (`backup.saved`) or deleted (`backup.deleted`), a
 backup downloaded (`backup.downloaded`: `full` for a fresh full backup, `transfer` for a transfer copy, `full` and the
-name for a saved one) and a restore (`site.restored`, naming the backup, or `(upload)` for an uploaded file) — the
+name for a saved one) and a restore (`site.restored`, naming the backup, or `(upload)` for an uploaded file, then the
+choices made, such as `users=replace routing=keep`) — the
 platform operator's own backup work is in the platform's log, not here; role and permission
 changes on **Permissions** (`permissions.role-assigned`, `permissions.permission-granted`,
 `permissions.role-created` and their counterparts); and settings changes — a plugin's settings
@@ -430,6 +431,26 @@ assigned the same way.
 > *Administrator* choice is not offered and an administrator's row has no buttons.
 > Assignments that would exceed your own authority are rejected with a clear message rather than
 > silently applied.
+
+### 5.1 API tokens for programs and AI agents
+
+A program or an AI agent can do some of this work through Runway's admin API instead of the console: manage the
+site's users, roles and permissions, and its backups. It needs a **site token**, which the site's superadmin or an
+administrator issues under **Settings → API tokens**:
+
+- Name the token after the program that will use it; the name appears in the audit log beside every change it makes.
+- Tick only the permissions the program needs. A token never holds more than you do, and it stops working
+  (*suspended*) if you lose one of those permissions, are suspended, or change your password, until you reactivate it.
+- **Capabilities** are powers no role can be given: restoring the site, downloading full backups, managing roles,
+  reading the site's logs, and setting people's passwords. The screen warns about the risky ones; an account a token
+  creates outlives the token.
+- Leave the address ranges empty unless the program runs on another machine.
+- Copy the token when it is shown: it is shown once. Give it to the program as a secret, never in a link or a shared
+  document. **Rotate** it if it may have leaked, **Revoke** it when the program no longer needs it.
+
+A token acts only on this site. It reaches only users who hold nothing the token does not hold, and it can never set
+the password of the person who issued it. Every change it makes is in the site's audit log, with the token's name.
+The server administrator's manual has the full picture of the API.
 
 ---
 
@@ -1346,10 +1367,17 @@ dashboard's **Database** card shows the failed restore (tell the operator; the d
 page, template, user and setting reverts to the moment the backup was taken. Because it is
 destructive, **only the site's administrators (the site superadmin, or the Administrator tier) may
 restore**; the restore controls are hidden for everyone else. You can restore either from a **saved backup** (pick it from the list) or by
-**uploading a `.zip`** you downloaded earlier. Two things do not revert: the site's **host names and base URL**
-(how visitors reach it) stay as the platform operator has set them now, whatever the backup says; and its **logs and
-bandwidth history** stay as they are, so the audit journal keeps its record (the backup acts made here are in it,
-§3).
+**uploading a `.zip`** you downloaded earlier. Three things do not revert: the site's **host names and base URL**
+(how visitors reach it) stay as the platform operator has set them now, whatever the backup says; whether the site is
+**suspended or in maintenance** stays as it is now; and its **logs and bandwidth history** stay as they are, so the
+audit journal keeps its record (the backup acts made here are in it, §3).
+
+The restore asks what becomes of the site's **accounts** (its users, roles and permissions): *Replace accounts with the
+backup's* (everyone as they were when the backup was taken; the preselected choice), *Keep this site's accounts* (the
+people who can sign in now still can, with the roles they have now), or *Bring the backup's accounts, disabled* (each
+one stays disabled until an administrator enables it on **Users**). A backup of **another site** is refused with
+*This backup is of site "…", not "…"*, and nothing changes: only the platform operator can bring another site's backup
+in, as a new site.
 
 Restore is safe by design: the platform first checks the file is a genuine, complete site
 backup and only then swaps it in, in one step. **A corrupt, empty, or wrong file is rejected
@@ -1392,8 +1420,9 @@ kind of `.zip`, restorable in the same way, with the parts that are yours alone 
 | | Plugin-held data such as form submissions, and everything plugins keep for your site in a database (§8) |
 | | Changes waiting for review — unpublished drafts, who submitted them, reviewers' notes |
 
-The recipient restores it exactly like a backup. Their copy comes up with your content and appearance, no
-accounts, and any secret settings blank and waiting to be filled in with **their** credentials.
+The recipient's platform administrator brings it in with **Create a site from a backup** (a restore over a site
+with another id is refused, because the copy names your site). Their copy comes up with your content and appearance,
+no accounts, and any secret settings blank and waiting to be filled in with **their** credentials.
 
 > **The archive says which kind it is.** Its `manifest.yml` records `RESTORE` or `TRANSFER`, so a file can be
 > identified later without opening every entry. An archive taken before this existed is treated as a full

@@ -1,5 +1,8 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.system.SystemOperations;
 import jakarta.mail.MessagingException;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,7 +20,6 @@ import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.RunwaySecurityProperties;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.web.CompressionFilter;
-import mx.quest.runway.web.TemplateCacheService;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -66,7 +68,7 @@ public class AppSettingsController {
     private final SecretCipher cipher;
     private final PlatformMailer mailer;
     private final AppActivityLog activity;
-    private final TemplateCacheService templateCache;
+    private final SystemOperations system;
     private final MessageSource messages;
     private final HostSettings host;
 
@@ -77,11 +79,11 @@ public class AppSettingsController {
     public AppSettingsController(PlatformSettingsStore platform, SiteStore sites,
                                  RunwaySecurityProperties security, PlatformAuthority platformAuthority,
                                  CompressionFilter compression, SecretCipher cipher, PlatformMailer mailer,
-                                 AppActivityLog activity, TemplateCacheService templateCache,
+                                 AppActivityLog activity, SystemOperations system,
                                  @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                  HostSettings host) {
         this.host = host;
-        this.templateCache = templateCache;
+        this.system = system;
         this.messages = messages;
         this.platform = platform;
         this.sites = sites;
@@ -209,18 +211,24 @@ public class AppSettingsController {
     }
 
     /**
-     * Clears the parsed-template cache ({@link TemplateCacheService#evictAll()}). Runway runs the Thymeleaf cache
+     * Clears the parsed-template cache through {@link SystemOperations#clearTemplateCache}, the operation the admin
+     * API calls too. Runway runs the Thymeleaf cache
      * ON, evicts precisely on every console edit, and re-reads a template whose file changed on disk on its next use
      * ({@code FileStampValidity}), so this is not needed in normal use; it is a backstop (e.g. a file system whose
      * timestamps cannot be trusted). It affects <b>this node only</b> — on a cluster, run it on
      * each node. Harmless: the next request of each page re-parses its template. Platform-admin gated like the
-     * rest of this screen, and recorded in the activity log.
+     * rest of this screen (the operation checks {@code CONFIGURE_PLATFORM}, which only they hold), and recorded in
+     * the activity log by the operation.
      */
     @PostMapping("/__app/settings/clear-template-cache")
     public String clearTemplateCache(Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
-        templateCache.evictAll();
-        activity.record(authentication.getName(), "platform.template-cache-cleared", "");
+        try {
+            system.clearTemplateCache(ConsoleCallers.platform(authentication), Mode.APPLY);
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getMessage());
+            return "redirect:/__app/settings";
+        }
         redirect.addFlashAttribute("flash", messages.getMessage("op.settings.platform.cache.cleared", null,
                 "Template cache cleared.", LocaleContextHolder.getLocale()));
         return "redirect:/__app/settings";

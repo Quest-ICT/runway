@@ -26,7 +26,12 @@ ch.qos.logback:logback-core 1.5.32 — EPL-2.0 OR LGPL-2.1-only [Runway uses EPL
 com.aayushatharva.brotli4j:brotli4j 1.18.0 — Apache-2.0 — the Brotli4j project contributors
 com.aayushatharva.brotli4j:native-linux-x86_64 1.18.0 — Apache-2.0 — the Brotli4j project contributors
 com.aayushatharva.brotli4j:service 1.18.0 — Apache-2.0 — the Brotli4j project contributors
+com.fasterxml:classmate 1.7.3 — Apache-2.0 — Tatu Saloranta (FasterXML ClassMate)
 com.fasterxml.jackson.core:jackson-annotations 2.21 — Apache-2.0 — Tatu Saloranta and the Jackson project contributors (FasterXML)
+com.fasterxml.jackson.core:jackson-core 2.21.2 — Apache-2.0 — Tatu Saloranta and the Jackson project contributors (FasterXML)
+com.fasterxml.jackson.core:jackson-databind 2.21.2 — Apache-2.0 — Tatu Saloranta and the Jackson project contributors (FasterXML)
+com.fasterxml.jackson.dataformat:jackson-dataformat-yaml 2.21.2 — Apache-2.0 — Tatu Saloranta and the Jackson project contributors (FasterXML)
+com.fasterxml.jackson.datatype:jackson-datatype-jsr310 2.21.2 — Apache-2.0 — Tatu Saloranta and the Jackson project contributors (FasterXML)
 com.github.ben-manes.caffeine:caffeine 3.2.3 — Apache-2.0 — Ben Manes (Caffeine)
 com.github.weisj:jsvg 2.1.0 — MIT — Jannis Weis
 com.google.errorprone:error_prone_annotations 2.43.0 — Apache-2.0 — Google LLC
@@ -43,6 +48,9 @@ io.prometheus:prometheus-metrics-exposition-formats 1.4.3 — Apache-2.0 — the
 io.prometheus:prometheus-metrics-exposition-textformats 1.4.3 — Apache-2.0 — the Prometheus Java client project contributors
 io.prometheus:prometheus-metrics-model 1.4.3 — Apache-2.0 — the Prometheus Java client project contributors
 io.prometheus:prometheus-metrics-tracer-common 1.4.3 — Apache-2.0 — the Prometheus Java client project contributors
+io.swagger.core.v3:swagger-annotations-jakarta 2.2.47 — Apache-2.0 — SmartBear Software Inc. (Swagger Core)
+io.swagger.core.v3:swagger-core-jakarta 2.2.47 — Apache-2.0 — SmartBear Software Inc. (Swagger Core)
+io.swagger.core.v3:swagger-models-jakarta 2.2.47 — Apache-2.0 — SmartBear Software Inc. (Swagger Core)
 jakarta.activation:jakarta.activation-api 2.1.4 — BSD-3-Clause (EDL-1.0) — Oracle and/or its affiliates (Eclipse Jakarta Activation)
 jakarta.annotation:jakarta.annotation-api 3.0.0 — EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0 [Runway uses EPL-2.0] — the Eclipse Jakarta EE project contributors
 jakarta.enterprise:jakarta.enterprise.cdi-api 4.1.0 — Apache-2.0 — the Eclipse Jakarta EE project contributors
@@ -52,8 +60,11 @@ jakarta.interceptor:jakarta.interceptor-api 2.2.0 — EPL-2.0 OR GPL-2.0-only WI
 jakarta.mail:jakarta.mail-api 2.1.5 — EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0 OR BSD-3-Clause (EDL-1.0) [Runway uses EPL-2.0] — the Eclipse Jakarta Mail project contributors
 jakarta.servlet:jakarta.servlet-api 6.1.0 — EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0 [Runway uses EPL-2.0] — the Eclipse Jakarta EE project contributors
 jakarta.transaction:jakarta.transaction-api 2.0.1 — EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0 [Runway uses EPL-2.0] — the Eclipse Jakarta EE project contributors
+jakarta.validation:jakarta.validation-api 3.1.1 — Apache-2.0 — the Eclipse Jakarta Validation project contributors (Eclipse Foundation)
 jakarta.websocket:jakarta.websocket-api 2.2.0 — EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0 [Runway uses EPL-2.0] — the Eclipse Jakarta EE project contributors
 jakarta.websocket:jakarta.websocket-client-api 2.2.0 — EPL-2.0 OR GPL-2.0-only WITH Classpath-exception-2.0 [Runway uses EPL-2.0] — the Eclipse Jakarta EE project contributors
+jakarta.xml.bind:jakarta.xml.bind-api 4.0.4 — BSD-3-Clause (EDL-1.0) — Oracle and/or its affiliates (Eclipse Jakarta XML Binding)
+org.apache.commons:commons-lang3 3.19.0 — Apache-2.0 — The Apache Software Foundation
 org.apache.logging.log4j:log4j-api 2.25.4 — Apache-2.0 — The Apache Software Foundation
 org.apache.logging.log4j:log4j-to-slf4j 2.25.4 — Apache-2.0 — The Apache Software Foundation
 org.apache.tomcat.embed:tomcat-embed-el 11.0.21 — Apache-2.0 — The Apache Software Foundation
@@ -92,6 +103,8 @@ org.eclipse.jetty.websocket:jetty-websocket-jetty-api 12.1.8 — EPL-2.0 OR Apac
 org.eclipse.jetty.websocket:jetty-websocket-jetty-common 12.1.8 — EPL-2.0 OR Apache-2.0 [Runway uses Apache-2.0] — Webtide and the Eclipse Jetty project contributors
 org.eclipse.jetty.websocket:jetty-websocket-jetty-server 12.1.8 — EPL-2.0 OR Apache-2.0 [Runway uses Apache-2.0] — Webtide and the Eclipse Jetty project contributors
 org.hdrhistogram:HdrHistogram 2.2.2 — CC0-1.0 OR BSD-2-Clause [Runway uses CC0-1.0] — Gil Tene, Michael Barker and Matt Warren (dedicated to the public domain)
+org.hibernate.validator:hibernate-validator 9.0.1.Final — Apache-2.0 — Red Hat, Inc. and the Hibernate Validator contributors
+org.jboss.logging:jboss-logging 3.6.3.Final — Apache-2.0 — Red Hat, Inc. (JBoss Logging)
 org.jsoup:jsoup 1.18.3 — MIT — Jonathan Hedley
 org.jspecify:jspecify 1.0.0 — Apache-2.0 — The JSpecify Authors
 org.latencyutils:LatencyUtils 2.0.3 — CC0-1.0 — the LatencyUtils authors (dedicated to the public domain)
@@ -101,6 +114,8 @@ org.ow2.asm:asm-tree 9.9.1 — BSD-3-Clause — INRIA, France Telecom
 org.slf4j:jul-to-slf4j 2.0.17 — MIT — QOS.ch Sarl (Switzerland)
 org.slf4j:slf4j-api 2.0.17 — MIT — QOS.ch Sarl (Switzerland)
 org.snakeyaml:snakeyaml-engine 3.0.1 — Apache-2.0 — the SnakeYAML project contributors
+org.springdoc:springdoc-openapi-starter-common 3.0.3 — Apache-2.0 — the springdoc-openapi authors
+org.springdoc:springdoc-openapi-starter-webmvc-api 3.0.3 — Apache-2.0 — the springdoc-openapi authors
 org.springframework:spring-aop 7.0.7 — Apache-2.0 — Pivotal, Inc. (Spring Framework)
 org.springframework:spring-beans 7.0.7 — Apache-2.0 — Pivotal, Inc. (Spring Framework)
 org.springframework:spring-context 7.0.7 — Apache-2.0 — Pivotal, Inc. (Spring Framework)
@@ -122,6 +137,7 @@ org.springframework.boot:spring-boot-micrometer-observation 4.0.6 — Apache-2.0
 org.springframework.boot:spring-boot-security 4.0.6 — Apache-2.0 — VMware, Inc. (Spring Boot)
 org.springframework.boot:spring-boot-servlet 4.0.6 — Apache-2.0 — VMware, Inc. (Spring Boot)
 org.springframework.boot:spring-boot-thymeleaf 4.0.6 — Apache-2.0 — VMware, Inc. (Spring Boot)
+org.springframework.boot:spring-boot-validation 4.0.6 — Apache-2.0 — VMware, Inc. (Spring Boot)
 org.springframework.boot:spring-boot-web-server 4.0.6 — Apache-2.0 — VMware, Inc. (Spring Boot)
 org.springframework.boot:spring-boot-webmvc 4.0.6 — Apache-2.0 — VMware, Inc. (Spring Boot)
 org.springframework.security:spring-security-config 7.0.5 — Apache-2.0 — Pivotal Software, Inc. (Spring Security)
@@ -151,7 +167,7 @@ Code embedded inside the jars above (each jar carries the texts named):
   META-INF/FastDoubleParser-* and META-INF/thirdparty-LICENSE inside the jar, reproduced in part 3.
 - in native-linux-x86_64: the Brotli compression library, native build (MIT, the Brotli Authors).
 
-115 jars, plus the launcher classes at the root of the executable jar.
+131 jars, plus the launcher classes at the root of the executable jar.
 
 
 2. Front-end assets bundled with the console
@@ -1531,6 +1547,28 @@ NOTICE.txt of: attoparser 2.0.7.RELEASE
    limitations under the License.
 
 ====================================================================================================
+NOTICE of: classmate 1.7.3
+====================================================================================================
+Java ClassMate library was originally written by Tatu Saloranta (tatu.saloranta@iki.fi)
+
+Other developers who have contributed code are:
+
+* Brian Langel
+
+## Copyright
+
+Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
+====================================================================================================
+NOTICE.txt of: commons-lang3 3.19.0
+====================================================================================================
+Apache Commons Lang
+Copyright 2001-2025 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/).
+
+====================================================================================================
 NOTICE.txt of: commons-logging 1.3.6
 ====================================================================================================
 Apache Commons Logging
@@ -1540,7 +1578,7 @@ This product includes software developed at
 The Apache Software Foundation (https://www.apache.org/).
 
 ====================================================================================================
-FastDoubleParser-NOTICE of: hazelcast 5.6.0, jackson-core 3.1.2
+FastDoubleParser-NOTICE of: hazelcast 5.6.0, jackson-core 2.21.2, jackson-core 3.1.2
 ====================================================================================================
 # FastDoubleParser
 
@@ -1688,7 +1726,7 @@ in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
 
 ====================================================================================================
-NOTICE of: jackson-annotations 2.21
+NOTICE of: jackson-annotations 2.21, jackson-databind 2.21.2
 ====================================================================================================
 # Jackson JSON processor
 
@@ -1711,6 +1749,42 @@ To find the details that apply to this artifact see the accompanying LICENSE fil
 A list of contributors may be found from CREDITS(-2.x) file, which is included
 in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
+
+====================================================================================================
+NOTICE of: jackson-core 2.21.2
+====================================================================================================
+# Jackson JSON processor
+
+Jackson is a high-performance, Free/Open Source JSON processing library.
+It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
+been in development since 2007.
+It is currently developed by a community of developers.
+
+## Copyright
+
+Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
+## Licensing
+
+Jackson 2.x core and extension components are licensed under Apache License 2.0
+To find the details that apply to this artifact see the accompanying LICENSE file.
+
+## Credits
+
+A list of contributors may be found from CREDITS(-2.x) file, which is included
+in some artifacts (usually source distributions); but is always available
+from the source code management (SCM) system project uses.
+
+## FastDoubleParser
+
+jackson-core bundles a shaded copy of FastDoubleParser <https://github.com/wrandelshofer/FastDoubleParser>.
+That code is available under an MIT license <https://github.com/wrandelshofer/FastDoubleParser/blob/main/LICENSE>
+under the following copyright.
+
+Copyright © 2023 Werner Randelshofer, Switzerland. MIT License.
+
+See FastDoubleParser-NOTICE for details of other source code included in FastDoubleParser
+and the licenses and copyrights that apply to that code.
 
 ====================================================================================================
 NOTICE of: jackson-core 3.1.2
@@ -1774,7 +1848,7 @@ in some artifacts (usually source distributions); but is always available
 from the source code management (SCM) system project uses.
 
 ====================================================================================================
-NOTICE of: jackson-dataformat-yaml 3.1.2
+NOTICE of: jackson-dataformat-yaml 2.21.2, jackson-dataformat-yaml 3.1.2
 ====================================================================================================
 # Jackson JSON processor
 
@@ -1786,6 +1860,27 @@ It is currently developed by a community of developers.
 ## Copyright
 
 Copyright 2007-, Tatu Saloranta (tatu.saloranta@iki.fi)
+
+## Licensing
+
+Jackson components are licensed under Apache (Software) License, version 2.0,
+as per accompanying LICENSE file.
+
+## Credits
+
+A list of contributors may be found from CREDITS file, which is included
+in some artifacts (usually source distributions); but is always available
+from the source code management (SCM) system project uses.
+
+====================================================================================================
+NOTICE of: jackson-datatype-jsr310 2.21.2
+====================================================================================================
+# Jackson JSON processor
+
+Jackson is a high-performance, Free/Open Source JSON processing library.
+It was originally written by Tatu Saloranta (tatu.saloranta@iki.fi), and has
+been in development since 2007.
+It is currently developed by a community of developers.
 
 ## Licensing
 
@@ -1988,8 +2083,8 @@ NOTICE.txt of: spring-boot 4.0.6, spring-boot-actuator 4.0.6, spring-boot-actuat
 4.0.6, spring-boot-autoconfigure 4.0.6, spring-boot-health 4.0.6, spring-boot-http-converter 4.0.6,
 spring-boot-jackson 4.0.6, spring-boot-jarmode-tools 4.0.6, spring-boot-jetty 4.0.6,
 spring-boot-micrometer-metrics 4.0.6, spring-boot-micrometer-observation 4.0.6, spring-boot-security
-4.0.6, spring-boot-servlet 4.0.6, spring-boot-thymeleaf 4.0.6, spring-boot-web-server 4.0.6,
-spring-boot-webmvc 4.0.6
+4.0.6, spring-boot-servlet 4.0.6, spring-boot-thymeleaf 4.0.6, spring-boot-validation 4.0.6,
+spring-boot-web-server 4.0.6, spring-boot-webmvc 4.0.6
 ====================================================================================================
 Spring Boot 4.0.6
 Copyright (c) 2012-2026 VMware, Inc.
@@ -1997,6 +2092,30 @@ Copyright (c) 2012-2026 VMware, Inc.
 This product is licensed to you under the Apache License, Version 2.0
 (the "License"). You may not use this product except in compliance with
 the License.
+
+====================================================================================================
+NOTICE of: swagger-annotations-jakarta 2.2.47
+====================================================================================================
+Swagger Core - swagger-annotations
+Copyright (c) 2015. SmartBear Software Inc.
+Swagger Core - swagger-annotations  is licensed under Apache 2.0 license.
+Copy of the Apache 2.0 license can be found in `LICENSE` file.
+
+====================================================================================================
+NOTICE of: swagger-core-jakarta 2.2.47
+====================================================================================================
+Swagger Core - swagger-core
+Copyright (c) 2015. SmartBear Software Inc.
+Swagger Core - swagger-core  is licensed under Apache 2.0 license.
+Copy of the Apache 2.0 license can be found in `LICENSE` file.
+
+====================================================================================================
+NOTICE of: swagger-models-jakarta 2.2.47
+====================================================================================================
+Swagger Core - swagger-models
+Copyright (c) 2015. SmartBear Software Inc.
+Swagger Core - swagger-models  is licensed under Apache 2.0 license.
+Copy of the Apache 2.0 license can be found in `LICENSE` file.
 
 ====================================================================================================
 NOTICE.txt of: thymeleaf-spring6 3.1.5.RELEASE
@@ -2568,6 +2687,57 @@ The project maintains the following source code repositories:
 This project leverages the following third party content.
 
 None
+
+## Cryptography
+
+Content may contain encryption software. The country in which you are currently
+may have restrictions on the import, possession, and use, and/or re-export to
+another country, of encryption software. BEFORE using any encryption software,
+please check the country's laws, regulations and policies concerning the import,
+possession, or use, and re-export of encryption software, to see if this is
+permitted.
+
+====================================================================================================
+NOTICE.md of: jakarta.xml.bind-api 4.0.4
+====================================================================================================
+[//]: # " Copyright (c) 2018, 2024 Oracle and/or its affiliates. All rights reserved. "
+[//]: # "  "
+[//]: # " This program and the accompanying materials are made available under the "
+[//]: # " terms of the Eclipse Distribution License v. 1.0, which is available at "
+[//]: # " http://www.eclipse.org/org/documents/edl-v10.php. "
+[//]: # "  "
+[//]: # " SPDX-License-Identifier: BSD-3-Clause "
+
+# Notices for Jakarta XML Binding
+
+This content is produced and maintained by the Jakarta XML Binding project.
+
+* Project home: https://projects.eclipse.org/projects/ee4j.jaxb
+
+## Trademarks
+
+Jakarta XML Binding™ is a trademark of the Eclipse Foundation.
+
+## Copyright
+
+All content is the property of the respective authors or their employers. For
+more information regarding authorship of content, please consult the listed
+source code repository logs.
+
+## Declared Project Licenses
+
+This program and the accompanying materials are made available under the terms
+of the Eclipse Distribution License v1.0 which is available at
+https://www.eclipse.org/org/documents/edl-v10.php.
+
+SPDX-License-Identifier: BSD-3-Clause
+
+## Source Code
+
+The project maintains the following source code repositories:
+
+* https://github.com/jakartaee/jaxb-api
+* https://github.com/jakartaee/jaxb-tck
 
 ## Cryptography
 

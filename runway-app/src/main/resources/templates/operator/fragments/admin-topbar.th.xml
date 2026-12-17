@@ -53,6 +53,7 @@
     <attr sel="#nav-icons//span" th:text="#{op.nav.icons}"/>
     <attr sel="#nav-manifest//span" th:text="#{op.nav.manifest}"/>
     <attr sel="#nav-backups//span" th:text="#{op.nav.backuprestore}"/>
+    <attr sel="#nav-api-tokens//span" th:text="#{op.nav.api-tokens}"/>
     <attr sel="#nav-maintenance//span" th:text="#{op.nav.maintenance}"/>
 
     <!-- Active group (any child path matches). Matched against ${adminPath} (the path minus its "/__admin"
@@ -84,6 +85,7 @@
     <attr sel="#nav-icons" th:if="${nav == null or nav['icons']}" th:with="on=${adminPath != null and #strings.startsWith(adminPath, '/icons')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
     <attr sel="#nav-manifest" th:if="${nav == null or nav['manifest']}" th:with="on=${adminPath != null and #strings.startsWith(adminPath, '/manifest')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
     <attr sel="#nav-backups" th:if="${nav == null or nav['backups']}" th:with="on=${adminPath != null and #strings.startsWith(adminPath, '/backups')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
+    <attr sel="#nav-api-tokens" th:if="${nav == null or nav['api-tokens']}" th:with="on=${adminPath != null and #strings.startsWith(adminPath, '/api-tokens')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
     <attr sel="#nav-maintenance" th:if="${nav == null or nav['maintenance']}" th:with="on=${adminPath != null and #strings.startsWith(adminPath, '/maintenance')}" th:classappend="${on} ? 'active'" th:attr="aria-current=${on ? 'page' : null}"/>
 
     <!-- Plugin per-tenant settings entries inside the Settings group. The divider shows only when at least one

@@ -117,7 +117,11 @@ class TenantAuditRecordingTest {
     private List<String> allDetails() {
         ArgumentCaptor<String> details = ArgumentCaptor.forClass(String.class);
         verify(siteLog, org.mockito.Mockito.atLeast(0)).audit(anyString(), anyString(), anyString(), details.capture());
-        return details.getAllValues();
+        ArgumentCaptor<String> now = ArgumentCaptor.forClass(String.class);
+        verify(siteLog, org.mockito.Mockito.atLeast(0)).auditNow(anyString(), anyString(), anyString(), now.capture());
+        List<String> all = new java.util.ArrayList<>(details.getAllValues());
+        all.addAll(now.getAllValues());
+        return all;
     }
 
     @Test
@@ -126,21 +130,21 @@ class TenantAuditRecordingTest {
         mvc.perform(post("/__admin/users/create").session(admin).with(csrf())
                         .param("username", "audit-bob").param("password", "Bob-Secret-Pw-1").param("tier", "OPERATOR"))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog).audit(eq("acme"), eq("admin"), eq("user.created"), contains("audit-bob"));
+        verify(siteLog).auditNow(eq("acme"), eq("admin"), eq("user.created"), contains("audit-bob"));
 
         String id = siteUsers.findByUsername("acme", "audit-bob").orElseThrow().principalId();
         mvc.perform(post("/__admin/users/reset-password").session(admin).with(csrf())
                         .param("principalId", id).param("password", "Bob-New-Secret-2"))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog).audit("acme", "admin", "user.password-reset", "audit-bob");
+        verify(siteLog).auditNow("acme", "admin", "user.password-reset", "audit-bob");
 
         mvc.perform(post("/__admin/users/" + id + "/delete").session(admin).with(csrf()))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog).audit("acme", "admin", "user.deleted", "audit-bob");
+        verify(siteLog).auditNow("acme", "admin", "user.deleted", "audit-bob");
 
         mvc.perform(post("/__admin/users/no-such-id/delete").session(admin).with(csrf()))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog, times(1)).audit(eq("acme"), anyString(), eq("user.deleted"), anyString());
+        verify(siteLog, times(1)).auditNow(eq("acme"), anyString(), eq("user.deleted"), anyString());
 
         assertTrue(allDetails().stream().noneMatch(d -> d.contains("Secret")), "no password in the journal");
     }
@@ -181,11 +185,11 @@ class TenantAuditRecordingTest {
         MockHttpSession admin = admin();
         mvc.perform(post("/__admin/permissions/create-role").session(admin).with(csrf()).param("name", "AUDITEDITOR"))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog).audit("acme", "admin", "permissions.role-created", "role=AUDITEDITOR");
+        verify(siteLog).auditNow("acme", "admin", "permissions.role-created", "role=AUDITEDITOR");
 
         mvc.perform(post("/__admin/permissions/create-role").session(admin).with(csrf()).param("name", "AUDITEDITOR"))
                 .andExpect(status().is3xxRedirection()); // a duplicate — refused with a flash error
-        verify(siteLog, times(1)).audit(eq("acme"), anyString(), eq("permissions.role-created"), anyString());
+        verify(siteLog, times(1)).auditNow(eq("acme"), anyString(), eq("permissions.role-created"), anyString());
     }
 
     @Test

@@ -36,7 +36,7 @@ public class EndpointContributorRegistry {
     }
 
     private static final List<String> RESERVED_PREFIXES = List.of(
-            "/__app", "/__admin", "/__plugin", "/__assets", "/__preview", "/__csp-report", "/actuator", "/app/",
+            "/__app", "/__admin", "/__api", "/__plugin", "/__assets", "/__preview", "/__csp-report", "/actuator", "/app/",
             "/login", "/logout", "/error", // the realm auth surfaces and the error page — never plugin-claimable
             // Kernel routes served on a TENANT host, which a plugin route would otherwise shadow: the console
             // locale switcher (OperatorLocaleController) and the per-site health probe (SiteHealthFilter). The
@@ -172,6 +172,15 @@ public class EndpointContributorRegistry {
      */
     public boolean isAnonymous(String method, String path) {
         return match(method, path).map(found -> found.route().anonymous()).orElse(false);
+    }
+
+    /**
+     * Every registered route with its contributor, in registration order. For the admin API's console-coverage test,
+     * which checks that each non-anonymous operator route has an API operation, a plan or
+     * a written reason to stay with people.
+     */
+    public java.util.List<Match> matches() {
+        return java.util.List.copyOf(byMethodAndPath.values());
     }
 
     /** Whether no routes are registered. */

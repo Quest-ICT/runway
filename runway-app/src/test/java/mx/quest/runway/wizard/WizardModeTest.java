@@ -92,4 +92,14 @@ class WizardModeTest {
                     .andExpect(redirectedUrl("/setup"));
         }
     }
+
+    @Test
+    void theAdminApiAnswersSetupIncompleteAsAProblemNotARedirect() throws Exception {
+        mvc.perform(get("/__api/v1/app/about"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Cache-Control", "no-store"))
+                .andExpect(content().contentTypeCompatibleWith("application/problem+json"))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("\"code\":\"setup.incomplete\"")));
+    }
 }

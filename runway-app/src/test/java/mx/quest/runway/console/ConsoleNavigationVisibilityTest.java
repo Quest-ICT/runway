@@ -166,7 +166,7 @@ class ConsoleNavigationVisibilityTest {
         List<String> hidden = assertMenuMatchesRoutes(ConsoleNavigation.APP, "/__app", op);
         assertEquals(List.of("/__app/sites", "/__app/backups", "/__app/site-templates", "/__app/permissions",
                 "/__app/bandwidth", "/__app/logs", "/__app/settings", "/__app/config/server",
-                "/__app/embed-hosts"), hidden);
+                "/__app/embed-hosts", "/__app/api-tokens"), hidden);
 
         String menu = menu(page("/__app", op));
         assertFalse(menu.contains("id=\"grp-activity\""), "Activity has nothing left for this operator: no dropdown");

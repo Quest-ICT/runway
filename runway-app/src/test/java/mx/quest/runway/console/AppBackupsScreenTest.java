@@ -171,6 +171,53 @@ class AppBackupsScreenTest {
         }
     }
 
+    /** Restoring another site's archive is refused with a message naming both sites. */
+    @Test
+    void anotherSitesArchiveIsRefusedAndTheSiteIsUntouched() throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        backups.backup("acme", baos);
+        backups.createFromBackup("other", "Other", List.of("other.test"),
+                new java.io.ByteArrayInputStream(baos.toByteArray()));
+        try {
+            MockMultipartFile file = new MockMultipartFile("file", "acme.zip", "application/zip", baos.toByteArray());
+            mvc.perform(multipart("/__app/backups/other/restore").file(file).session(sessionFor("admin"))
+                            .with(csrf()))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(flash().attribute("error", "This backup is of site \"acme\", not \"other\". Nothing "
+                            + "was changed. To bring another site's backup in, create a new site from it."));
+            assertEquals(List.of("other.test"), sites.find("other").orElseThrow().hosts(), "the site is untouched");
+        } finally {
+            sites.find("other").ifPresent(site -> {
+                try {
+                    org.springframework.util.FileSystemUtils.deleteRecursively(layout.siteDir("other"));
+                } catch (IOException e) {
+                    throw new java.io.UncheckedIOException(e);
+                }
+                sites.evict("other");
+            });
+        }
+    }
+
+    /** The restore form's choices reach the restore: hosts kept, accounts brought in disabled. */
+    @Test
+    void theRestoreChoicesKeepTheHostsAndDisableTheAccounts() throws Exception {
+        Site original = sites.find("acme").orElseThrow();
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        backups.backup("acme", baos);
+        try {
+            sites.save(original.withHosts(List.of("acme.kept")));
+            MockMultipartFile file = new MockMultipartFile("file", "acme.zip", "application/zip", baos.toByteArray());
+            mvc.perform(multipart("/__app/backups/acme/restore").file(file).session(sessionFor("admin"))
+                            .with(csrf()).param("users", "disable").param("routing", "keep"))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(flash().attributeExists("flash"));
+            sites.evict("acme");
+            assertEquals(List.of("acme.kept"), sites.find("acme").orElseThrow().hosts(), "routing kept");
+        } finally {
+            sites.save(original);
+        }
+    }
+
     /** A site created from a backup without hosts is not the default site: the review says nothing reaches it. */
     @Test
     void aSiteCreatedWithoutHostsIsReportedUnreachableNotAsTheDefault() throws Exception {

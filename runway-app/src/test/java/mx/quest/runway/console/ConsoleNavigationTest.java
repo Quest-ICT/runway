@@ -52,7 +52,7 @@ class ConsoleNavigationTest {
         assertEquals(Set.of("dashboard", "pages", "review", "fragments", "widgets", "documents", "static", "messages",
                 "users",
                 "permissions", "insights", "bandwidth", "logs", "config", "seo", "icons", "manifest", "backups",
-                "maintenance", "grp.resources", "grp.access", "grp.activity", "grp.settings"),
+                "maintenance", "api-tokens", "grp.resources", "grp.access", "grp.activity", "grp.settings"),
                 navigation.visibility(Realm.TENANT, auth(Realm.TENANT), "acme", Set.of()).keySet());
     }
 

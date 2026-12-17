@@ -35,6 +35,14 @@
     <attr sel="#bk-l-restore" th:text="#{op.backups.restore}"/>
     <attr sel="#bk-restore-warn" th:text="#{op.backups.restore.warn}"/>
     <attr sel="#bk-upload-restore" th:text="#{op.backups.uploadRestore}"/>
+    <attr sel="#bk-l-users" th:text="#{op.restore.users.label}"/>
+    <attr sel="#bk-users-replace" th:text="#{op.restore.users.replace}"/>
+    <attr sel="#bk-users-keep" th:text="#{op.restore.users.keep}"/>
+    <attr sel="#bk-users-disable" th:text="#{op.restore.users.disable}"/>
+    <attr sel="#bk-row//.bk-restore-users" th:attr="aria-label=#{op.restore.users.label}"/>
+    <attr sel="#bk-row//.bk-restore-users//.o-replace" th:text="#{op.restore.users.replace}"/>
+    <attr sel="#bk-row//.bk-restore-users//.o-keep" th:text="#{op.restore.users.keep}"/>
+    <attr sel="#bk-row//.bk-restore-users//.o-disable" th:text="#{op.restore.users.disable}"/>
     <attr sel="#bk-upload-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
 

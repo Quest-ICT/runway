@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.AppRealmPaths;
 import mx.quest.runway.web.RequestPaths;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -44,9 +45,10 @@ public class SuspendedSiteFilter extends OncePerRequestFilter {
      * The application realm ({@link AppRealmPaths}: the console, its sign-in and recovery, {@code /actuator}) is
      * never suspended. Decided on the decoded path the dispatcher routes on ({@link RequestPaths#normalized}), never
      * the raw URI: an exemption must match what is actually served, so {@code /%5F%5Fapp} is exempt like
-     * {@code /__app}, and {@code /__app/../page} is not.
+     * {@code /__app}, and {@code /__app/../page} is not. The admin API ({@code /__api}) is exempt too: it
+     * enforces the site's state in each operation instead.
      */
     private static boolean isExempt(String path) {
-        return AppRealmPaths.isAppRealm(path);
+        return AppRealmPaths.isAppRealm(path) || ApiPaths.isApi(path);
     }
 }
