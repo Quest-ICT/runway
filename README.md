@@ -66,7 +66,7 @@ Confirm it is up:
 
 ```sh
 systemctl status runway          # active (running)
-journalctl -u runway -f          # startup log; also /opt/runway-data/logs/
+journalctl -u runway -f          # startup log; also /opt/runway-data/logs/ (root or group runway)
 ```
 
 ### Developer — build and run from source

@@ -130,6 +130,11 @@ if [[ ! -d "${RUNWAY_HOME}" ]]; then
     exit 1
 fi
 
+# Everything Runway writes (backups with their users files, logs, restored files) stays
+# with this account and its group: files 0640, folders 0750. The unit's UMask=0027
+# says the same; this covers a launch by hand or by another supervisor.
+umask 027
+
 mkdir -p "${RUNWAY_HOME}/logs"
 
 # application.yml relies on relative paths (./external/..., ./logs); cwd must be

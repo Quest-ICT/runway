@@ -25,6 +25,10 @@ PrivateTmp=true
 ProtectHome=true
 ProtectSystem=strict
 ReadWritePaths=/opt/runway/external /opt/runway/logs /opt/runway/backups
+# What Runway writes (backups with their users files, logs, restored files) is
+# for the service account and its group only: new files 0640, new folders 0750.
+# runway.sh sets the same umask, for a launch outside systemd.
+UMask=0027
 # Uncomment ONLY if Runway must bind a privileged port (< 1024) itself — e.g. it
 # terminates TLS on 443 or serves 80 directly rather than behind a reverse proxy.
 # The house default is to run plain HTTP on a high port behind HAProxy/nginx, so

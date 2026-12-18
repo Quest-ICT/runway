@@ -2,6 +2,79 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.4.1] — 2026-12-18
+
+_A patch release: Runway's data folder is closed to other local accounts. Until now the service ran with the system's
+default file mode, so every account on the server could copy the site backups, which carry each site's users file
+(password hashes, recovery emails), and read the logs. The plugin contract is unchanged (SPI `1.2.0`)._
+
+**Admin API:** unchanged.
+
+### Upgrading — read this first
+
+**From `1.4.0`: a kernel upgrade, no flag.** From `1.3.0` or earlier, read `1.4.0`'s *Upgrading* first, then install
+this release directly. Paths are the installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**Other accounts lose read access to `/opt/runway-data`.** The installer makes the folder `0750` and removes every
+permission for others below it; from now on Runway creates files `0640` and folders `0750`, the off-host backup
+mirror (`runway.backups.offsite-dir`) included. The service account, its group (`runway`) and root are unaffected,
+and so is everything served over HTTP. Commands you run on these files now need `sudo`. If something on the server
+reads them **as another user** (a log shipper, a monitoring agent, a job syncing the off-host mirror elsewhere), give
+that user read access before upgrading, or it starts getting "Permission denied": for logs,
+`sudo setfacl -m u:<user>:x /opt/runway-data` and `sudo setfacl -R -m u:<user>:rX -m d:u:<user>:rX /opt/runway-data/logs`;
+for the mirror, the same `setfacl -R` on that folder. Adding the user to the `runway` group also works, but it then
+reads every backup too. If `lsof` is installed, `sudo lsof +D /opt/runway-data 2>/dev/null | awk 'NR>1{print $3}' | sort -u`
+lists the users holding files there open now (expect only `runway`).
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.4.1.bin
+sudo ./runway-1.4.1.bin -y
+```
+
+The essential plugin moves with the kernel to `1.4.1` (its descriptor changes in version only, and its jar is
+rebuilt), so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.4.1/seed/ (the repair copy — Administration §12)
+```
+
+**3. Check.**
+- **About Runway** shows `1.4.1`.
+- On **Plugins**, every row is *Loaded* and none *Blocked*; protection shows `1.4.1`.
+- `stat -c '%a %U:%G' /opt/runway-data` prints `750 runway:runway`, and
+  `sudo find /opt/runway-data -perm -o=r -not -type l | head` prints nothing.
+- `systemctl show runway -p UMask` prints `UMask=0027`.
+- The start-up log no longer carries springdoc's `... endpoint is enabled by default` WARN.
+
+**4. Rollback**, if needed: `sudo bash runway-1.4.0.bin -y` puts 1.4.0 back, its protection files included. Nothing
+this release saves is read differently by 1.4.0. The folder stays `0750` (1.4.0's installer does not open it again),
+but 1.4.0 creates new files readable by others below it again.
+
+### Security
+
+- **The data folder is no longer readable by other local accounts.** The service ran with the system's default file
+  mode creation mask and the installer created `/opt/runway-data` `0755`. The stores (users files, settings, pages)
+  were already written owner-only, but backups, their off-host copies, logs and the files a restore lays down were
+  `0644`: any account on the server could copy every backup, with each site's users file inside it (password hashes,
+  recovery email addresses) and its plugin settings, and read the logs. The unit now sets `UMask=0027` and the launcher
+  `umask 027`, so new files are `0640` and new folders `0750`; the installer makes the data folder `0750` and removes
+  every permission for others below it, on a first install and on every upgrade.
+
+### Fixed
+
+- **No springdoc WARN at start.** springdoc logged `SpringDoc /__api/v1/app/openapi.json endpoint is enabled by
+  default. To disable it in production, …` on every start since `1.4.0`. The description is meant to be served (to
+  platform tokens only), so `springdoc.api-docs.enabled` is now set explicitly and the line is gone. Do not set it to
+  `false`: that removes the API's description.
+
 ## [1.4.0] — 2026-12-17
 
 _A minor release that adds the admin API: programs can manage the server's state, sites, site superadmins, site

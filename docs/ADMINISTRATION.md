@@ -274,7 +274,8 @@ upgrades). With the defaults it:
    launcher), `scripts/` (the installer), and `seed/plugins/` (the bundled protection plugin as it ships, the copy
    you repair from — **§12**) — and symlinks `external/`, `logs/`, `backups/` from there into the data dir.
 4. Flips the **`/opt/runway` "current" symlink** to the new release (this path is `RUNWAY_HOME`).
-5. Sets ownership to the service user and, on SELinux-enforcing hosts, **relabels contexts**
+5. Sets ownership to the service user, closes the data dir to other accounts (`0750`, nothing for others below
+   it — **§16**) and, on SELinux-enforcing hosts, **relabels contexts**
    (`restorecon`) — this is required, not optional (**§16**).
 6. Installs/updates the **systemd unit** `/etc/systemd/system/runway.service` with the detected
    `JAVA_HOME`, enables it, and **starts the service**.
@@ -285,7 +286,7 @@ upgrades). With the defaults it:
 systemctl status runway            # should be "active (running)"
 journalctl -u runway -e            # startup log — look for the listen port and "WIZARD" mode
 ls -l /opt/runway                  # -> runway-<version>  (the current symlink)
-ls /opt/runway-data                # external  logs  backups
+sudo ls /opt/runway-data           # external  logs  backups (the folder is closed to other accounts)
 ```
 
 Then open the server in a browser and complete the first-run setup (**§4**) — a fresh install
@@ -338,7 +339,7 @@ Within a few seconds:
 
 ```bash
 journalctl -u runway -f            # you should see a fresh startup, now WITHOUT WIZARD mode
-ls -l /opt/runway-data/external/application.yml   # exists, mode -rw------- (600)
+sudo ls -l /opt/runway-data/external/application.yml   # exists, mode -rw------- (600)
 ```
 
 Then sign in to the **operator console** at `/app/login` with the application-superadmin
@@ -398,7 +399,7 @@ Java directly. Two exit codes matter and are handled by the unit:
   needs a restart action, not a manual `systemctl` dance.
 
 The unit also sandboxes the process (`NoNewPrivileges`, `ProtectHome`, `ProtectSystem=strict`,
-`PrivateTmp`) and grants write access only to the data dir: the installer writes
+`PrivateTmp`), creates files closed to other accounts (`UMask=0027`, §16) and grants write access only to the data dir: the installer writes
 `ReadWritePaths=/opt/runway-data` (the template in `scripts/runway.service` names the three data folders under
 `/opt/runway`; the installer replaces that line). Anything Runway must write — a log file you configure (Operations
 §3), an off-host backup folder (§13) — therefore has to be under `/opt/runway-data`, or added to `ReadWritePaths` in a
@@ -1158,7 +1159,7 @@ curl -s https://www.example.com/ | grep -o '<script[^>]*>'   # same-origin/allow
                                                              # inline scripts, other hosts and JSON-LD do not
 curl -si -H 'If-None-Match: "<etag from above>"' https://www.example.com/ | grep -i -E '^(HTTP|content-security)'
 # 304, with the same nonce
-ls -l /opt/runway-data/external/csp-nonce.key                 # -rw------- runway runway
+sudo ls -l /opt/runway-data/external/csp-nonce.key            # -rw------- runway runway
 ```
 
 **Hosts a site may add: Settings → Embed hosts.** The policy is shared by every site, so `extra-hosts` widens it
@@ -2777,7 +2778,9 @@ is copied there as `<offsite-dir>/<siteId>/<name>.zip`, so a copy survives loss 
 host. It is **best-effort**: if the target is unwritable (share unmounted) the local backup still
 succeeds and a warning is logged. Off-host copies are pruned by the same retention policy. (Runway
 does not push to object storage such as S3/GCS directly — mount it, or run a sidecar sync from the
-off-host directory.) Under the installed systemd unit the service may write only inside `/opt/runway-data` (§6):
+off-host directory. Runway writes the copies `0640` in folders `0750` (§16), so a sync job running as another
+user needs read access: give it an ACL on that folder, `sudo setfacl -R -m u:<user>:rX -m d:u:<user>:rX <offsite-dir>`.)
+Under the installed systemd unit the service may write only inside `/opt/runway-data` (§6):
 for a folder elsewhere, add it to `ReadWritePaths` in a drop-in, or every copy fails with that warning.
 
 **What's included / excluded.** Included: everything under `sites/<id>/` plus each installed
@@ -3033,7 +3036,7 @@ sudo cmp "$S/runway-plugin-protection.jar" "$P/runway-plugin-protection.jar" && 
 The closing line means the folder holds this release's plugin. A `cmp` line that says `differ` means it does not:
 copy the release's own plugin in (§12). Compare both files: the descriptor carries the setting ranges and sections,
 so a current jar under an older `plugin.yml` still accepts what the older plugin accepted. The same two lines
-confirm a rollback after the flip, because `/opt/runway/seed/` is then the older release's own copy. A quick look that needs no seed: `unzip -p
+confirm a rollback after the flip, because `/opt/runway/seed/` is then the older release's own copy. A quick look that needs no seed: `sudo unzip -p
 "$P/runway-plugin-protection.jar" META-INF/MANIFEST.MF | grep Implementation-Version` prints the build the jar
 came from (the jar only). `sha256sum -c` against
 `external/plugin-manifests/protection.sha256` proves nothing here: that record lists only `templates/` and `i18n/`.
@@ -3195,11 +3198,24 @@ tenant-writable path (they already are, under `external/`):
 - `backups/**` — each site backup zip contains that site's user records and plugin secrets; treat as
   sensitive and never web-serve it (**§13**).
 
-Quick check that the whole data tree is owned by the service user:
+**The data folder is closed to other accounts.** Beyond the files above, `/opt/runway-data` holds every backup
+(each carries its site's users file: password hashes, recovery email addresses), the logs, and the files a restore
+lays down. The installer makes the folder
+`0750` and removes every permission for others below it, on each install and upgrade, and the service creates files
+`0640` and folders `0750` (`UMask=0027` in the unit, `umask 027` in `runway.sh`). A tool that must read the logs as
+another user (a log shipper, a monitoring agent) gets an ACL on the logs only, which keeps the backups closed to it:
+`sudo setfacl -m u:<user>:x /opt/runway-data` and `sudo setfacl -R -m u:<user>:rX -m d:u:<user>:rX /opt/runway-data/logs`.
+Adding it to the `runway` group works too, but it then reads every backup as well. Do not open the folder to others
+again.
+
+Quick check that the whole data tree is owned by the service user and closed to others:
 
 ```bash
 sudo chown -R runway:runway /opt/runway-data
-find /opt/runway-data/external -maxdepth 1 -name '*.yml' -exec ls -l {} +
+sudo find /opt/runway-data/external -maxdepth 1 -name '*.yml' -exec ls -l {} +
+stat -c '%a %U:%G' /opt/runway-data                        # 750 runway:runway
+sudo find /opt/runway-data -perm -o=r -not -type l | head  # prints nothing
+systemctl show runway -p UMask                             # UMask=0027
 ```
 
 **SELinux (RHEL-family — required).** The `.bin` unpacks into a *user-temp* dir, so a plain copy can

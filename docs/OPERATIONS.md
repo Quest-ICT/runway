@@ -213,7 +213,7 @@ depends on how the process was started:
 | Started by | Log destination | Follow it with |
 |---|---|---|
 | **systemd** (the normal case, `runway.sh -f`) | **journald** | `journalctl -u runway -f` |
-| **launcher, detached** (`runway.sh` by hand) | `logs/runway.out` in the deployment root | `tail -f /opt/runway-data/logs/runway.out` |
+| **launcher, detached** (`runway.sh` by hand) | `logs/runway.out` in the deployment root | `sudo tail -f /opt/runway-data/logs/runway.out` |
 | **launcher, foreground** (`runway.sh -f` by hand) | your terminal | — |
 
 Under systemd the console stream is the source of truth; `journalctl` is where you look. The
@@ -266,7 +266,7 @@ journalctl -u runway | grep -iE 'app-master|superadmin|realm .*refus'  # realm i
 ```
 
 (For a detached hand-run instance, replace `journalctl -u runway` with
-`cat /opt/runway-data/logs/runway.out`.)
+`sudo cat /opt/runway-data/logs/runway.out`.)
 
 **Retention.** journald retention is the host's journald config (`journalctl --disk-usage`,
 `--vacuum-*`). `logs/runway.out` is **not** rotated by Runway — if you run detached long-term, put
@@ -488,7 +488,7 @@ into WIZARD.
 **Fix.** Confirm the file and the pin:
 
 ```bash
-ls -l /opt/runway-data/external/application.yml     # must exist, -rw------- runway runway
+sudo ls -l /opt/runway-data/external/application.yml   # must exist, -rw------- runway runway
 sudo -u runway grep app-master-id /opt/runway-data/external/application.yml
 ```
 
@@ -803,8 +803,8 @@ the browser and never touch the server.
 **Take a backup (verify from the shell).** After a site manager clicks *Create backup*:
 
 ```bash
-ls -lt /opt/runway-data/backups/<siteId>/          # newest backup-<stamp>.zip on top
-unzip -l /opt/runway-data/backups/<siteId>/backup-<stamp>.zip | grep -E 'manifest.yml|site/site.yml'
+sudo ls -lt /opt/runway-data/backups/<siteId>/     # newest backup-<stamp>.zip on top
+sudo unzip -l /opt/runway-data/backups/<siteId>/backup-<stamp>.zip | grep -E 'manifest.yml|site/site.yml'
 ```
 
 A valid backup contains `manifest.yml` and `site/site.yml` (plus the rest of `site/…` and any
@@ -820,7 +820,7 @@ immediately so no stale entry serves the pre-restore site.
 
 ```bash
 journalctl -u runway | grep -iE "restored site '<siteId>' from backup"   # success line
-ls -d /opt/runway-data/external/sites/.restore-work 2>/dev/null || echo "clean (no leftover scratch)"
+sudo test -d /opt/runway-data/external/sites/.restore-work && echo "PRESENT (still running, or interrupted: §8.1)" || echo "clean (no leftover scratch)"
 ```
 
 Then load the site — it should render the restored content. A missing scratch dir
@@ -845,7 +845,7 @@ rules reject, so it can never be mistaken for a real tenant.)
 
 ```bash
 journalctl -u runway | grep -iE "recovered site '<siteId>' from an interrupted restore"
-ls -d /opt/runway-data/external/sites/.restore-work/<siteId> 2>/dev/null && echo "STILL PRESENT — see below" || echo "cleaned"
+sudo test -d /opt/runway-data/external/sites/.restore-work/<siteId> && echo "STILL PRESENT — see below" || echo "cleaned"
 ```
 
 If a scratch dir is **still present** after a restart, the sweep found its recovery move *itself*

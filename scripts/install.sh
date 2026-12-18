@@ -240,6 +240,18 @@ write_tuning_dropins() {
     fi
 }
 
+# Close the data folder to other local accounts. It holds the backups (each carries its site's users file: password
+# hashes, recovery emails), the logs and the files a restore lays down. Releases before 1.4.1 ran with the default
+# umask, so an existing install has those 0644 under a 0755 root (the stores themselves are written owner-only).
+# The root becomes 0750, which alone makes nothing below it reachable for anyone but the service account, its group
+# and root; every file and folder below loses its bits for others too, so they stay closed if the root is ever
+# opened again. Group bits are left as they are (the group is the service account's own; give a log reader an ACL
+# on logs/ rather than reopening the tree). Symbolic links below are not followed. Idempotent.
+restrict_data_dir() {  # <data-dir>
+    run chmod 0750 "$1"
+    run chmod -R o-rwx "$1"
+}
+
 java_major() {  # <java-home> -> major version, or empty
     local jh="$1" out
     [ -x "$jh/bin/java" ] || return 0
@@ -566,6 +578,7 @@ run ln -sfn "$DEST" "$LINK"
 
 # --- ownership ---------------------------------------------------------------
 run chown -R "$APP_USER:$APP_USER" "$DATA"
+restrict_data_dir "$DATA"
 run chown -h "$APP_USER:$APP_USER" "$LINK"
 run chown -R "$APP_USER:$APP_USER" "$DEST"
 

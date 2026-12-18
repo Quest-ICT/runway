@@ -155,5 +155,38 @@ rm -f "$B/LICENSE" "$B/LICENSE-EXCEPTION" "$B/THIRD-PARTY-NOTICES"
 install_dry "$ROOT/unlicensed"
 check "10: a bundle without the license files installs and copies none" '[ "$RC" -eq 0 ] && ! grep -q "LICENSE" "$OUT"'
 
+# --- 11. The data folder is closed to other local accounts --------------------------------------------------------
+# Before 1.4.1 the service ran with the default umask under a 0755 data root, so any local account could copy the
+# backups (each carries its site's users file), read the logs and the files a restore lays down (a restored users.yml
+# among them, until its store next rewrites it owner-only). The installer now closes the root and
+# takes the bits for others off everything below; the unit and the launcher make new files 0640 and folders 0750.
+mode() { stat -c %a "$1"; }
+P="$ROOT/perms"; D="$P/runway-data"
+mkdir -p "$D/external/sites/acme" "$D/backups/acme" "$D/logs" "$ROOT/outside"
+printf 'u' > "$D/external/sites/acme/users.yml"; printf 'z' > "$D/backups/acme/backup-1.zip"; printf 'l' > "$D/logs/runway.out"
+printf 's' > "$D/external/app.key"; printf 'o' > "$ROOT/outside/target"
+chmod 0755 "$D" "$D/external" "$D/external/sites" "$D/external/sites/acme" "$D/backups" "$D/backups/acme" "$D/logs"
+chmod 0644 "$D/external/sites/acme/users.yml" "$D/backups/acme/backup-1.zip" "$D/logs/runway.out" "$ROOT/outside/target"
+chmod 0600 "$D/external/app.key"
+ln -s "$ROOT/outside/target" "$D/external/linked"
+{
+    sed -n '/^log()  {/p; /^warn() {/p; /^die()  {/p' "$B/scripts/install.sh"
+    sed -n '/^run() {/,/^}/p; /^restrict_data_dir() {/,/^}/p' "$B/scripts/install.sh"
+} > "$ROOT/perm-fns.sh"
+check "11: the function was found in install.sh" 'grep -q "^restrict_data_dir() {" "$ROOT/perm-fns.sh"'
+RC=0
+( set -e; . "$ROOT/perm-fns.sh"; DRY_RUN=no; restrict_data_dir "$D"; restrict_data_dir "$D" ) > "$OUT" 2>&1 || RC=$?
+check "11: it runs, twice (idempotent)" '[ "$RC" -eq 0 ]'
+check "11: the data root becomes 0750" '[ "$(mode "$D")" = 750 ]'
+check "11: a site users file becomes 0640" '[ "$(mode "$D/external/sites/acme/users.yml")" = 640 ]'
+check "11: a backup becomes 0640, its folder 0750" '[ "$(mode "$D/backups/acme/backup-1.zip")" = 640 ] && [ "$(mode "$D/backups/acme")" = 750 ]'
+check "11: a log becomes 0640" '[ "$(mode "$D/logs/runway.out")" = 640 ]'
+check "11: an owner-only file stays 0600" '[ "$(mode "$D/external/app.key")" = 600 ]'
+check "11: a symbolic link below is not followed" '[ "$(mode "$ROOT/outside/target")" = 644 ]'
+install_dry "$ROOT/perms-plan"
+check "11: an install plans both commands, after the ownership" '[ "$RC" -eq 0 ] && grep -qF "+ chmod 0750 $ROOT/perms-plan/runway-data" "$OUT" && grep -qF "+ chmod -R o-rwx $ROOT/perms-plan/runway-data" "$OUT" && [ "$(grep -nF "+ chown -R" "$OUT" | head -1 | cut -d: -f1)" -lt "$(grep -nF "+ chmod 0750" "$OUT" | cut -d: -f1)" ]'
+grep -q '^UMask=0027$' "$HERE/runway.service" && pass || fail "11: the unit sets UMask=0027"
+grep -q '^umask 027$' "$HERE/runway.sh" && pass || fail "11: the launcher sets umask 027"
+
 printf 'install-config: %d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]
