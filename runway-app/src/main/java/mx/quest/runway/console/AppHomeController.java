@@ -13,9 +13,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 
 /**
  * The application-realm operator home ({@code /__app}) — a dashboard rendered through the {@code op-layout}
- * shell: at-a-glance counts (sites, application users, loaded plugins) from {@link SystemOperations#dashboard}, the
- * operation the admin API calls too, plus the
- * plugin dashboard-card host. {@link OperatorModelAdvice} supplies the chrome (app topbar, plugin menu).
+ * shell: at-a-glance counts (sites, application users, loaded plugins, the sites hidden from search engines) from
+ * {@link SystemOperations#dashboard}, the operation the admin API calls too, plus the plugin dashboard-card host.
+ * {@link OperatorModelAdvice} supplies the chrome (app topbar, plugin menu).
  *
  * <p><b>Gate.</b> The dashboard content — the counts <em>and</em> the plugin cards — needs
  * {@link Permissions#VIEW_APP_DASHBOARD}. The route itself does not: it is where every application sign-in lands,
@@ -50,6 +50,7 @@ public class AppHomeController {
             model.addAttribute("countSites", counts.sites());
             model.addAttribute("countUsers", counts.appUsers());
             model.addAttribute("countPlugins", counts.plugins());
+            model.addAttribute("hiddenSites", counts.hiddenFromSearchEngines());
         }
         model.addAttribute("dashboardCards",
                 dashboard ? cards.cardsFor(Realm.APPLICATION, principal, null) : List.of());

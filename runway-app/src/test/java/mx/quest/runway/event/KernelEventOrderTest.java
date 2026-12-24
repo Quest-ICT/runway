@@ -66,7 +66,9 @@ class KernelEventOrderTest {
     @Test
     void theBandsRunInnermostFirstAndPluginDispatchIsLast() {
         assertTrue(KernelEventOrder.SEED < KernelEventOrder.CAPTURE);
-        assertTrue(KernelEventOrder.CAPTURE < KernelEventOrder.STORES);
+        assertTrue(KernelEventOrder.CAPTURE < KernelEventOrder.SITE_RECORD);
+        assertTrue(KernelEventOrder.SITE_RECORD < KernelEventOrder.STORES, "the site record before the stores and "
+                + "the host index that read sites through it");
         assertTrue(KernelEventOrder.STORES < KernelEventOrder.RESOURCES);
         assertTrue(KernelEventOrder.RESOURCES < KernelEventOrder.CATALOG);
         assertTrue(KernelEventOrder.CATALOG < KernelEventOrder.DERIVED);

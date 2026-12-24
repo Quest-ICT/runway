@@ -10,13 +10,19 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
+import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StoreCache;
 import mx.quest.runway.storage.YamlStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 /**
@@ -33,6 +39,7 @@ public class SiteStore {
     private final StorageLayout layout;
     private final YamlStore store;
     private final StoreCache<String, Site> cache = new StoreCache<>(2048);
+    private final ConcurrentMap<String, Object> updateLocks = new ConcurrentHashMap<>();
 
     public SiteStore(StorageLayout layout, YamlStore store) {
         this.layout = Objects.requireNonNull(layout, "layout");
@@ -102,6 +109,45 @@ public class SiteStore {
         cache.invalidate(site.id());
     }
 
+    /**
+     * Reads the site's record, applies {@code change} and saves the result, as one step against every other
+     * {@code update} of the same site on this node: two changes of different fields made at the same moment (a rename
+     * and hiding the site from search engines, say) both survive, where two find-then-save sequences would let the
+     * second write the first one's field back to its old value. Nothing is written when {@code change} returns an
+     * equal record.
+     *
+     * @param change the edit; runs under the site's lock, so it must not wait on another site's update
+     * @return the record before and after (equal when nothing changed)
+     * @throws IllegalArgumentException if no such site exists
+     */
+    public Change update(String id, UnaryOperator<Site> change) {
+        Objects.requireNonNull(change, "change");
+        Object lock = updateLocks.computeIfAbsent(id, key -> new Object());
+        synchronized (lock) {
+            cache.invalidate(id); // read the file itself: a cluster peer may have written it since it was cached
+            Site before = find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
+            Site after = Objects.requireNonNull(change.apply(before), "change result");
+            if (!after.equals(before)) {
+                save(after);
+            }
+            return new Change(before, after);
+        }
+    }
+
+    /**
+     * What {@link #update} did.
+     *
+     * @param before the record it read
+     * @param after  the record it saved (equal to {@code before} when nothing was written)
+     */
+    public record Change(Site before, Site after) {
+
+        /** Whether the record was written. */
+        public boolean changed() {
+            return !after.equals(before);
+        }
+    }
+
     /** Whether a stored {@code site.yml} exists for this id. */
     public boolean exists(String id) {
         return PathSafety.isSafeId(id) && store.exists(siteFile(id));
@@ -112,6 +158,19 @@ public class SiteStore {
         if (id != null) {
             cache.invalidate(id);
         }
+    }
+
+    /**
+     * Drops the site's cache entry on every lifecycle event, the ones a cluster peer replays included: a peer's
+     * change rewrote {@code site.yml} on the shared storage without passing through this node's {@link #save}, so
+     * without this the node would go on answering the old record (hosts, status, maintenance, search engines) until
+     * it restarted. Ordered ahead of the other stores so that the host index, rebuilt after this, reads the new
+     * record.
+     */
+    @EventListener
+    @Order(KernelEventOrder.SITE_RECORD)
+    public void onSiteChanged(SiteChangedEvent event) {
+        evict(event.siteId());
     }
 
     private Optional<Site> findForListing(String id) {

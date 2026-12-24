@@ -110,6 +110,20 @@ class PlatformMailerTest {
         assertEquals("Click the link.", msg.getContent());
     }
 
+    /** Platform mail goes to one person: a list or a group address is refused and nothing is sent. */
+    @Test
+    void aListOrAGroupOfRecipientsIsRefused(@TempDir Path root) {
+        PlatformSettingsStore settings = store(root);
+        settings.update(previous -> PlatformSettings.EMPTY.withSmtp(
+                new PlatformSettings.Smtp("smtp.example.com", 587, false, null, null, "noreply@example.com", true, false)));
+        CapturingTransport transport = new CapturingTransport();
+        PlatformMailer mailer = new PlatformMailer(settings, new RecordingCipher(), transport, new OAuth2TokenClient());
+        for (String to : java.util.List.of("a@example.org, b@example.org", "team: a@example.org, b@example.org;")) {
+            org.junit.jupiter.api.Assertions.assertThrows(Exception.class, () -> mailer.send(to, "s", "b"), to);
+        }
+        assertEquals(0, transport.count, "nothing was handed to the transport");
+    }
+
     @Test
     void anUnconfiguredAccountRefusesToSend(@TempDir Path root) {
         PlatformSettingsStore settings = store(root);

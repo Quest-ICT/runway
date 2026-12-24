@@ -34,6 +34,47 @@ class LogLevelServiceTest {
         return env;
     }
 
+    /**
+     * The access log (INFO) and the protection log (WARN) cannot be made quieter than they write, directly, through a
+     * child or through a parent; the root never goes OFF but may be quieter.
+     */
+    @Test
+    void theKeyLogsCannotBeSilenced() {
+        StandardEnvironment env = environment(Map.of());
+        LogLevelService service = new LogLevelService(mock(LoggingSystem.class), TestPlatformSettings.empty(),
+                new HostSettings(env), env);
+        Map<String, String> refused = Map.of("root", "OFF", "runway.access", "WARN", "runway.protect", "ERROR",
+                "runway", "WARN", "runway.access.child", "OFF");
+        refused.forEach((logger, level) -> {
+            LogLevelService.Invalid invalid = assertThrows(LogLevelService.Invalid.class,
+                    () -> service.check(logger, level), logger + " " + level);
+            assertEquals("silenced", invalid.code());
+        });
+        assertEquals("INFO", service.check("runway.access", "info").level());
+        assertEquals("WARN", service.check("runway.protect", "WARN").level());
+        assertEquals("INFO", service.check("runway", "INFO").level());
+        assertEquals("ERROR", service.check("ROOT", "ERROR").level());
+        assertEquals("OFF", service.check("org.eclipse.jetty", "OFF").level());
+    }
+
+    /** At most {@value LogLevelService#MAX_STORED} loggers keep a level; changing or clearing one still works. */
+    @Test
+    void theNumberOfStoredLoggersIsCapped() {
+        StandardEnvironment env = environment(Map.of());
+        PlatformSettingsStore platform = TestPlatformSettings.empty();
+        LogLevelService service = new LogLevelService(mock(LoggingSystem.class), platform, new HostSettings(env), env);
+        for (int i = 0; i < LogLevelService.MAX_STORED; i++) {
+            service.set("com.example.l" + i, "DEBUG");
+        }
+        LogLevelService.Invalid refused = assertThrows(LogLevelService.Invalid.class,
+                () -> service.set("com.example.one.more", "DEBUG"));
+        assertEquals("tooMany", refused.code());
+        service.set("com.example.l0", "WARN");
+        service.set("com.example.l1", null);
+        service.set("com.example.one.more", "DEBUG");
+        assertEquals(LogLevelService.MAX_STORED, platform.get().logLevels().size());
+    }
+
     @Test
     void rootBackToDefaultIsInfoWhenNothingIsConfigured() {
         LoggingSystem logging = mock(LoggingSystem.class);

@@ -6,6 +6,13 @@
     <attr sel="#home-count-pages" th:text="${countPages}"/>
     <attr sel="#home-lbl-users" th:text="#{op.nav.users}"/>
     <attr sel="#home-count-users" th:text="${countUsers}"/>
+    <!-- A hidden site is shown in the warning colour and says so in words; the card links to the switch only when
+         the topbar offers Site settings (same gate), so it never leads to a 403. -->
+    <attr sel="#home-link-search" th:attr="href=${nav == null or nav['config'] ? '/__admin/config#search-engines' : null}"/>
+    <attr sel="#home-lbl-search" th:text="#{op.home.search.label}"/>
+    <attr sel="#home-search-state" th:text="${searchEnginesHidden == true} ? #{op.home.search.hidden} : #{op.home.search.visible}"
+          th:classappend="${searchEnginesHidden == true} ? 'text-warning' : ''"/>
+    <attr sel="#home-search-note" th:text="${searchEnginesHidden == true} ? #{op.home.search.hiddenNote} : #{op.home.search.visibleNote}"/>
     <attr sel="#home-card-slot" th:each="card : ${dashboardCards}" th:id="${null}"/>
     <attr sel="#home-card-slot//.home-card-inner" th:replace="~{${card.template()}}"/>
 </thlogic>

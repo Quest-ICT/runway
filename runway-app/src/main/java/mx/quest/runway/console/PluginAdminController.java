@@ -2,10 +2,9 @@ package mx.quest.runway.console;
 
 import java.io.IOException;
 import java.io.InputStream;
-import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.plugins.PluginOperations;
 import mx.quest.runway.plugin.PluginAdminService;
-import mx.quest.runway.plugin.PluginDescriptor;
-import mx.quest.runway.wizard.Restarter;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -22,7 +21,8 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * ({@code /__app/plugins}). The screen lists every install folder with its drift badge and the restart-required
  * banner, each plugin's health this boot (contained failures, refused contributions, compliance warnings, the
  * "uses host internals" badge); the actions install (upload), enable/disable, retry a quarantined plugin,
- * uninstall, and restart-to-apply.
+ * uninstall, and restart-to-apply (through {@link mx.quest.runway.ops.system.SystemOperations#restart}, shared with
+ * the admin API).
  *
  * <p><b>Authority.</b> Plugin management is a <b>platform operation</b> reserved to the application master or a
  * wildcard admin — checked here through {@link PlatformAuthority} (the shared master/wildcard gate), <b>not</b>
@@ -32,7 +32,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * otherwise — proven by test.
  *
  * <p>Mutations change only the {@code external/plugins} tree and apply on the <b>next restart</b> (the locked
- * restart-to-install decision); the restart action triggers the supervised relaunch ({@link Restarter}) and
+ * restart-to-install decision); the restart action triggers the supervised relaunch ({@link mx.quest.runway.wizard.Restarter}) and
  * returns a standalone interstitial that meta-refreshes to the console once the fresh JVM is up.
  */
 @Controller
@@ -41,18 +41,18 @@ public class PluginAdminController {
 
     private final PluginAdminService plugins;
     private final PlatformAuthority platformAuthority;
-    private final Restarter restarter;
-    private final AppActivityLog activity;
+    private final mx.quest.runway.ops.system.SystemOperations system;
+    private final PluginOperations pluginOps;
     private final mx.quest.runway.web.UploadLimits uploadLimits;
 
     public PluginAdminController(PluginAdminService plugins, PlatformAuthority platformAuthority,
-                                 Restarter restarter, AppActivityLog activity,
+                                 mx.quest.runway.ops.system.SystemOperations system, PluginOperations pluginOps,
                                  mx.quest.runway.web.UploadLimits uploadLimits) {
         this.uploadLimits = uploadLimits;
         this.plugins = plugins;
         this.platformAuthority = platformAuthority;
-        this.restarter = restarter;
-        this.activity = activity;
+        this.system = system;
+        this.pluginOps = pluginOps;
     }
 
     @GetMapping
@@ -78,10 +78,12 @@ public class PluginAdminController {
             return "redirect:/__app/plugins";
         }
         try (InputStream in = file.getInputStream()) {
-            PluginDescriptor descriptor = plugins.install(in);
-            activity.record(authentication.getName(), "plugin.installed", descriptor.id() + " v" + descriptor.version());
+            PluginOperations.Installed installed = pluginOps.install(ConsoleCallers.platform(authentication), in,
+                    mx.quest.runway.ops.Mode.APPLY);
             redirect.addFlashAttribute("flash",
-                    "Installed " + descriptor.id() + " v" + descriptor.version() + " — restart to apply.");
+                    "Installed " + installed.id() + " v" + installed.version() + " — restart to apply.");
+        } catch (OperationException e) {
+            redirect.addFlashAttribute("error", "Install failed: " + PluginOperations.consoleMessage(e));
         } catch (IOException | RuntimeException e) {
             redirect.addFlashAttribute("error", "Install failed: " + rootMessage(e));
         }
@@ -101,12 +103,11 @@ public class PluginAdminController {
     private String setEnabled(String id, boolean enabled, Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            plugins.setEnabled(id, enabled);
-            activity.record(authentication.getName(), enabled ? "plugin.enabled" : "plugin.disabled", id);
+            pluginOps.setEnabled(ConsoleCallers.platform(authentication), id, enabled, mx.quest.runway.ops.Mode.APPLY);
             redirect.addFlashAttribute("flash",
                     "Plugin '" + id + "' " + (enabled ? "enabled" : "disabled") + " — restart to apply.");
-        } catch (RuntimeException e) {
-            redirect.addFlashAttribute("error", rootMessage(e));
+        } catch (OperationException e) {
+            redirect.addFlashAttribute("error", PluginOperations.consoleMessage(e));
         }
         return "redirect:/__app/plugins";
     }
@@ -119,15 +120,15 @@ public class PluginAdminController {
     public String retry(@PathVariable String id, Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            if (plugins.retry(id)) {
-                activity.record(authentication.getName(), "plugin.retried", id);
+            if (pluginOps.retry(ConsoleCallers.platform(authentication), id, mx.quest.runway.ops.Mode.APPLY)
+                    .quarantined()) {
                 redirect.addFlashAttribute("flash", "Quarantine cleared for '" + id
                         + "' — it will be tried again on the next restart.");
             } else {
                 redirect.addFlashAttribute("flash", "'" + id + "' was not quarantined.");
             }
-        } catch (RuntimeException e) {
-            redirect.addFlashAttribute("error", rootMessage(e));
+        } catch (OperationException e) {
+            redirect.addFlashAttribute("error", PluginOperations.consoleMessage(e));
         }
         return "redirect:/__app/plugins";
     }
@@ -136,11 +137,10 @@ public class PluginAdminController {
     public String uninstall(@PathVariable String id, Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            plugins.uninstall(id);
-            activity.record(authentication.getName(), "plugin.uninstalled", id);
+            pluginOps.uninstall(ConsoleCallers.platform(authentication), id, mx.quest.runway.ops.Mode.APPLY);
             redirect.addFlashAttribute("flash", "Uninstalled '" + id + "' — restart to apply.");
-        } catch (RuntimeException e) {
-            redirect.addFlashAttribute("error", rootMessage(e));
+        } catch (OperationException e) {
+            redirect.addFlashAttribute("error", PluginOperations.consoleMessage(e));
         }
         return "redirect:/__app/plugins";
     }
@@ -148,8 +148,8 @@ public class PluginAdminController {
     @PostMapping("/restart")
     public String restart(Authentication authentication, Model model) {
         platformAuthority.require(authentication);
-        activity.record(authentication.getName(), "platform.restart", "");
-        restarter.restart(); // schedules a supervised relaunch on a background thread after this response flushes
+        // The operation records the line and schedules the supervised relaunch after this response flushes.
+        system.restart(ConsoleCallers.platform(authentication), mx.quest.runway.ops.Mode.APPLY);
         model.addAttribute("pageTitleKey", "op.plugins.restart.title");
         return "operator/restarting";
     }

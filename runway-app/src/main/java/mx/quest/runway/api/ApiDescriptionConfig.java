@@ -45,7 +45,9 @@ public class ApiDescriptionConfig {
                                 sent as `Authorization: Bearer rwt_…`. Platform calls are under `/__api/v1/app`; one \
                                 site's calls are under `/__api/v1/sites/{siteId}`. Errors are RFC 9457 problem \
                                 documents with a stable `code`. Long operations answer `202` with a job to poll. \
-                                Every `POST` accepts an `Idempotency-Key`. Requests are rate-limited per client \
+                                A `POST` that creates or starts something accepts an `Idempotency-Key`; one that \
+                                sets a state (enable, suspend, adopt…) needs none, since repeating it sets the same \
+                                state. Requests are rate-limited per client \
                                 address like any other traffic: on `429`, wait for `Retry-After`.""")
                         .license(new License().name("AGPL-3.0, with the Runway additional permission for plugins")))
                 .servers(List.of(new Server().url("/").description("The Runway server this document came from.")))

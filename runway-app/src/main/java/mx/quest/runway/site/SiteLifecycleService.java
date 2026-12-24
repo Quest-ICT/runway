@@ -98,9 +98,7 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if no such site exists
      */
     public Site setMaintenance(String id, boolean on, String message) {
-        Site site = sites.find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
-        Site updated = site.withMaintenance(on, message);
-        sites.save(updated);
+        Site updated = sites.update(id, site -> site.withMaintenance(on, message)).after();
         publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
         return updated;
     }
@@ -127,7 +125,12 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if no such site exists
      */
     public Site updateConfig(String id, String name, Locale defaultLocale, List<Locale> locales) {
-        Site site = sites.find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
+        Site updated = sites.update(id, site -> reconfigure(id, site, name, defaultLocale, locales)).after();
+        publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
+        return updated;
+    }
+
+    private Site reconfigure(String id, Site site, String name, Locale defaultLocale, List<Locale> locales) {
         // If the default locale changes, re-home the i18n bundle files so the base messages.properties keeps
         // holding the CURRENT default's content — otherwise switching the default silently mislabels the
         // suffix-less base file and blanks the old default's column in the Messages editor (see
@@ -140,10 +143,7 @@ public class SiteLifecycleService {
                 throw new UncheckedIOException("Failed migrating i18n bundles for default-locale change on " + id, ex);
             }
         }
-        Site updated = site.withConfig(name, defaultLocale, locales);
-        sites.save(updated);
-        publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
-        return updated;
+        return site.withConfig(name, defaultLocale, locales);
     }
 
     /**
@@ -159,14 +159,31 @@ public class SiteLifecycleService {
      */
     public Site updateEditorial(String id, EditorialLevel level) {
         java.util.Objects.requireNonNull(level, "level");
-        Site site = sites.find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
-        if (site.editorial() == level) {
-            return site;
+        SiteStore.Change change = sites.update(id, site -> site.withEditorial(level));
+        if (change.changed()) {
+            publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
         }
-        Site updated = site.withEditorial(level);
-        sites.save(updated);
-        publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
-        return updated;
+        return change.after();
+    }
+
+    /**
+     * Sets whether search engines are asked to index the site ({@link SearchEngines}) — every other field
+     * preserved. A no-op (no write, no event) when unchanged. The change applies on the next request: the
+     * {@link SiteChangedEvent.Kind#UPDATED UPDATED} event evicts the cached record that {@link SearchEnginesFilter}
+     * reads through the site resolver.
+     *
+     * @param id    the site
+     * @param value the new setting (never {@code null})
+     * @return the site as stored afterwards
+     * @throws IllegalArgumentException if no such site exists
+     */
+    public Site updateSearchEngines(String id, SearchEngines value) {
+        java.util.Objects.requireNonNull(value, "value");
+        SiteStore.Change change = sites.update(id, site -> site.withSearchEngines(value));
+        if (change.changed()) {
+            publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
+        }
+        return change.after();
     }
 
     /**
@@ -203,17 +220,17 @@ public class SiteLifecycleService {
 
     /** Saves new hosts and, when {@code setBase}, the already-checked {@code base}; else the stored base is kept. */
     private Site rehost(String id, List<String> hosts, boolean setBase, String base) {
-        Site site = sites.find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
         List<String> normalized = SiteHosts.normalize(hosts);
         Site updated;
+        // The claim check and the save under one CLAIMS hold (taken before the site's own lock, as every path takes
+        // them): another site must not claim one of these hosts between the check and the write.
         synchronized (SiteHosts.CLAIMS) {
-            // Reject any host already owned by a DIFFERENT site — ambiguous host→site routing must be impossible.
-            SiteHosts.requireUnclaimed(sites, id, normalized);
-            updated = site.withHosts(normalized);
-            if (setBase) {
-                updated = updated.withBaseUrl(base);
-            }
-            sites.save(updated);
+            updated = sites.update(id, site -> {
+                // Reject any host already owned by a DIFFERENT site — ambiguous host→site routing must be impossible.
+                SiteHosts.requireUnclaimed(sites, id, normalized);
+                Site rehosted = site.withHosts(normalized);
+                return setBase ? rehosted.withBaseUrl(base) : rehosted;
+            }).after();
         }
         publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
         return updated;
@@ -260,9 +277,7 @@ public class SiteLifecycleService {
     }
 
     private Site transition(String id, SiteStatus status, SiteChangedEvent.Kind kind) {
-        Site site = sites.find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
-        Site updated = site.withStatus(status);
-        sites.save(updated);
+        Site updated = sites.update(id, site -> site.withStatus(status)).after();
         publish(new SiteChangedEvent(id, kind));
         return updated;
     }

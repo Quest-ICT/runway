@@ -10,8 +10,11 @@ import java.util.function.Function;
  *
  * @param items the items of this page
  * @param next  the cursor to pass as {@code ?cursor=} for the next page; absent on the last page
+ *
+ * <p>No fixed schema name: the generator names each use after its item type ({@code ApiPageSiteView}), so each
+ * list documents its own items. A fixed name would make every list share one schema, and one item type.
  */
-@Schema(name = "Page", description = "One page of a list. Pass `next` as `?cursor=` to get the following page.")
+@Schema(description = "One page of a list. Pass `next` as `?cursor=` to get the following page.")
 public record ApiPage<T>(
         @Schema(description = "The items of this page.") List<T> items,
         @Schema(description = "The cursor for the next page; absent on the last page.") String next) {

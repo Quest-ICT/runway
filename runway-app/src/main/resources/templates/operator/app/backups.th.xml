@@ -60,6 +60,9 @@
     <attr sel="#site-card//.sc-restore-routing" th:attr="aria-label=#{op.restore.routing.label}"/>
     <attr sel="#site-card//.sc-restore-routing//.o-archive" th:text="#{op.restore.routing.archive}"/>
     <attr sel="#site-card//.sc-restore-routing//.o-keep" th:text="#{op.restore.routing.keep}"/>
+    <attr sel="#site-card//.sc-restore-search" th:attr="aria-label=#{op.restore.searchEngines.label}"/>
+    <attr sel="#site-card//.sc-restore-search//.o-from-backup" th:text="#{op.restore.searchEngines.fromBackup}"/>
+    <attr sel="#site-card//.sc-restore-search//.o-keep" th:text="#{op.restore.searchEngines.keep}"/>
     <attr sel="#site-card//.stored-item//.si-restore-users" th:attr="aria-label=#{op.restore.users.label}"/>
     <attr sel="#site-card//.stored-item//.si-restore-users//.o-replace" th:text="#{op.restore.users.replace}"/>
     <attr sel="#site-card//.stored-item//.si-restore-users//.o-keep" th:text="#{op.restore.users.keep}"/>
@@ -67,10 +70,17 @@
     <attr sel="#site-card//.stored-item//.si-restore-routing" th:attr="aria-label=#{op.restore.routing.label}"/>
     <attr sel="#site-card//.stored-item//.si-restore-routing//.o-archive" th:text="#{op.restore.routing.archive}"/>
     <attr sel="#site-card//.stored-item//.si-restore-routing//.o-keep" th:text="#{op.restore.routing.keep}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-search" th:attr="aria-label=#{op.restore.searchEngines.label}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-search//.o-from-backup" th:text="#{op.restore.searchEngines.fromBackup}"/>
+    <attr sel="#site-card//.stored-item//.si-restore-search//.o-keep" th:text="#{op.restore.searchEngines.keep}"/>
     <attr sel="#cs-l-users" th:text="#{op.restore.users.label}"/>
     <attr sel="#cs-users-replace" th:text="#{op.restore.users.bring}"/>
     <attr sel="#cs-users-disable" th:text="#{op.restore.users.disable}"/>
     <attr sel="#cs-users-none" th:text="#{op.restore.users.none}"/>
+    <attr sel="#cs-l-search" th:text="#{op.restore.searchEngines.label}"/>
+    <attr sel="#cs-search" th:title="#{op.restore.searchEngines.newHint}"/>
+    <attr sel="#cs-search-from-backup" th:text="#{op.restore.searchEngines.fromBackupShort}"/>
+    <attr sel="#cs-search-hidden" th:text="#{op.restore.searchEngines.hiddenShort}"/>
     <!-- The per-site restore file input has no visible label; it is named by the site it restores. -->
     <attr sel="#site-card//.sc-restore-file" th:attr="aria-label=#{op.appbackups.a11y.file(${row.siteId()})}"/>
 

@@ -19,7 +19,9 @@ import org.slf4j.LoggerFactory;
 /**
  * The plain-HTTP listener's behaviour: 301/308-redirect everything to the HTTPS listener, <b>except</b>
  * {@code /.well-known/acme-challenge/<token>}, which is served as a plain file from the ACME webroot so
- * Let's Encrypt HTTP-01 issuance/renewal keeps working with the redirect on.
+ * Let's Encrypt HTTP-01 issuance/renewal keeps working with the redirect on. The token file is looked up as
+ * {@code <webroot>/<token>} and then as {@code <webroot>/.well-known/acme-challenge/<token>}, the layout an ACME
+ * client's webroot mode writes.
  *
  * <p>A Jetty {@link Handler.Wrapper} rather than a servlet filter — it intercepts only requests that arrived
  * on the named redirect connector, <b>before</b> the servlet/filter pipeline entirely (nothing on the plain
@@ -84,10 +86,8 @@ public class HttpToHttpsRedirectHandler extends Handler.Wrapper {
             finish(response, callback, 404);
             return;
         }
-        Path file = acmeDir.resolve(token).normalize();
-        // Defense in depth beyond the regex: stay confined to the webroot, refuse symlinks (a link inside the
-        // webroot could otherwise smuggle out an arbitrary file), and cap the size (this port is open to anyone).
-        if (!file.startsWith(acmeDir) || Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
+        Path file = locateChallenge(token);
+        if (file == null) {
             finish(response, callback, 404);
             return;
         }
@@ -106,6 +106,41 @@ public class HttpToHttpsRedirectHandler extends Handler.Wrapper {
             log.warn("failed to serve ACME challenge '{}'", token, e);
             finish(response, callback, 500);
         }
+    }
+
+    /** Where {@code certbot --webroot -w <dir>} and {@code acme.sh --webroot <dir>} put the token, below the webroot. */
+    private static final String[] WEBROOT_LAYOUT = {".well-known", "acme-challenge"};
+
+    /**
+     * Finds the challenge file for an already shape-checked token, or {@code null} for a 404.
+     *
+     * <p>Two layouts are accepted, flat first: {@code <dir>/<token>} (a client or hook that writes the token
+     * file straight into the folder, the only layout before 1.5.0) and {@code <dir>/.well-known/acme-challenge/<token>}
+     * (what an ACME client's webroot mode writes when pointed at {@code <dir>}). Without the second one the
+     * documented {@code --webroot} set-up answered 404 and issuance failed.
+     *
+     * <p>Defense in depth beyond the token regex: the result stays confined to the webroot, symlinks are refused
+     * (the file itself and both folders of the nested layout, since a link there could smuggle out an arbitrary
+     * file), and only a regular file qualifies. The size cap is checked by the caller.
+     */
+    private Path locateChallenge(String token) {
+        Path flat = acmeDir.resolve(token).normalize();
+        if (servable(flat)) {
+            return flat;
+        }
+        Path folder = acmeDir;
+        for (String part : WEBROOT_LAYOUT) {
+            folder = folder.resolve(part);
+            if (Files.isSymbolicLink(folder) || !Files.isDirectory(folder)) {
+                return null;
+            }
+        }
+        Path nested = folder.resolve(token).normalize();
+        return servable(nested) ? nested : null;
+    }
+
+    private boolean servable(Path file) {
+        return file.startsWith(acmeDir) && !Files.isSymbolicLink(file) && Files.isRegularFile(file);
     }
 
     private void redirect(Request request, HttpURI uri, Response response, Callback callback) {

@@ -176,6 +176,32 @@ class ApiBackupsEndToEndTest {
     }
 
     @Test
+    void aRestoreTakesTheSearchEnginesChoice() throws Exception {
+        String name = backups.create("bravo");   // bravo is visible in the archive
+        String restorer = platform("se-restorer", "RESTORE_SITES");
+        String path = "/__api/v1/app/sites/bravo/restore";
+        String body = "{\"backup\":\"" + name + "\",\"users\":\"keep\",\"routing\":\"keep\"";
+        assertCode(send(restorer, "POST", path, body + ",\"searchEngines\":\"archive\"}"), 400, "searchEngines");
+        sites.save(sites.find("bravo").orElseThrow().withSearchEngines(mx.quest.runway.site.SearchEngines.HIDDEN));
+        try {
+            HttpResponse<String> dry = send(restorer, "POST", path + "?dryRun=true", body + "}");
+            assertThat(dry.body()).as("the default takes the archive's").contains(
+                    "\"searchEngines\":{\"mode\":\"from-backup\",\"archive\":\"visible\",\"result\":\"visible\"}");
+            HttpResponse<String> queued = send(restorer, "POST", path, body + ",\"searchEngines\":\"keep\"}");
+            assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+            String job = awaitJob(restorer, queued.headers().firstValue("Location").orElseThrow());
+            assertThat(job).contains("\"state\":\"succeeded\"",
+                    "\"searchEngines\":{\"mode\":\"keep\",\"archive\":\"visible\",\"result\":\"hidden\"}");
+            sites.evict("bravo");
+            assertThat(sites.find("bravo").orElseThrow().hiddenFromSearchEngines()).isTrue();
+            assertThat(activity.tail(50)).anyMatch(l -> l.contains("site.restored")
+                    && l.contains("searchEngines=keep") && l.contains("via=api"));
+        } finally {
+            sites.save(sites.find("bravo").orElseThrow().withSearchEngines(mx.quest.runway.site.SearchEngines.VISIBLE));
+        }
+    }
+
+    @Test
     void anotherSitesUploadedArchiveIsRefusedAndCanBecomeANewSite() throws Exception {
         String token = platform("migrator", "RESTORE_SITES", "CREATE_SITES");
         ByteArrayOutputStream alpha = new ByteArrayOutputStream();
@@ -194,23 +220,40 @@ class ApiBackupsEndToEndTest {
         assertThat(sites.find("charlie").orElseThrow().hosts()).containsExactly("charlie.test");
 
         String again = upload(token, alpha.toByteArray());
-        HttpResponse<String> dryCreate = send(token, "POST", "/__api/v1/app/sites/from-backup?dryRun=true",
-                "{\"siteId\":\"delta\",\"hosts\":[\"delta.test\"],\"uploadId\":\"" + again + "\",\"users\":\"none\"}");
+        String deltaBody = "{\"siteId\":\"delta\",\"hosts\":[\"delta.test\"],\"uploadId\":\"" + again
+                + "\",\"users\":\"none\",\"searchEngines\":\"hidden\"}";
+        HttpResponse<String> dryCreate = send(token, "POST", "/__api/v1/app/sites/from-backup?dryRun=true", deltaBody);
         assertThat(dryCreate.statusCode()).as(dryCreate.body()).isEqualTo(200);
-        assertThat(dryCreate.body()).contains("\"siteId\":\"delta\"", "\"accounts\":[]");
+        assertThat(dryCreate.body()).contains("\"siteId\":\"delta\"", "\"accounts\":[]",
+                "\"searchEngines\":{\"mode\":\"hidden\",\"archive\":\"visible\",\"result\":\"hidden\"}");
         assertThat(sites.exists("delta")).isFalse();
-        HttpResponse<String> created = send(token, "POST", "/__api/v1/app/sites/from-backup",
-                "{\"siteId\":\"delta\",\"hosts\":[\"delta.test\"],\"uploadId\":\"" + again + "\",\"users\":\"none\"}");
+        HttpRequest keyed = HttpRequest.newBuilder(uri("/__api/v1/app/sites/from-backup"))
+                .header("Authorization", "Bearer " + token).header("Idempotency-Key", "create-delta-1")
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(deltaBody))
+                .build();
+        HttpResponse<String> created = client.send(keyed, HttpResponse.BodyHandlers.ofString());
         assertThat(created.statusCode()).as(created.body()).isEqualTo(202);
         assertThat(awaitJob(token, created.headers().firstValue("Location").orElseThrow()))
                 .contains("\"state\":\"succeeded\"");
+        // A retry with the same key, once the site exists and the upload is gone, replays the first answer.
+        HttpResponse<String> retried = client.send(keyed, HttpResponse.BodyHandlers.ofString());
+        assertThat(retried.statusCode()).as(retried.body()).isEqualTo(202);
+        assertThat(retried.headers().firstValue("Location")).isEqualTo(created.headers().firstValue("Location"));
         assertThat(sites.exists("delta")).isTrue();
+        sites.evict("delta");
+        assertThat(sites.find("delta").orElseThrow().searchEngines())
+                .isEqualTo(mx.quest.runway.site.SearchEngines.HIDDEN);
+        assertThat(activity.tail(50)).anyMatch(l -> l.contains("site.created-from-backup")
+                && l.contains("delta users=none searchEngines=hidden") && l.contains("via=api"));
         assertThat(send(token, "GET", "/__api/v1/app/uploads/" + again, null).statusCode())
                 .as("the upload is deleted once the job ends").isEqualTo(404);
         assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
                 "{\"siteId\":\"alpha\",\"uploadId\":\"u_x\",\"users\":\"none\"}"), 409, "site.exists");
         assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
                 "{\"siteId\":\"echo\",\"uploadId\":\"u_x\",\"users\":\"keep\"}"), 400, "backup.invalid-option");
+        assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
+                "{\"siteId\":\"echo\",\"uploadId\":\"u_x\",\"users\":\"none\",\"searchEngines\":\"keep\"}"),
+                400, "searchEngines");
         // the archive's accounts come with hashes someone chose: bringing them needs the credentials capability
         assertCode(send(token, "POST", "/__api/v1/app/sites/from-backup",
                 "{\"siteId\":\"echo\",\"uploadId\":\"u_x\",\"users\":\"replace\"}"), 403, "SET_CREDENTIALS");

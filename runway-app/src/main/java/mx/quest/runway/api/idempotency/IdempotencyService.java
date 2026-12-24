@@ -120,6 +120,9 @@ public class IdempotencyService {
             } catch (mx.quest.runway.ops.OperationException refused) {
                 throw ApiException.from(refused);   // an operation's refusal is stored like the API's own
             }
+        } catch (NotStored passing) {
+            release(file); // a refusal about a state that changes (an upload not complete yet): retry can succeed
+            throw passing.refusal();
         } catch (ApiException refused) {
             if (refused.status().is5xxServerError()) {
                 release(file);
@@ -136,6 +139,37 @@ public class IdempotencyService {
         write(file, new Entry(requestHash, now(), Entry.DONE, answer.getStatusCode().value(),
                 jobId == null ? JSON.writeValueAsString(answer.getBody()) : null, jobId));
         return answer;
+    }
+
+    /**
+     * Marks a refusal raised inside {@link #run}'s operation as one about state that can change before a retry (an
+     * upload not found or not complete yet): it is answered, but not kept under the key, so the same key retried once
+     * the state has changed runs the operation instead of replaying the refusal.
+     */
+    public static RuntimeException notStored(ApiException refusal) {
+        return new NotStored(refusal);
+    }
+
+    /** Runs {@code lookup} inside {@link #run}'s operation, its refusals {@linkplain #notStored not stored}. */
+    public static <T> T notStored(java.util.function.Supplier<T> lookup) {
+        try {
+            return lookup.get();
+        } catch (ApiException refusal) {
+            throw new NotStored(refusal);
+        }
+    }
+
+    private static final class NotStored extends RuntimeException {
+        private final ApiException refusal;
+
+        NotStored(ApiException refusal) {
+            super(refusal.getMessage(), refusal, false, false);
+            this.refusal = refusal;
+        }
+
+        ApiException refusal() {
+            return refusal;
+        }
     }
 
     private Optional<Entry> reserve(Path file, String requestHash) {

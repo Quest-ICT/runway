@@ -14,6 +14,7 @@ import java.util.List;
  * @param dryRun        nothing was changed
  * @param users         the accounts outcome
  * @param routing       the routing outcome
+ * @param searchEngines whether the site is hidden from search engines after the restore, and why
  * @param participants  each plugin's data in the archive, and what became of it
  * @param entries       how many files the archive holds
  * @param totalBytes    their uncompressed size
@@ -29,6 +30,8 @@ public record RestoreReport(
         @Schema(description = "Nothing was changed.") boolean dryRun,
         @Schema(description = "The accounts outcome.") UsersOutcome users,
         @Schema(description = "The routing outcome.") RoutingOutcome routing,
+        @Schema(description = "Whether the site is hidden from search engines after the restore, and why.")
+                SearchEnginesOutcome searchEngines,
         @Schema(description = "Each plugin's data in the archive, and what became of it.")
                 List<ParticipantOutcome> participants,
         @Schema(description = "How many files the archive holds.") int entries,
@@ -83,6 +86,22 @@ public record RestoreReport(
             hosts = List.copyOf(hosts);
             released = List.copyOf(released);
         }
+    }
+
+    /**
+     * @param mode    {@code from-backup} or {@code keep} for a restore; {@code from-backup} or {@code hidden} for a new
+     *                site
+     * @param archive what the archive records: {@code visible} or {@code hidden} ({@code visible} for an archive taken
+     *                before the setting existed)
+     * @param result  the site's setting after the restore: {@code visible} or {@code hidden}
+     */
+    public record SearchEnginesOutcome(
+            @Schema(description = "`from-backup` (the archive's setting) or `keep` (the site's own stays) for a "
+                    + "restore; `from-backup` or `hidden` (hidden whatever the archive says) for a new site.")
+            String mode,
+            @Schema(description = "What the archive records: `visible` or `hidden` (`visible` for an archive taken "
+                    + "before the setting existed).") String archive,
+            @Schema(description = "The site's setting after the restore: `visible` or `hidden`.") String result) {
     }
 
     /**

@@ -1,5 +1,6 @@
 package mx.quest.runway.api.sites;
 
+import mx.quest.runway.api.JsonPatch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -100,7 +101,7 @@ public class ApiSiteUsersController {
     }
 
     /** A new user. */
-    @Schema(description = "A new site user.")
+    @Schema(name = "SiteUserCreateBody", description = "A new site user.")
     public record CreateBody(
             @Schema(description = "The login name; free among the site's users and superadmins, ignoring case.")
             String username,
@@ -121,7 +122,8 @@ public class ApiSiteUsersController {
     @PostMapping(BASE)
     @Operation(summary = "Create a site user", description = "Creates a user with a password the caller chooses. "
             + "Needs `MANAGE_USERS` and `SET_SITE_CREDENTIALS`. Written to the site's audit log as `user.created`.")
-    @ApiResponse(responseCode = "201", description = "Created; the user and the custom roles assigned.")
+    @ApiResponse(responseCode = "201", description = "Created; the user and the custom roles assigned.",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = Created.class)))
     @ApiResponse(responseCode = "400", description = "`user.invalid-username`, `user.invalid-password`, "
             + "`user.invalid-tier`, `user.invalid-email`, `user.display-name-too-long`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
@@ -148,7 +150,7 @@ public class ApiSiteUsersController {
     }
 
     /** The documented shape of a change. */
-    @Schema(description = "A change to a site user. An absent field keeps its value.")
+    @Schema(name = "SiteUserEditDoc", description = "A change to a site user. An absent field keeps its value.")
     public record EditDoc(@Schema(description = "The name shown in the console; empty for the username.")
                           String displayName,
                           @Schema(description = "The recovery address; empty for none.") String email,
@@ -206,7 +208,8 @@ public class ApiSiteUsersController {
             + "nothing is generated or returned, and the user's open sessions end on their next request. Not the "
             + "token's issuer (`user.issuer-password`). Needs `MANAGE_USERS` and `SET_SITE_CREDENTIALS`, and the "
             + "user within reach. Written to the site's audit log as `user.password-reset`.")
-    @ApiResponse(responseCode = "200", description = "Set; the user.")
+    @ApiResponse(responseCode = "200", description = "Set; the user.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteUserView.class)))
     public ResponseEntity<?> resetPassword(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                            @Parameter(description = ID) @PathVariable String id,
                                            @RequestBody ApiSiteSuperadminsController.PasswordBody body,

@@ -154,7 +154,7 @@ class TenantAuditRecordingTest {
         mvc.perform(post("/__admin/plugins/gadgets/settings").session(admin()).with(csrf())
                         .param("greeting", "TopSecretGreeting"))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog).audit("acme", "admin", "plugin.settings-changed", "gadgets");
+        verify(siteLog).auditNow("acme", "admin", "plugin.settings-changed", "gadgets");
         assertTrue(allDetails().stream().noneMatch(d -> d.contains("TopSecretGreeting")));
     }
 

@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.sites.SiteOperations;
@@ -254,7 +255,7 @@ public class SitesController {
         try {
             // The base URL rides in the same dialog: absent (an older form) keeps it, blank means derived.
             sitesOps.setHosts(ConsoleCallers.platform(authentication), id, split(hosts),
-                    baseUrl == null ? SiteOperations.Patch.keep() : SiteOperations.Patch.of(baseUrl), Mode.APPLY);
+                    baseUrl == null ? Patch.keep() : Patch.of(baseUrl), Mode.APPLY);
             redirect.addFlashAttribute("flash", "Updated hosts for '" + id + "'.");
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
@@ -279,6 +280,12 @@ public class SitesController {
      * <p>{@code storage} is the site's own storage ceiling for its files ({@link SiteStorageCeilings}), in the same
      * form: a size, {@code 0} for no limit, blank for the platform default. It gates the next upload and never
      * deletes a file. Absent leaves it alone.
+     *
+     * <p>{@code searchEngines} is {@code visible} or {@code hidden} (a site hidden from search engines); absent leaves
+     * it alone, and a change is written to the activity log as {@code site.search-engines-changed}. The dialog also
+     * sends {@code searchEnginesWas}, the setting it was opened with: when the two are equal the person did not touch
+     * the choice and the setting is left alone, so saving a rename from a list loaded before someone else hid (or
+     * showed) the site does not undo that change.
      */
     @PostMapping("/{id}/edit")
     public String edit(@PathVariable String id, @RequestParam(required = false) String name,
@@ -286,6 +293,8 @@ public class SitesController {
                        @RequestParam(required = false) String locales,
                        @RequestParam(required = false) String quota,
                        @RequestParam(required = false) String storage,
+                       @RequestParam(required = false) String searchEngines,
+                       @RequestParam(required = false) String searchEnginesWas,
                        Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
@@ -298,17 +307,20 @@ public class SitesController {
             Long quotaBytes = quotaChanges ? parseQuota(quota) : null;
             Long storageBytes = storage != null ? parseCeiling(storage) : null;
             sitesOps.update(ConsoleCallers.platform(authentication), id, new SiteOperations.UpdateSite(
-                    SiteOperations.Patch.of(valid.name()),
-                    SiteOperations.Patch.of(valid.defaultLocale().toLanguageTag()),
-                    SiteOperations.Patch.of(valid.locales().stream().map(Locale::toLanguageTag).toList()),
-                    quotaChanges ? SiteOperations.Patch.of(quotaBytes) : SiteOperations.Patch.keep(),
-                    storage != null ? SiteOperations.Patch.of(storageBytes) : SiteOperations.Patch.keep()),
+                    Patch.of(valid.name()),
+                    Patch.of(valid.defaultLocale().toLanguageTag()),
+                    Patch.of(valid.locales().stream().map(Locale::toLanguageTag).toList()),
+                    quotaChanges ? Patch.of(quotaBytes) : Patch.keep(),
+                    storage != null ? Patch.of(storageBytes) : Patch.keep(),
+                    searchEnginesChanged(searchEngines, searchEnginesWas) ? Patch.of(searchEngines) : Patch.keep()),
                     Mode.APPLY);
             redirect.addFlashAttribute("flash", messages.getMessage("op.sites.edit.saved", new Object[] {id},
                     "Updated '" + id + "'.", LocaleContextHolder.getLocale()));
         } catch (SiteConfigInput.Invalid invalid) {
             redirect.addFlashAttribute("error", messages.getMessage(invalid.messageKey(), null,
                     invalid.getMessage(), LocaleContextHolder.getLocale()));
+        } catch (mx.quest.runway.ops.OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
         }
@@ -404,5 +416,11 @@ public class SitesController {
         return (!mx.quest.runway.site.SeedTemplateStore.DEFAULT_ID.equals(t)
                 && mx.quest.runway.storage.PathSafety.isSafeId(t)
                 && seedTemplates.templateExists(t)) ? t : null;
+    }
+
+    /** Whether the edit dialog's search-engines choice is a change the person made (see {@link #edit}). */
+    static boolean searchEnginesChanged(String searchEngines, String searchEnginesWas) {
+        return searchEngines != null && (searchEnginesWas == null
+                || !searchEngines.strip().equalsIgnoreCase(searchEnginesWas.strip()));
     }
 }

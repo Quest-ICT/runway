@@ -93,6 +93,22 @@ class ProtectionConfigTest {
             return java.util.Optional::empty;
         }
 
+        @Bean
+        mx.quest.runway.ops.OperationGuard operationGuard() {
+            // Host-provided at runtime; the operations bean only needs one to exist here.
+            return org.mockito.Mockito.mock(mx.quest.runway.ops.OperationGuard.class);
+        }
+
+        @Bean
+        mx.quest.runway.log.AppActivityLog appActivityLog() {
+            return org.mockito.Mockito.mock(mx.quest.runway.log.AppActivityLog.class);
+        }
+
+        @Bean
+        mx.quest.runway.log.SiteLogService siteLogService() {
+            return org.mockito.Mockito.mock(mx.quest.runway.log.SiteLogService.class);
+        }
+
         @Bean("operatorAwareMessageSource")
         org.springframework.context.MessageSource operatorAwareMessageSource() {
             // The console message source the Protection screen controllers inject (@Qualifier); host-provided at runtime.

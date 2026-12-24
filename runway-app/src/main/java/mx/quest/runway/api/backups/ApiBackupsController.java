@@ -115,7 +115,8 @@ public class ApiBackupsController {
             + "server, as a job; the job's report names the backup. Older stored backups are pruned by the retention "
             + "setting. Platform: `MANAGE_TENANCIES`, `RESTORE_SITES` or `DOWNLOAD_FULL_BACKUPS`. Site: "
             + "`MANAGE_BACKUPS`. Written to the log as `backup.saved`.")
-    @ApiResponse(responseCode = "202", description = "Queued; poll the job.")
+    @ApiResponse(responseCode = "202", description = "Queued; poll the job.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = JobView.class)))
     public ResponseEntity<?> create(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                     @Parameter(description = KEY) @RequestHeader(name = "Idempotency-Key",
                                             required = false) String key,
@@ -213,21 +214,28 @@ public class ApiBackupsController {
             @Schema(description = "Required of a platform token; ignored for a site token, whose restore always "
                     + "keeps the site's hosts, base URL, suspension and maintenance. `keep` (the site's hosts and base "
                     + "URL stay) or `archive` (the archive's, less hosts another site answers on now).")
-            String routing) {
+            String routing,
+            @Schema(description = "Whether the restored site is hidden from search engines: `from-backup` (the "
+                    + "default: as the archive records it, visible for an archive taken before the setting existed) "
+                    + "or `keep` (the site's setting before the restore stays, whatever the archive says; for a "
+                    + "production archive restored onto a staging copy that must stay hidden).",
+                    allowableValues = {"from-backup", "keep"}) String searchEngines) {
     }
 
     @PostMapping({ApiPaths.APP + "/sites/{siteId}/restore", ApiPaths.SITES + "/{siteId}/restore"})
     @Operation(summary = "Restore a site", description = "Replaces the site with an archive of it, as a job whose "
-            + "report says what became of the accounts, the routing and each plugin's data. **Replaces the whole "
+            + "report says what became of the accounts, the routing, the search-engines setting and each plugin's "
+            + "data. **Replaces the whole "
             + "site; only a backup taken before brings the current state back.** An archive of another site is "
             + "refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read "
             + "once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`. Site: "
             + "`RESTORE_SITE`. Written to the log as `site.restored` with the choices.")
-    @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.")
+    @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = JobView.class)))
     @ApiResponse(responseCode = "200", description = "Dry run: the restore report, nothing changed.",
             content = @Content(schema = @Schema(implementation = RestoreReport.class)))
     @ApiResponse(responseCode = "400", description = "`backup.invalid-option`: `users` or `routing` missing or "
-            + "unknown, or not exactly one source.", content = @Content(mediaType = PROBLEM,
+            + "unknown, `searchEngines` unknown, or not exactly one source.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`backup.site-mismatch` (dry run; a job fails with it).",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
@@ -241,35 +249,48 @@ public class ApiBackupsController {
                                      Authentication authentication, HttpServletRequest request) {
         Caller.Token caller = caller(authentication);
         Mode mode = Mode.of(dryRun);
-        Path upload = body.uploadId() == null || body.uploadId().isBlank() ? null
-                : uploads.consume(caller.principal().tokenId(), realm(caller), caller.siteId(), body.uploadId(),
-                "backup");
-        BackupOperations.Source source = new BackupOperations.Source(
-                body.backup() == null || body.backup().isBlank() ? null : body.backup(), upload);
-        operations.checkRestore(caller, siteId, source, body.users(), body.routing());
         if (!mode.applies()) {
-            return ResponseEntity.ok(operations.restore(caller, siteId, source, body.users(), body.routing(), mode));
+            BackupOperations.Source source = restoreSource(caller, body);
+            operations.checkRestore(caller, siteId, source, body.users(), body.routing(), body.searchEngines());
+            return ResponseEntity.ok(operations.restore(caller, siteId, source, body.users(), body.routing(),
+                    body.searchEngines(), mode));
         }
         String permission = caller.realm() == Realm.TENANT ? Permissions.RESTORE_SITE.key()
                 : Permissions.RESTORE_SITES.key();
+        // The upload is looked up inside the idempotent step: the job deletes it when it ends, so a retry with the
+        // same key must replay the first answer instead of finding the upload gone.
         return idempotency.run(caller.principal().tokenId(), "POST", RequestPaths.normalized(request), key,
-                body, () -> accepted(jobs.submit("site.restore", realm(caller), siteId, caller.principal().tokenId(),
+                body, () -> {
+                    BackupOperations.Source source = IdempotencyService.notStored(() -> restoreSource(caller, body));
+                    operations.checkRestore(caller, siteId, source, body.users(), body.routing(),
+                            body.searchEngines());
+                    return accepted(jobs.submit("site.restore", realm(caller), siteId, caller.principal().tokenId(),
                         permission, ApiJobScheduler.Lane.site(siteId), id -> {
                             try {
                                 return map(operations.restore(caller, siteId, source, body.users(), body.routing(),
-                                        Mode.APPLY));
+                                        body.searchEngines(), Mode.APPLY));
                             } finally {
                                 if (body.uploadId() != null && !body.uploadId().isBlank()) {
                                     uploads.delete(body.uploadId());
                                 }
                             }
-                        })));
+                        }));
+                });
+    }
+
+    /** The restore's source: a stored backup by name, or this token's completed upload of kind {@code backup}. */
+    private BackupOperations.Source restoreSource(Caller.Token caller, RestoreBody body) {
+        Path upload = body.uploadId() == null || body.uploadId().isBlank() ? null
+                : uploads.consume(caller.principal().tokenId(), realm(caller), caller.siteId(), body.uploadId(),
+                "backup");
+        return new BackupOperations.Source(body.backup() == null || body.backup().isBlank() ? null : body.backup(),
+                upload);
     }
 
     // ---- create from a backup ------------------------------------------------------------------------------
 
     /** A create-from-backup request. */
-    @Schema(description = "A new site from an uploaded backup.")
+    @Schema(name = "SiteFromBackupBody", description = "A new site from an uploaded backup.")
     public record CreateBody(
             @Schema(description = "The new site's id: lowercase letters, digits and '-'.") String siteId,
             @Schema(description = "Its display name; the archive's when absent.") String name,
@@ -278,7 +299,11 @@ public class ApiBackupsController {
             @Schema(description = "A completed upload of kind `backup`; deleted once the job ends.") String uploadId,
             @Schema(description = "Required. `replace` (the archive's accounts, as they were), `disable` (each "
                     + "disabled until enabled) or `none` (no accounts; its superadmins still reach it).",
-                    requiredMode = Schema.RequiredMode.REQUIRED) String users) {
+                    requiredMode = Schema.RequiredMode.REQUIRED) String users,
+            @Schema(description = "`from-backup` (the default: the new site is visible or hidden as the archive "
+                    + "records it) or `hidden` (the new site starts hidden from search engines whatever the archive "
+                    + "says, for a staging copy of a public site).", allowableValues = {"from-backup", "hidden"})
+            String searchEngines) {
     }
 
     @PostMapping(ApiPaths.APP + "/sites/from-backup")
@@ -287,7 +312,8 @@ public class ApiBackupsController {
             + "routing is not used: the site answers on `hosts`. With `dryRun=true` nothing is created and the report "
             + "answers at once. Needs `CREATE_SITES`, and `SET_CREDENTIALS` unless `users` is `none` (the archive's "
             + "accounts arrive with its password hashes). Written to the activity log as `site.created-from-backup`.")
-    @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.")
+    @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = JobView.class)))
     @ApiResponse(responseCode = "200", description = "Dry run: the report, nothing created.",
             content = @Content(schema = @Schema(implementation = RestoreReport.class)))
     @ApiResponse(responseCode = "409", description = "`site.exists`, `site.host-taken`.", content = @Content(
@@ -300,24 +326,32 @@ public class ApiBackupsController {
                                               Authentication authentication, HttpServletRequest request) {
         Caller.Token caller = caller(authentication);
         Mode mode = Mode.of(dryRun);
-        operations.checkCreateFromBackup(caller, body.siteId(), body.hosts(), body.users());
-        Path upload = uploads.consume(caller.principal().tokenId(), "platform", null, body.uploadId(), "backup");
-        String siteId = body.siteId().trim();
+        String siteId = body.siteId() == null ? "" : body.siteId().trim();
         if (!mode.applies()) {
+            operations.checkCreateFromBackup(caller, body.siteId(), body.hosts(), body.users());
+            BackupOperations.newSiteSearchEnginesChoice(body.searchEngines());
+            Path upload = uploads.consume(caller.principal().tokenId(), "platform", null, body.uploadId(), "backup");
             return ResponseEntity.ok(operations.createFromBackup(caller, siteId, body.name(), body.hosts(), upload,
-                    body.users(), mode));
+                    body.users(), body.searchEngines(), mode));
         }
+        // Checked and looked up inside the idempotent step, as a restore's upload (see restore).
         return idempotency.run(caller.principal().tokenId(), "POST", RequestPaths.normalized(request), key,
-                body, () -> accepted(jobs.submit("site.create-from-backup", "platform", siteId,
+                body, () -> {
+                    operations.checkCreateFromBackup(caller, body.siteId(), body.hosts(), body.users());
+                    BackupOperations.newSiteSearchEnginesChoice(body.searchEngines());
+                    Path upload = IdempotencyService.notStored(() -> uploads.consume(caller.principal().tokenId(),
+                            "platform", null, body.uploadId(), "backup"));
+                    return accepted(jobs.submit("site.create-from-backup", "platform", siteId,
                         caller.principal().tokenId(), Permissions.CREATE_SITES.key(),
                         ApiJobScheduler.Lane.site(siteId), id -> {
                             try {
                                 return map(operations.createFromBackup(caller, siteId, body.name(), body.hosts(),
-                                        upload, body.users(), Mode.APPLY));
+                                        upload, body.users(), body.searchEngines(), Mode.APPLY));
                             } finally {
                                 uploads.delete(body.uploadId());
                             }
-                        })));
+                        }));
+                });
     }
 
     // ---- helpers -------------------------------------------------------------------------------------------

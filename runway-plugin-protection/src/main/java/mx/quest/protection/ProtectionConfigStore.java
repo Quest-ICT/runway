@@ -3,7 +3,9 @@ package mx.quest.protection;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.crypto.SecretCipher;
 import mx.quest.runway.security.ProtectionScope;
 import mx.quest.runway.storage.StorageLayout;
@@ -31,6 +33,10 @@ import org.slf4j.LoggerFactory;
  *       ({@code ENC(...)}) with {@link SecretCipher} before it touches disk.</li>
  * </ul>
  *
+ * <p><b>One writer at a time.</b> Every write of a scope runs under that scope's lock (one for the application,
+ * one per site), and {@link #updateApp} and {@link #updatePerSite} read, change and write inside it, so two partial
+ * changes made at the same moment both survive instead of the second silently undoing the first.
+ *
  * <p><b>Fail-safe.</b> A missing file, an unresolvable site, a decryption/IO/parse fault — any of these degrades
  * to {@link ProtectionSettings#defaults()} and logs, never throwing out of {@link #resolve}: a store fault must
  * never lock every user out or 500 a login. The stored captcha secret is decrypted into the returned settings so
@@ -54,6 +60,12 @@ public class ProtectionConfigStore {
      * reflects a save with no restart. Holds the decrypted (plaintext-secret) form the verifier consumes.
      */
     private final AtomicReference<ProtectionSettings> appSnapshot = new AtomicReference<>();
+
+    /** Held by every write of the application scope. */
+    private final Object appLock = new Object();
+
+    /** One lock per site, held by every write of that site's file. */
+    private final ConcurrentHashMap<String, Object> siteLocks = new ConcurrentHashMap<>();
 
     public ProtectionConfigStore(ProtectionProperties appProperties, StorageLayout layout, YamlStore yaml,
                                  SecretCipher cipher) {
@@ -99,12 +111,57 @@ public class ProtectionConfigStore {
      * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
      */
     public void saveApp(ProtectionSettings settings) throws IOException {
-        StoredProtection stored = toStored(settings);
-        yaml.write(appConfigFile(), stored);
-        // Swap the live snapshot to the freshly-saved settings (secret back as plaintext for the verifier).
-        appSnapshot.set(stored.toSettings(this::decryptQuietly));
-        log.info("saved app protection config ({} captcha secret)",
-                stored.getCaptcha().getSecretKey().isBlank() ? "no" : "encrypted");
+        synchronized (appLock) {
+            StoredProtection stored = toStored(settings);
+            yaml.write(appConfigFile(), stored);
+            // Swap the live snapshot to the freshly-saved settings (secret back as plaintext for the verifier).
+            appSnapshot.set(stored.toSettings(this::decryptQuietly));
+            log.info("saved app protection config ({} captcha secret)",
+                    stored.getCaptcha().getSecretKey().isBlank() ? "no" : "encrypted");
+        }
+    }
+
+    /**
+     * Changes the app-scope settings atomically: {@code change} receives the settings in force and returns the new
+     * ones, which are saved as {@link #saveApp} saves them, all under the app scope's lock. A refusal thrown by
+     * {@code change} leaves everything as it was.
+     *
+     * @return the settings before and after the change
+     * @throws IOException           if the file cannot be written
+     * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
+     */
+    public Update updateApp(UnaryOperator<ProtectionSettings> change) throws IOException {
+        synchronized (appLock) {
+            ProtectionSettings before = appSettings();
+            ProtectionSettings after = change.apply(before);
+            saveApp(after);
+            return new Update(before, after);
+        }
+    }
+
+    /**
+     * Changes a site's settings atomically, as {@link #updateApp} does for the app scope, under that site's lock.
+     *
+     * @return the settings before and after the change
+     * @throws IOException           if the file cannot be written
+     * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
+     */
+    public Update updatePerSite(String siteId, UnaryOperator<ProtectionSettings> change) throws IOException {
+        synchronized (siteLock(siteId)) {
+            ProtectionSettings before = perSiteSettings(siteId);
+            ProtectionSettings after = change.apply(before);
+            savePerSite(siteId, after);
+            return new Update(before, after);
+        }
+    }
+
+    /**
+     * An applied change.
+     *
+     * @param before the settings in force before it
+     * @param after  the settings it saved
+     */
+    public record Update(ProtectionSettings before, ProtectionSettings after) {
     }
 
     /**
@@ -129,11 +186,13 @@ public class ProtectionConfigStore {
      * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
      */
     public void savePerSite(String siteId, ProtectionSettings settings) throws IOException {
-        StoredSiteProtection stored = toStoredSite(settings);
-        Path file = layout.sitePluginConfigFile(siteId, "protection"); // traversal-safe
-        yaml.write(file, stored);
-        log.info("saved per-site protection config for site '{}' ({} captcha secret)",
-                siteId, stored.getCaptcha().getSecretKey().isBlank() ? "no" : "encrypted");
+        synchronized (siteLock(siteId)) {
+            StoredSiteProtection stored = toStoredSite(settings);
+            Path file = layout.sitePluginConfigFile(siteId, "protection"); // traversal-safe
+            yaml.write(file, stored);
+            log.info("saved per-site protection config for site '{}' ({} captcha secret)",
+                    siteId, stored.getCaptcha().getSecretKey().isBlank() ? "no" : "encrypted");
+        }
     }
 
     /**
@@ -155,18 +214,25 @@ public class ProtectionConfigStore {
      * @throws IOException if the file cannot be rewritten
      */
     public boolean disableSiteCaptcha(String siteId) throws IOException {
-        StoredSiteProtection stored = readPerSite(siteId).orElse(null);
-        if (stored == null || stored.getCaptcha() == null || !stored.getCaptcha().isEnabled()) {
-            return false;
+        synchronized (siteLock(siteId)) {
+            StoredSiteProtection stored = readPerSite(siteId).orElse(null);
+            if (stored == null || stored.getCaptcha() == null || !stored.getCaptcha().isEnabled()) {
+                return false;
+            }
+            StoredProtection.StoredCaptcha c = stored.getCaptcha();
+            // Rebuild with enabled=false, carrying the ENC(...) secret through untouched — no decrypt/encrypt
+            // round-trip, so a rescue works even when no encryption key is configured.
+            stored.setCaptcha(new StoredProtection.StoredCaptcha(false, c.getProvider(), c.getSiteKey(),
+                    c.getSecretKey(), c.getScoreThreshold()));
+            yaml.write(layout.sitePluginConfigFile(siteId, "protection"), stored); // traversal-safe
+            log.info("app operator disabled login CAPTCHA for site '{}' (keys preserved)", siteId);
+            return true;
         }
-        StoredProtection.StoredCaptcha c = stored.getCaptcha();
-        // Rebuild with enabled=false, carrying the ENC(...) secret through untouched — no decrypt/encrypt round-trip,
-        // so a rescue works even when no encryption key is configured.
-        stored.setCaptcha(new StoredProtection.StoredCaptcha(false, c.getProvider(), c.getSiteKey(),
-                c.getSecretKey(), c.getScoreThreshold()));
-        yaml.write(layout.sitePluginConfigFile(siteId, "protection"), stored); // traversal-safe
-        log.info("app operator disabled login CAPTCHA for site '{}' (keys preserved)", siteId);
-        return true;
+    }
+
+    /** The lock of a site's file; a {@code null} id shares one lock (its save is refused by the layout anyway). */
+    private Object siteLock(String siteId) {
+        return siteLocks.computeIfAbsent(siteId == null ? "" : siteId, id -> new Object());
     }
 
     /** Whether the captcha secret can be stored (an encryption key is configured); false ⇒ the screen must warn. */

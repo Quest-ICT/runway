@@ -36,19 +36,38 @@ import mx.quest.runway.spi.model.Realm;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
+import java.util.concurrent.atomic.AtomicInteger;
+import mx.quest.runway.wizard.Restarter;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * The System group over HTTP on the loopback listener: about, health, dashboard
- * and the template-cache clear, each checked by the operation itself, and the operation layer's realm guard, audit
+ * The System group over HTTP on the loopback listener: about, health, dashboard,
+ * the template-cache clear and the restart (with a counting restarter), each checked by the operation itself, and the operation layer's realm guard, audit
  * actor and dry run.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(ApiSystemEndToEndTest.StubRestarter.class)
 class ApiSystemEndToEndTest {
+
+    /** Counts restarts instead of exiting the test JVM. */
+    @TestConfiguration
+    static class StubRestarter {
+        static final AtomicInteger CALLS = new AtomicInteger();
+
+        @Bean
+        @Primary
+        Restarter stubRestarter() {
+            return CALLS::incrementAndGet;
+        }
+    }
 
     private static final String PW = "Secret-Pass-7";
 
@@ -197,7 +216,8 @@ class ApiSystemEndToEndTest {
                 .orElseThrow());
         Caller person = Caller.person(siteAdmin, "acme");
         for (Runnable call : List.<Runnable>of(() -> system.about(person), () -> system.health(person),
-                () -> system.dashboard(person), () -> system.clearTemplateCache(person, Mode.APPLY))) {
+                () -> system.dashboard(person), () -> system.clearTemplateCache(person, Mode.APPLY),
+                () -> system.restart(person, Mode.APPLY))) {
             assertThatThrownBy(call::run).isInstanceOf(OperationException.class)
                     .hasFieldOrPropertyWithValue("code", "auth.wrong-realm")
                     .hasFieldOrPropertyWithValue("kind", OperationException.Kind.FORBIDDEN);
@@ -216,7 +236,96 @@ class ApiSystemEndToEndTest {
                 && line.contains("root") && !line.contains("via=api"));
     }
 
+    @Test
+    void aRestartNeedsItsOwnCapability() throws Exception {
+        int before = StubRestarter.CALLS.get();
+        HttpResponse<String> refused = post(token("restart-blind", Set.of("CONFIGURE_PLATFORM", "MANAGE_PLUGINS")),
+                "/__api/v1/app/restart", null);
+        assertThat(refused.statusCode()).isEqualTo(403);
+        assertThat(refused.body()).contains("auth.forbidden", "RESTART");
+        assertThat(refused.headers().firstValue("Location")).as("refused before any job is queued").isEmpty();
+        HttpResponse<String> dryRefused = post(token("restart-dry-blind", Set.of("VIEW_AUDIT")),
+                "/__api/v1/app/restart?dryRun=true", null);
+        assertThat(dryRefused.statusCode()).isEqualTo(403);
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before);
+    }
+
+    @Test
+    void aRestartIsAJobThatAsksForTheRelaunchOnceAndIsAudited() throws Exception {
+        ApiTokenService.Issued issued = issue("restarter", Set.of("RESTART"));
+        int before = StubRestarter.CALLS.get();
+        HttpResponse<String> queued = post(issued.token(), "/__api/v1/app/restart", null);
+        assertThat(queued.statusCode()).isEqualTo(202);
+        String location = queued.headers().firstValue("Location").orElseThrow();
+        assertThat(location).startsWith("/__api/v1/app/jobs/j_");
+        assertThat(queued.body()).contains("\"operation\":\"platform.restart\"");
+
+        String job = awaitJob(issued.token(), location);
+        assertThat(job).contains("\"state\":\"succeeded\"", "\"restarting\":true", "\"startedAt\":",
+                "\"node\":");
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before + 1);
+        String actor = "api:" + issued.record().id();
+        assertThat(activity.tail(50)).anyMatch(line -> line.contains(SystemOperations.RESTART_REQUESTED)
+                && line.contains(actor) && line.contains("via=api token=restarter issuer=app-master"));
+    }
+
+    @Test
+    void aRestartDryRunAnswersAtOnceAndNeitherRestartsNorAudits() throws Exception {
+        ApiTokenService.Issued issued = issue("restart-dry", Set.of("RESTART"));
+        int before = StubRestarter.CALLS.get();
+        HttpResponse<String> dry = post(issued.token(), "/__api/v1/app/restart?dryRun=true", null);
+        assertThat(dry.statusCode()).isEqualTo(200);
+        assertThat(dry.body()).contains("\"restarting\":false", "\"startedAt\":");
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before);
+        String actor = "api:" + issued.record().id();
+        assertThat(activity.tail(200)).noneMatch(line -> line.contains(actor));
+    }
+
+    @Test
+    void aRestartRetriedWithItsKeyQueuesOneJob() throws Exception {
+        ApiTokenService.Issued issued = issue("restart-retry", Set.of("RESTART"));
+        int before = StubRestarter.CALLS.get();
+        String key = UUID.randomUUID().toString();
+        HttpResponse<String> first = post(issued.token(), "/__api/v1/app/restart", key);
+        HttpResponse<String> again = post(issued.token(), "/__api/v1/app/restart", key);
+        assertThat(first.statusCode()).isEqualTo(202);
+        assertThat(again.statusCode()).isEqualTo(202);
+        assertThat(again.headers().firstValue("Idempotent-Replayed")).contains("true");
+        assertThat(again.headers().firstValue("Location")).isEqualTo(first.headers().firstValue("Location"));
+        awaitJob(issued.token(), first.headers().firstValue("Location").orElseThrow());
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void onlyTheMasterOrAWildcardPersonMayRestart() {
+        RunwayUserDetails operator = new RunwayUserDetails(appUsers.findByPrincipalId("app-op").orElseThrow());
+        int before = StubRestarter.CALLS.get();
+        assertThatThrownBy(() -> system.restart(Caller.person(operator, null), Mode.APPLY))
+                .isInstanceOf(OperationException.class).hasFieldOrPropertyWithValue("code", "auth.forbidden");
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before);
+
+        RunwayUserDetails master = new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow());
+        assertThat(system.restart(Caller.person(master, null), Mode.APPLY).restarting()).isTrue();
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before + 1);
+        assertThat(activity.tail(20)).anyMatch(line -> line.contains(SystemOperations.RESTART_REQUESTED)
+                && line.contains("root") && !line.contains("via=api"));
+    }
+
     // --- helpers ---
+
+    /** Polls a job until it ends; returns its last record. */
+    private String awaitJob(String token, String location) throws Exception {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        while (true) {
+            HttpResponse<String> job = get(token, location);
+            assertThat(job.statusCode()).isEqualTo(200);
+            if (!job.body().contains("\"state\":\"queued\"") && !job.body().contains("\"state\":\"running\"")) {
+                return job.body();
+            }
+            assertThat(System.nanoTime()).as("job still running: " + job.body()).isLessThan(deadline);
+            Thread.sleep(50);
+        }
+    }
 
     private ApiTokenService.Issued issue(String name, Set<String> keys) {
         RunwayUserDetails master = new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow());

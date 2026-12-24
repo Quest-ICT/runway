@@ -222,9 +222,12 @@ class AppUserEditSuspendTest {
         assertEquals(Set.of(Roles.SYSTEM_SUPERADMIN), pin.roles(), "still the superadmin");
 
         mvc.perform(post("/__app/users/app-master/edit").session(login("admin")).with(csrf())
-                        .param("displayName", "The Root").param("email", "root@example.com"))
+                        .param("displayName", "The Root"))
                 .andExpect(flash().attribute("flash", "Updated user \"admin\"."));
-        assertEquals("The Root", user("app-master").displayName(), "the pin's profile is editable");
+        assertEquals("The Root", user("app-master").displayName(), "the pin's display name is editable");
+        mvc.perform(post("/__app/users/app-master/edit").session(login("admin")).with(csrf())
+                        .param("displayName", "The Root").param("email", "root@example.com"))
+                .andExpect(flash().attribute("error", org.hamcrest.Matchers.containsString("on its own Account screen")));
         mvc.perform(get("/__app").session(login("admin"))).andExpect(status().isOk());
     }
 

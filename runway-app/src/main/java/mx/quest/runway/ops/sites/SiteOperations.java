@@ -19,10 +19,12 @@ import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.TenantProvisioning;
 import mx.quest.runway.security.User;
+import mx.quest.runway.site.SearchEngines;
 import mx.quest.runway.site.SeedTemplateStore;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteBaseUrl;
@@ -123,7 +125,7 @@ public class SiteOperations {
         if (!mode.applies()) {
             return new SiteView(id, config.name(), hosts, null, config.defaultLocale().toLanguageTag(),
                     config.locales().stream().map(Locale::toLanguageTag).toList(), "ACTIVE", false, List.of(username),
-                    false, null, null, false);
+                    false, null, null, false, SearchEngines.VISIBLE.key());
         }
         try {
             lifecycle.create(id, config.name(), hosts, config.defaultLocale(), config.locales(), template);
@@ -178,7 +180,8 @@ public class SiteOperations {
     // ---- update --------------------------------------------------------------------------------------------
 
     /**
-     * Changes a site's name, languages, monthly bandwidth cap and storage ceiling. Each field of {@code in} that is
+     * Changes a site's name, languages, monthly bandwidth cap, storage ceiling and whether search engines are asked
+     * to index it. Each field of {@code in} that is
      * not {@linkplain Patch#set() set} keeps its value. A cap or ceiling of {@code null} restores the platform
      * default; {@code 0} means none. A cap the server's configuration sets for the site cannot be changed here
      * ({@code site.quota-host-set}). Needs {@code MANAGE_TENANCIES}.
@@ -200,11 +203,18 @@ public class SiteOperations {
             throw new OperationException(Kind.CONFLICT, "site.quota-host-set", "The server's configuration sets this "
                     + "site's bandwidth cap, so it cannot be changed here.", "bandwidthQuotaBytes", Map.of());
         }
+        SearchEngines searchEngines = in.searchEngines() == null || !in.searchEngines().set() ? site.searchEngines()
+                : SiteSearchEngineOperations.parse(in.searchEngines().value());
         if (!mode.applies()) {
-            return view(site.withConfig(config.name(), config.defaultLocale(), config.locales()),
-                    platform.get().defaultSite().orElse(null));
+            return view(site.withConfig(config.name(), config.defaultLocale(), config.locales())
+                    .withSearchEngines(searchEngines), platform.get().defaultSite().orElse(null));
         }
         lifecycle.updateConfig(site.id(), config.name(), config.defaultLocale(), config.locales());
+        if (searchEngines != site.searchEngines()) {
+            lifecycle.updateSearchEngines(site.id(), searchEngines);
+            activity.record(caller.auditActor(), SiteSearchEngineOperations.AUDIT,
+                    caller.withAuditDetail(site.id() + " (" + searchEngines.key() + ")"));
+        }
         if (in.storageCeilingBytes().set()) {
             AtomicBoolean changed = new AtomicBoolean();
             platform.update(current -> {
@@ -250,27 +260,16 @@ public class SiteOperations {
      *                            platform default
      * @param storageCeilingBytes the storage ceiling for the site's files in bytes, {@code 0} for none,
      *                            {@code null} for the platform default
+     * @param searchEngines       {@code visible} or {@code hidden}
      */
     public record UpdateSite(Patch<String> name, Patch<String> defaultLocale, Patch<List<String>> locales,
-                             Patch<Long> bandwidthQuotaBytes, Patch<Long> storageCeilingBytes) {
-    }
+                             Patch<Long> bandwidthQuotaBytes, Patch<Long> storageCeilingBytes,
+                             Patch<String> searchEngines) {
 
-    /**
-     * One field of a partial change: unset (keep), or set to a value that may be {@code null}.
-     *
-     * @param set   whether the change names this field
-     * @param value the new value when set
-     */
-    public record Patch<T>(boolean set, T value) {
-        private static final Patch<?> KEEP = new Patch<>(false, null);
-
-        @SuppressWarnings("unchecked")
-        public static <T> Patch<T> keep() {
-            return (Patch<T>) KEEP;
-        }
-
-        public static <T> Patch<T> of(T value) {
-            return new Patch<>(true, value);
+        /** A change that leaves the search-engines setting as it is. */
+        public UpdateSite(Patch<String> name, Patch<String> defaultLocale, Patch<List<String>> locales,
+                          Patch<Long> bandwidthQuotaBytes, Patch<Long> storageCeilingBytes) {
+            this(name, defaultLocale, locales, bandwidthQuotaBytes, storageCeilingBytes, Patch.keep());
         }
     }
 
@@ -469,7 +468,8 @@ public class SiteOperations {
         if (!mode.applies()) {
             return new SiteView(demo.id(), demo.name(), normalized, null, demo.defaultLocaleOrEnglish().toLanguageTag(),
                     demo.localeList().stream().map(Locale::toLanguageTag).toList(), "ACTIVE", false,
-                    List.of(username), false, null, null, makeDefault || demo.defaultSite());
+                    List.of(username), false, null, null, makeDefault || demo.defaultSite(),
+                    SearchEngines.VISIBLE.key());
         }
         DemoSiteInstaller.Outcome outcome = demos.install(demo.id(), normalized, username, password, makeDefault);
         if (outcome == DemoSiteInstaller.Outcome.ALREADY_EXISTS) {
@@ -498,6 +498,7 @@ public class SiteOperations {
      * @param bandwidthQuota its monthly bandwidth cap, or {@code null} in a dry run
      * @param storageCeiling its storage ceiling, or {@code null} in a dry run
      * @param defaultSite   it is the default site
+     * @param searchEngines {@code visible} or {@code hidden}
      */
     public record SiteView(
             @Schema(description = "The site id.") String id,
@@ -513,11 +514,14 @@ public class SiteOperations {
             @Schema(description = "Its login CAPTCHA is switched on.") boolean captcha,
             @Schema(description = "Its monthly bandwidth cap, or `null` in a dry run.") Limit bandwidthQuota,
             @Schema(description = "Its storage ceiling, or `null` in a dry run.") Limit storageCeiling,
-            @Schema(description = "It is the default site.") boolean defaultSite) {
+            @Schema(description = "It is the default site.") boolean defaultSite,
+            @Schema(description = "`visible` (search engines may index it) or `hidden` (every response asks them not "
+                    + "to, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key answer 404).")
+                    String searchEngines) {
 
         SiteView withCaptcha(boolean on) {
             return new SiteView(id, name, hosts, baseUrl, defaultLocale, locales, status, maintenance, superadmins,
-                    on, bandwidthQuota, storageCeiling, defaultSite);
+                    on, bandwidthQuota, storageCeiling, defaultSite, searchEngines);
         }
     }
 
@@ -549,7 +553,7 @@ public class SiteOperations {
                 site.locales().stream().map(Locale::toLanguageTag).toList(), site.status().name(),
                 site.maintenance(), admins, protection.captchaEnabled(site.id()),
                 new Limit(quota.bytes(), quota.source().name()), new Limit(ceiling.bytes(), ceiling.source().name()),
-                site.id().equals(defaultSite));
+                site.id().equals(defaultSite), site.searchEngines().key());
     }
 
     private void requireReader(Caller caller) {

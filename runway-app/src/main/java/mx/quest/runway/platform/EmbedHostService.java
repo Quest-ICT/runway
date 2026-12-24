@@ -94,6 +94,17 @@ public class EmbedHostService {
         return host;
     }
 
+    /**
+     * The entry {@link #save} would store, checked against the approved list as it is now, writing nothing: a dry run.
+     *
+     * @throws Invalid naming the first rule the entry breaks
+     */
+    public EmbedHost check(String id, String label, String source, List<String> directives) {
+        EmbedHost host = validate(id, label, source, directives);
+        merged(platform.get().embedHosts(), host);
+        return host;
+    }
+
     private static List<EmbedHost> merged(List<EmbedHost> approved, EmbedHost host) {
         List<EmbedHost> next = new ArrayList<>();
         boolean replaced = false;

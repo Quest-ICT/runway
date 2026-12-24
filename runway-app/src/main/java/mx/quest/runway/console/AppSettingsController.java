@@ -1,18 +1,11 @@
 package mx.quest.runway.console;
 
 import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.platform.PlatformSettingsOperations;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.system.SystemOperations;
-import jakarta.mail.MessagingException;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
-import mx.quest.runway.crypto.SecretCipher;
-import mx.quest.runway.log.AppActivityLog;
-import mx.quest.runway.mail.OAuth2TokenClient;
-import mx.quest.runway.mail.PlatformMailer;
 import mx.quest.runway.platform.HostSettings;
 import mx.quest.runway.platform.PlatformSettings;
 import mx.quest.runway.platform.PlatformSettingsStore;
@@ -34,7 +27,8 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 /**
  * The application-realm <b>Settings</b> screen ({@code /__app/settings}) — platform-wide operator settings
  * held in {@code external/platform.yml} ({@link PlatformSettingsStore}), not per-tenant and outside every
- * tenant folder. A <b>platform</b> operation, gated to the master/wildcard admin via {@link PlatformAuthority}.
+ * tenant folder. Saving and the mail test go through {@link PlatformSettingsOperations}, which the admin API calls
+ * too and which holds the rules below (validation, the secret-follows-its-server rule, the activity line). A <b>platform</b> operation, gated to the master/wildcard admin via {@link PlatformAuthority}.
  *
  * <p>The settings:
  * <ul>
@@ -65,21 +59,19 @@ public class AppSettingsController {
     private final RunwaySecurityProperties security;
     private final PlatformAuthority platformAuthority;
     private final CompressionFilter compression;
-    private final SecretCipher cipher;
-    private final PlatformMailer mailer;
-    private final AppActivityLog activity;
+    private final PlatformSettingsOperations settings;
     private final SystemOperations system;
     private final MessageSource messages;
     private final HostSettings host;
 
-    private static final String COMPRESSION_ENABLED = "runway.compression.enabled";
-    private static final String BROTLI_ENABLED = "runway.compression.brotli.enabled";
-    private static final String GZIP_ENABLED = "runway.compression.gzip.enabled";
+    private static final String COMPRESSION_ENABLED = PlatformSettingsOperations.COMPRESSION_ENABLED;
+    private static final String BROTLI_ENABLED = PlatformSettingsOperations.BROTLI_ENABLED;
+    private static final String GZIP_ENABLED = PlatformSettingsOperations.GZIP_ENABLED;
 
     public AppSettingsController(PlatformSettingsStore platform, SiteStore sites,
                                  RunwaySecurityProperties security, PlatformAuthority platformAuthority,
-                                 CompressionFilter compression, SecretCipher cipher, PlatformMailer mailer,
-                                 AppActivityLog activity, SystemOperations system,
+                                 CompressionFilter compression, PlatformSettingsOperations settings,
+                                 SystemOperations system,
                                  @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                  HostSettings host) {
         this.host = host;
@@ -90,9 +82,7 @@ public class AppSettingsController {
         this.security = security;
         this.platformAuthority = platformAuthority;
         this.compression = compression;
-        this.cipher = cipher;
-        this.mailer = mailer;
-        this.activity = activity;
+        this.settings = settings;
     }
 
     @GetMapping("/__app/settings")
@@ -127,85 +117,50 @@ public class AppSettingsController {
                        Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            String site = normalize(defaultSiteId);
-            String strength = normalize(passwordStrength);
-            if (strength != null) {
-                // Validate against the enum so a bad value never reaches the encoder factory at startup.
-                PasswordStrength.valueOf(strength.toUpperCase(Locale.ROOT));
-                strength = strength.toUpperCase(Locale.ROOT);
-            }
-            String level = strength;
-            List<String> cleared = new ArrayList<>();
-            AtomicReference<PlatformSettings> before = new AtomicReference<>();
-            AtomicReference<PlatformSettings> after = new AtomicReference<>();
-            // A checkbox submits nothing when unchecked (→ the false default) and its value when checked; so the
-            // three compression flags are always explicit here — stored as an override the live filter reads.
-            // A switch the server itself sets is not stored: the host's value wins (one home per setting).
-            Boolean compressionOverride = host.setOnHost(COMPRESSION_ENABLED) ? null : compressionEnabled;
-            Boolean brotliOverride = host.setOnHost(BROTLI_ENABLED) ? null : brotliEnabled;
-            Boolean gzipOverride = host.setOnHost(GZIP_ENABLED) ? null : gzipEnabled;
-            // One atomic change against the latest settings: the SMTP block keeps the stored password on a blank
-            // field, and every field this screen does not own (kernel settings, quotas, embed hosts, log levels)
-            // is carried over as it is now, not as it was when this request started.
-            // The site's existence is checked inside the change: a site deleted while this saves cannot become the
-            // default after its deletion cleared the pointer (the deletion's own change waits for this one).
-            platform.update(current -> {
-                if (site != null && !sites.exists(site)) {
-                    throw new IllegalArgumentException("no such site: " + site);
-                }
-                cleared.clear();
-                PlatformSettings next = new PlatformSettings(site, level, normalize(nodeName),
-                    compressionOverride, brotliOverride, gzipOverride,
-                    smtp(current.smtp(), smtpHost, smtpPort, smtpAuth, smtpUsername, smtpPassword, smtpFrom,
-                            smtpStarttls, smtpSsl, new OAuthForm(smtpAuthMethod, smtpOauthTokenUrl,
-                                    smtpOauthClientId, smtpOauthClientSecret, smtpOauthScope), cleared),
-                    current.settings(), current.siteQuotas(), current.embedHosts(), current.logLevels(),
-                    current.siteStorageCeilings());
-                before.set(current);
-                after.set(next);
-                return next;
-            });
-            // What changed, by name, never a value: who repointed the mail account, and when, is on the record.
-            List<String> changed = changedFields(before.get(), after.get());
-            String detail = String.join(", ", changed)
-                    + (cleared.isEmpty() ? "" : " (cleared " + String.join(", ", cleared) + ")");
-            activity.record(authentication.getName(), "platform.settings-changed", detail);
+            // The form always submits every field (an unchecked checkbox as false), so each is a set value; a
+            // blank secret field keeps the stored one, which the operation does with a blank value. A switch the
+            // server itself sets is shown locked: its stored value, if any, is dropped (one home per setting).
+            PlatformSettingsOperations.SmtpChange smtp = new PlatformSettingsOperations.SmtpChange(
+                    Patch.of(smtpHost), Patch.of(PlatformSettingsOperations.port(smtpPort)), Patch.of(smtpAuth),
+                    Patch.of(smtpUsername), Patch.of(smtpPassword), Patch.of(smtpFrom), Patch.of(smtpStarttls),
+                    Patch.of(smtpSsl), Patch.of(smtpAuthMethod), Patch.of(smtpOauthTokenUrl),
+                    Patch.of(smtpOauthClientId), Patch.of(smtpOauthClientSecret), Patch.of(smtpOauthScope));
+            PlatformSettingsOperations.Saved saved = settings.update(ConsoleCallers.platform(authentication),
+                    new PlatformSettingsOperations.Change(Patch.of(defaultSiteId), Patch.of(passwordStrength),
+                            Patch.of(nodeName), unlessLocked(PlatformSettingsOperations.COMPRESSION_ENABLED,
+                            compressionEnabled), unlessLocked(PlatformSettingsOperations.BROTLI_ENABLED, brotliEnabled),
+                            unlessLocked(PlatformSettingsOperations.GZIP_ENABLED, gzipEnabled), Patch.of(smtp)),
+                    Mode.APPLY);
+            List<String> cleared = saved.cleared();
             redirect.addFlashAttribute("flash", cleared.isEmpty() ? "Platform settings saved."
                     : "Platform settings saved. The stored " + String.join(" and ", cleared)
                             + " was cleared because the server it is sent to changed: enter it again.");
-        } catch (IllegalArgumentException invalid) {
-            redirect.addFlashAttribute("error", invalid.getMessage());
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getMessage());
         }
         return "redirect:/__app/settings";
     }
 
+    /** The submitted switch; for one the server sets, {@code null}: no value of the console's is kept for it. */
+    private Patch<Boolean> unlessLocked(String key, boolean value) {
+        return Patch.of(host.setOnHost(key) ? null : value);
+    }
+
     /**
-     * Sends a diagnostic message through the platform relay to verify the SMTP account from the console. The
-     * recipient defaults to the configured From address when {@code testTo} is blank.
+     * Sends a diagnostic message through the platform relay to verify the SMTP account from the console, through
+     * {@link PlatformSettingsOperations#testEmail}, the operation the admin API calls too. The recipient defaults to
+     * the configured From address when {@code testTo} is blank.
      */
     @PostMapping("/__app/settings/test-email")
     public String testEmail(@RequestParam(required = false) String testTo,
                             Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
-        PlatformSettings.Smtp smtp = platform.get().smtp();
-        if (smtp == null || !smtp.isConfigured()) {
-            redirect.addFlashAttribute("error", "Configure and save the platform mail account first.");
-            return "redirect:/__app/settings";
-        }
-        String to = normalize(testTo) != null ? normalize(testTo) : smtp.from();
         try {
-            mailer.send(to, "Runway platform mail test",
-                    "This is a test message from Runway.\n\n"
-                            + "If you received it, the platform mail account is configured correctly and can be "
-                            + "used for password recovery and other application messages.");
-            activity.record(authentication.getName(), "platform.test-email", to);
-            redirect.addFlashAttribute("flash", "Test email sent to " + to + ".");
-        } catch (OAuth2TokenClient.TokenException e) {
-            // Its own message already names the endpoint and the cause; the root cause alone would not say OAuth2.
-            redirect.addFlashAttribute("error", "Test email failed before reaching the mail server: no OAuth2 token. "
-                    + e.getMessage());
-        } catch (MessagingException e) {
-            redirect.addFlashAttribute("error", "Test email failed: " + rootMessage(e));
+            PlatformSettingsOperations.TestEmailSent sent = settings.testEmail(
+                    ConsoleCallers.platform(authentication), testTo, Mode.APPLY);
+            redirect.addFlashAttribute("flash", "Test email sent to " + sent.to() + ".");
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getMessage());
         }
         return "redirect:/__app/settings";
     }
@@ -232,152 +187,6 @@ public class AppSettingsController {
         redirect.addFlashAttribute("flash", messages.getMessage("op.settings.platform.cache.cleared", null,
                 "Template cache cleared.", LocaleContextHolder.getLocale()));
         return "redirect:/__app/settings";
-    }
-
-    /** The OAuth2 sign-in fields of the platform mail form, as submitted. */
-    private record OAuthForm(String method, String tokenUrl, String clientId, String clientSecret, String scope) {
-    }
-
-    /**
-     * Builds the SMTP block from the submitted form, encrypting a newly-entered password or OAuth2 client secret and
-     * <b>preserving</b> the stored one when its field is left blank (the masked-secret convention). Returns
-     * {@code null} when nothing is set, so an untouched form does not litter {@code platform.yml} with an
-     * all-blank block.
-     *
-     * <p>An account set to OAuth2 sign-in is checked here, so a mistake is reported on save rather than by the first
-     * password-recovery mail that fails: it needs TLS (STARTTLS or implicit), a token endpoint Runway will call
-     * ({@code https}, or {@code http} to loopback), a client ID and a client secret.
-     *
-     * <p><b>A stored secret follows its server.</b> Kept on a blank field only while the settings that say where it
-     * is sent stay the same: the password while host, port and username do, the client secret while the token
-     * endpoint and client ID do, and, for an OAuth2 account, the mail server (host and port) and the scope the token is
-     * minted for and sent with. Otherwise someone allowed to edit this screen, who does not know the secret, could
-     * point the account at a server of theirs and have Runway send it there (the rule plugin settings follow with
-     * {@code secretBoundTo}). A secret dropped this way is named in {@code cleared}; an OAuth2 account whose client
-     * secret was dropped is refused, since it cannot sign in without one.
-     */
-    private PlatformSettings.Smtp smtp(PlatformSettings.Smtp current, String host, String port, boolean auth,
-                                       String username, String password, String from, boolean starttls,
-                                       boolean ssl, OAuthForm oauth, List<String> cleared) {
-        String h = normalize(host);
-        String u = normalize(username);
-        String f = normalize(from);
-        Integer p = port(port);
-        String method = PlatformSettings.Smtp.AUTH_OAUTH2.equals(normalize(oauth.method()))
-                ? PlatformSettings.Smtp.AUTH_OAUTH2 : PlatformSettings.Smtp.AUTH_PASSWORD;
-        String tokenUrl = normalize(oauth.tokenUrl());
-        String clientId = normalize(oauth.clientId());
-        String scope = normalize(oauth.scope());
-        boolean passwordMoved = current != null && (!sameHost(current.host(), h) || !Objects.equals(current.port(), p)
-                || !Objects.equals(normalize(current.username()), u));
-        // The client secret goes to the token endpoint; the token minted from it goes to the mail server, for the
-        // scope asked: both follow it. Only for an OAuth2 account, so a password account whose hidden OAuth2 fields
-        // ride along is not told a secret was cleared when its host moves.
-        boolean oauthAccount = current != null && (PlatformSettings.Smtp.AUTH_OAUTH2.equals(current.authMethod())
-                || PlatformSettings.Smtp.AUTH_OAUTH2.equals(method));
-        boolean clientSecretMoved = current != null && (!Objects.equals(normalize(current.oauthTokenUrl()), tokenUrl)
-                || !Objects.equals(normalize(current.oauthClientId()), clientId)
-                || oauthAccount && (!sameHost(current.host(), h) || !Objects.equals(current.port(), p)
-                        || !Objects.equals(normalize(current.oauthScope()), scope)));
-        String secret = secret(normalize(password), current != null ? current.password() : null, "an SMTP password",
-                passwordMoved, "SMTP password", cleared);
-        String clientSecret = secret(normalize(oauth.clientSecret()),
-                current != null ? current.oauthClientSecret() : null, "an OAuth2 client secret",
-                clientSecretMoved, "OAuth2 client secret", cleared);
-        if (auth && method.equals(PlatformSettings.Smtp.AUTH_OAUTH2)) {
-            if (cleared.contains("OAuth2 client secret")) {
-                throw new IllegalArgumentException("Enter the OAuth2 client secret again: the token endpoint, client "
-                        + "ID, mail server or scope changed, and neither the stored secret nor a token minted from it "
-                        + "goes to a new one.");
-            }
-            if (!starttls && !ssl) {
-                throw new IllegalArgumentException("OAuth2 sign-in needs STARTTLS or implicit TLS.");
-            }
-            try {
-                // The stored secret stays encrypted; only its presence matters for this check.
-                OAuth2TokenClient.endpoint(new OAuth2TokenClient.Request(tokenUrl, clientId, clientSecret, scope));
-            } catch (MessagingException invalid) {
-                throw new IllegalArgumentException("Platform mail: " + invalid.getMessage() + ".");
-            }
-        }
-        boolean oauthEmpty = tokenUrl == null && clientId == null && clientSecret == null && scope == null;
-        boolean empty = h == null && f == null && u == null
-                && (secret == null || secret.isBlank()) && !auth && !starttls && !ssl && p == null && oauthEmpty;
-        if (empty) {
-            return null;
-        }
-        return new PlatformSettings.Smtp(h, p, auth, u, secret, f, starttls, ssl, method, tokenUrl, clientId,
-                clientSecret, scope);
-    }
-
-    /**
-     * A newly entered secret, encrypted; or, when the field was left blank, the stored ciphertext, unless the server
-     * it is sent to {@code moved}: then nothing, and {@code name} is added to {@code cleared}.
-     */
-    private String secret(String entered, String stored, String what, boolean moved, String name,
-                          List<String> cleared) {
-        if (entered == null) {
-            if (stored == null || stored.isBlank()) {
-                return null;
-            }
-            if (moved) {
-                cleared.add(name);
-                return null;
-            }
-            return stored; // blank field, same server ⇒ keep the stored secret
-        }
-        if (!cipher.isAvailable()) {
-            throw new IllegalArgumentException("Cannot store " + what + ": no encryption key is "
-                    + "configured (set runway.security.secret-key).");
-        }
-        return cipher.encrypt(entered);
-    }
-
-    private static boolean sameHost(String a, String b) {
-        String x = normalize(a);
-        String y = normalize(b);
-        return x == null ? y == null : y != null && x.equalsIgnoreCase(y);
-    }
-
-    /**
-     * The names of the settings this save changed (never their values), for the activity log: the platform fields
-     * this screen owns, and each field of the mail account.
-     */
-    static List<String> changedFields(PlatformSettings before, PlatformSettings after) {
-        List<String> changed = new ArrayList<>();
-        if (before == null || after == null) {
-            return changed;
-        }
-        diff(changed, "default site", before.defaultSiteId(), after.defaultSiteId());
-        diff(changed, "password strength", before.passwordStrength(), after.passwordStrength());
-        diff(changed, "node name", before.nodeName(), after.nodeName());
-        diff(changed, "compression", before.compressionEnabled(), after.compressionEnabled());
-        diff(changed, "brotli", before.brotliEnabled(), after.brotliEnabled());
-        diff(changed, "gzip", before.gzipEnabled(), after.gzipEnabled());
-        PlatformSettings.Smtp b = before.smtp();
-        PlatformSettings.Smtp a = after.smtp();
-        diff(changed, "mail host", b == null ? null : b.host(), a == null ? null : a.host());
-        diff(changed, "mail port", b == null ? null : b.port(), a == null ? null : a.port());
-        diff(changed, "mail sign-in", b == null ? null : b.auth(), a == null ? null : a.auth());
-        diff(changed, "mail sign-in method", b == null ? null : b.authMethod(), a == null ? null : a.authMethod());
-        diff(changed, "mail username", b == null ? null : b.username(), a == null ? null : a.username());
-        diff(changed, "mail password", b == null ? null : b.password(), a == null ? null : a.password());
-        diff(changed, "mail from", b == null ? null : b.from(), a == null ? null : a.from());
-        diff(changed, "mail STARTTLS", b == null ? null : b.starttls(), a == null ? null : a.starttls());
-        diff(changed, "mail TLS", b == null ? null : b.ssl(), a == null ? null : a.ssl());
-        diff(changed, "OAuth2 token endpoint", b == null ? null : b.oauthTokenUrl(),
-                a == null ? null : a.oauthTokenUrl());
-        diff(changed, "OAuth2 client ID", b == null ? null : b.oauthClientId(), a == null ? null : a.oauthClientId());
-        diff(changed, "OAuth2 client secret", b == null ? null : b.oauthClientSecret(),
-                a == null ? null : a.oauthClientSecret());
-        diff(changed, "OAuth2 scope", b == null ? null : b.oauthScope(), a == null ? null : a.oauthScope());
-        return changed;
-    }
-
-    private static void diff(List<String> changed, String name, Object before, Object after) {
-        if (!Objects.equals(before, after)) {
-            changed.add(name);
-        }
     }
 
     private void populate(Model model, PlatformSettings current) {
@@ -426,32 +235,5 @@ public class AppSettingsController {
 
     private static String orEmpty(String value) {
         return value == null ? "" : value;
-    }
-
-    /** Parses the port field: blank ⇒ {@code null} (use the default); otherwise validated to 1..65535. */
-    private static Integer port(String raw) {
-        String v = normalize(raw);
-        if (v == null) {
-            return null;
-        }
-        int port;
-        try {
-            port = Integer.parseInt(v);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("SMTP port must be a number (1..65535).");
-        }
-        if (port < 1 || port > 65535) {
-            throw new IllegalArgumentException("SMTP port must be in 1..65535.");
-        }
-        return port;
-    }
-
-    private static String rootMessage(Throwable t) {
-        Throwable cur = t;
-        while (cur.getCause() != null && cur.getCause() != cur) {
-            cur = cur.getCause();
-        }
-        String m = cur.getMessage();
-        return (m == null || m.isBlank()) ? cur.getClass().getSimpleName() : m;
     }
 }

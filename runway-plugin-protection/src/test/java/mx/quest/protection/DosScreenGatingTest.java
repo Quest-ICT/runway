@@ -2,10 +2,14 @@ package mx.quest.protection;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.nio.file.Path;
@@ -54,6 +58,8 @@ class DosScreenGatingTest {
     private WebApplicationContext context;
     @Autowired
     private AuthorizationService authorization;
+    @Autowired
+    private mx.quest.runway.log.AppActivityLog activity;
 
     private MockMvc mvc;
 
@@ -65,6 +71,12 @@ class DosScreenGatingTest {
     @AfterEach
     void clearContext() {
         SecurityContextHolder.clearContext();
+        org.mockito.Mockito.reset(authorization);
+        // The blocklist bean is shared by the tests: leave no range behind, even after a failed assertion.
+        IpBlocklist blocklist = context.getBean(IpBlocklist.class);
+        for (String range : List.of("0.0.0.0/1", "128.0.0.0/1", "10.0.0.0/7")) {
+            blocklist.unblock(range);
+        }
     }
 
     private static void signIn() {
@@ -100,16 +112,26 @@ class DosScreenGatingTest {
 
         IpBlocklist blocklist = context.getBean(IpBlocklist.class);
 
+        clearInvocations(activity);
         mvc.perform(post("/__app/dos/block").param("ip", "203.0.113.7").param("seconds", "900")
                         .param("reason", "abuse").with(r -> { r.setRemoteAddr("10.9.9.9"); return r; }))
                 .andExpect(status().is3xxRedirection());
         org.junit.jupiter.api.Assertions.assertTrue(blocklist.isBlocked("203.0.113.7"),
                 "the authorized block reached the controller and blocked the IP");
+        // The screen writes the line the admin API writes, under the operator's name.
+        verify(activity).record("op", "protection.ip-blocked", "203.0.113.7 900s");
 
         mvc.perform(post("/__app/dos/unblock").param("ip", "203.0.113.7"))
                 .andExpect(status().is3xxRedirection());
         org.junit.jupiter.api.Assertions.assertFalse(blocklist.isBlocked("203.0.113.7"),
                 "the authorized unblock removed the IP");
+        verify(activity).record("op", "protection.ip-unblocked", "203.0.113.7");
+
+        // Unblocking an address that is not blocked changes nothing and writes nothing.
+        clearInvocations(activity);
+        mvc.perform(post("/__app/dos/unblock").param("ip", "203.0.113.7"))
+                .andExpect(status().is3xxRedirection());
+        verify(activity, never()).record(any(), any(), any());
     }
 
     @Test
@@ -123,6 +145,44 @@ class DosScreenGatingTest {
                 .andExpect(status().is3xxRedirection());
         org.junit.jupiter.api.Assertions.assertFalse(blocklist.isBlocked("10.9.9.9"),
                 "the controller refuses to block the operator's own address");
+        verify(activity, never()).record(any(), eq("protection.ip-blocked"), eq("10.9.9.9 900s"));
+    }
+
+    @Test
+    void theScreenAppliesTheApisRulesToABlock() throws Exception {
+        signIn();
+        when(authorization.mayAccess(any(), eq(APP_SETTINGS), any())).thenReturn(true);
+        IpBlocklist blocklist = context.getBean(IpBlocklist.class);
+        clearInvocations(activity);
+
+        // A range wider than /8 needs MANAGE_PROTECTION, which this operator lacks.
+        mvc.perform(post("/__app/dos/block").param("ip", "10.0.0.0/7").param("seconds", "0")
+                        .with(r -> { r.setRemoteAddr("192.0.2.9"); return r; }))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", org.hamcrest.Matchers.containsString("MANAGE_PROTECTION")));
+        org.junit.jupiter.api.Assertions.assertFalse(blocklist.isBlocked("10.1.2.3"), "the wide range was refused");
+
+        // Two halves that together cover every IPv4 address, from an operator with the capability.
+        org.mockito.Mockito.reset(authorization);
+        when(authorization.mayAccess(any(), any(), any())).thenReturn(true);
+        mvc.perform(post("/__app/dos/block").param("ip", "0.0.0.0/1").param("seconds", "0")
+                        .with(r -> { r.setRemoteAddr("2001:db8::9"); return r; }))
+                .andExpect(flash().attributeExists("flash"));
+        mvc.perform(post("/__app/dos/block").param("ip", "128.0.0.0/1").param("seconds", "0")
+                        .with(r -> { r.setRemoteAddr("2001:db8::9"); return r; }))
+                .andExpect(flash().attribute("error", org.hamcrest.Matchers.containsString("everyone")));
+        org.junit.jupiter.api.Assertions.assertFalse(blocklist.isBlocked("198.51.100.1"),
+                "the second half was refused");
+        blocklist.unblock("0.0.0.0/1");
+
+        // An over-long reason, and a duration past a year.
+        mvc.perform(post("/__app/dos/block").param("ip", "203.0.113.9").param("reason", "r".repeat(501)))
+                .andExpect(flash().attribute("error", org.hamcrest.Matchers.containsString("500")));
+        mvc.perform(post("/__app/dos/block").param("ip", "203.0.113.9").param("seconds", "-5"))
+                .andExpect(flash().attribute("error", org.hamcrest.Matchers.containsString("seconds")));
+        org.junit.jupiter.api.Assertions.assertFalse(blocklist.isBlocked("203.0.113.9"));
+        verify(activity, never()).record(any(), eq("protection.ip-blocked"), eq("128.0.0.0/1 indefinite"));
+        verify(activity, never()).record(any(), eq("protection.ip-blocked"), eq("10.0.0.0/7 indefinite"));
     }
 
     /** A minimal web context: method security on, permit-all chain, the authz expression, the DoS controller. */
@@ -179,10 +239,24 @@ class DosScreenGatingTest {
         }
 
         @Bean
+        ProtectionOperations operations(AuthorizationService authorization, IpBlocklist blocklist,
+                TokenBucketRateLimiter limiter, mx.quest.runway.log.AppActivityLog activity) {
+            return new ProtectionOperations(new mx.quest.runway.ops.OperationGuard(authorization),
+                    mock(ProtectionConfigStore.class), blocklist, limiter, activity,
+                    mock(mx.quest.runway.log.SiteLogService.class));
+        }
+
+        @Bean
         DosController dosController(TokenBucketRateLimiter limiter, IpBlocklist blocklist,
+                ProtectionOperations operations,
                 @org.springframework.beans.factory.annotation.Qualifier("operatorAwareMessageSource")
                 org.springframework.context.MessageSource messages) {
-            return new DosController(limiter, blocklist, messages);
+            return new DosController(limiter, blocklist, operations, messages);
+        }
+
+        @Bean
+        mx.quest.runway.log.AppActivityLog activity() {
+            return mock(mx.quest.runway.log.AppActivityLog.class);
         }
 
         @Bean("operatorAwareMessageSource")

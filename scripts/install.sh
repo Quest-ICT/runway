@@ -248,6 +248,7 @@ write_tuning_dropins() {
 # opened again. Group bits are left as they are (the group is the service account's own; give a log reader an ACL
 # on logs/ rather than reopening the tree). Symbolic links below are not followed. Idempotent.
 restrict_data_dir() {  # <data-dir>
+    log "closing the data dir to other accounts: $1 (0750, nothing for others below it)"
     run chmod 0750 "$1"
     run chmod -R o-rwx "$1"
 }

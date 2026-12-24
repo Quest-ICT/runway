@@ -9,6 +9,7 @@ import mx.quest.runway.log.SiteLogService;
 import mx.quest.runway.plugin.PluginAdminService;
 import mx.quest.runway.plugin.PluginDescriptor;
 import mx.quest.runway.plugin.PluginSettingDef;
+import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.plugin.SettingValidationException;
 import mx.quest.runway.plugin.SitePluginConfigService;
 import mx.quest.runway.security.RunwayUserDetails;
@@ -47,12 +48,15 @@ public class TenantPluginSettingsController {
     private final SiteLogService siteLog;
     private final PermissionCatalog catalog;
     private final AuthorizationService authorization;
+    private final mx.quest.runway.ops.plugins.SitePluginOperations sitePluginOps;
 
     public TenantPluginSettingsController(PluginAdminService plugins, SitePluginConfigService config,
+                                          mx.quest.runway.ops.plugins.SitePluginOperations sitePluginOps,
                                           TenantAuthority tenantAuthority, SiteResolver siteResolver,
                                           Environment environment, SiteLogService siteLog,
                                           PermissionCatalog catalog, AuthorizationService authorization, SettingRefusals refusals) {
         this.refusals = refusals;
+        this.sitePluginOps = sitePluginOps;
         this.siteLog = siteLog;
         this.plugins = plugins;
         this.config = config;
@@ -130,18 +134,16 @@ public class TenantPluginSettingsController {
         requireSettingsAccess(authentication, tenancyId, id);
         List<PluginSettingDef> schema = descriptorOrThrow(id).siteSettings();
         try {
-            List<String> dropped = config.save(tenancyId, id, schema,
-                    PluginSettingsController.submittedValues(request, schema));
-            // Only WHICH plugin changed is recorded — never the values (a setting may be a secret). A secret the
-            // save removed (a setting it is bound to changed) is named by key, which reveals nothing.
-            siteLog.audit(tenancyId, authentication.getName(), "plugin.settings-changed",
-                    dropped.isEmpty() ? id : id + " (cleared " + String.join(", ", dropped) + ")");
+            // The operation records WHICH plugin changed, never the values (a setting may be a secret).
+            List<String> dropped = sitePluginOps.saveSettingsForm(ConsoleCallers.person(authentication, tenancyId),
+                    tenancyId, id, PluginSettingsController.submittedValues(request, schema)).dropped();
             redirect.addFlashAttribute("flash", "Settings saved for '" + id + "' — applied immediately.");
             if (!dropped.isEmpty()) {
                 redirect.addFlashAttribute("secretsDropped", String.join(", ", dropped));
             }
-        } catch (SettingValidationException invalid) {
-            redirect.addFlashAttribute("error", refusals.describe(invalid));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getCause() instanceof SettingValidationException invalid
+                    ? refusals.describe(invalid) : refused.getMessage());
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
         }

@@ -143,6 +143,9 @@ public class OperatorShellModel {
         model.addAttribute("appVersion", appVersion);
         // The bound tenant's id, for the admin topbar's "<id> site management" badge (null on the app realm).
         model.addAttribute("tenantSiteId", tenancyId);
+        // A site hidden from search engines says so in the admin topbar, on every screen, so nobody forgets it.
+        model.addAttribute("tenantSearchHidden", !appRealm
+                && siteResolver.current().map(site -> site.hiddenFromSearchEngines()).orElse(false));
         // The browser-tab title suffix (op-layout renders "<page> · <suffix>"). On the TENANT console it is the
         // bound site id, so an operator with several sites' consoles open in separate tabs can tell them apart at
         // a glance ("Backups · northbeam" vs "Backups · nocturne"); on the APPLICATION realm it stays the platform

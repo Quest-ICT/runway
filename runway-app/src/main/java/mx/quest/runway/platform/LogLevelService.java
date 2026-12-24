@@ -49,6 +49,15 @@ public class LogLevelService {
     /** A logger name: dot-separated Java identifiers, or {@code ROOT}. */
     private static final Pattern NAME = Pattern.compile("ROOT|[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*");
     private static final int MAX_NAME = 200;
+    /** The most loggers with a stored level: each one is a line of {@code platform.yml} and a live logger. */
+    static final int MAX_STORED = 50;
+    /**
+     * The quietest level each kernel log may be given, it or a parent of it: the access log writes at {@code INFO}
+     * and the protection log at {@code WARN}, so a quieter level would silence the record of who reached the server
+     * and what the guards refused. The root logger may not go {@code OFF} (it would hide every error); a quieter root
+     * is allowed, and the two logs then keep writing only if they have a level of their own.
+     */
+    private static final Map<String, String> FLOORS = Map.of("runway.access", "INFO", "runway.protect", "WARN");
 
     private final LoggingSystem logging;
     private final PlatformSettingsStore platform;
@@ -108,20 +117,9 @@ public class LogLevelService {
      * @throws Invalid for a malformed name, an unknown level, or a logger the server sets
      */
     public synchronized void set(String name, String level) {
-        String typed = name == null ? "" : name.strip();
-        if (typed.length() > MAX_NAME || !NAME.matcher(typed).matches()) {
-            throw new Invalid("badName", "not a logger name: " + name);
-        }
-        // "root" in any case is the root logger for Logback; keep one spelling so Default can find and remove it.
-        String logger = ROOT_NAME.equalsIgnoreCase(typed) ? ROOT_NAME : typed;
-        Optional<String> locked = hostOrigin(logger);
-        if (locked.isPresent()) {
-            throw new Invalid("locked", logger + " is set on the server in " + locked.get());
-        }
-        String chosen = level == null || level.isBlank() ? null : level.strip().toUpperCase(Locale.ROOT);
-        if (chosen != null && !LEVELS.contains(chosen)) {
-            throw new Invalid("badLevel", "not a log level: " + level);
-        }
+        Checked checked = check(name, level);
+        String logger = checked.logger();
+        String chosen = checked.level();
         // Applied first: if the logging system refuses, nothing is stored and the screen still tells the truth.
         // If storing then fails, the previous level is put back, so no unrecorded DEBUG or TRACE stays live.
         String previous = storedLevel(platform.get().logLevels(), logger);
@@ -139,6 +137,58 @@ public class LogLevelService {
             apply(logger, previous);
             throw notStored;
         }
+    }
+
+    /**
+     * The logger and level {@link #set} would apply, checked and normalized, changing nothing: a dry run.
+     *
+     * @return the logger's one spelling ({@code ROOT} for the root logger in any case) and the level, {@code null}
+     *         for Default
+     * @throws Invalid for a malformed name, an unknown level, or a logger the server sets
+     */
+    public Checked check(String name, String level) {
+        String typed = name == null ? "" : name.strip();
+        if (typed.length() > MAX_NAME || !NAME.matcher(typed).matches()) {
+            throw new Invalid("badName", "not a logger name: " + name);
+        }
+        // "root" in any case is the root logger for Logback; keep one spelling so Default can find and remove it.
+        String logger = ROOT_NAME.equalsIgnoreCase(typed) ? ROOT_NAME : typed;
+        Optional<String> locked = hostOrigin(logger);
+        if (locked.isPresent()) {
+            throw new Invalid("locked", logger + " is set on the server in " + locked.get());
+        }
+        String chosen = level == null || level.isBlank() ? null : level.strip().toUpperCase(Locale.ROOT);
+        if (chosen != null && !LEVELS.contains(chosen)) {
+            throw new Invalid("badLevel", "not a log level: " + level);
+        }
+        if ("OFF".equals(chosen) && ROOT_NAME.equals(logger)) {
+            throw new Invalid("silenced", "ROOT cannot be turned off; ERROR is the quietest level for it");
+        }
+        // A parent silences its children too ("runway" holds "runway.access"), and a child of a log is part of it.
+        for (Map.Entry<String, String> floor : FLOORS.entrySet()) {
+            String kept = floor.getKey();
+            boolean covers = logger.equals(kept) || logger.startsWith(kept + ".") || kept.startsWith(logger + ".");
+            if (chosen != null && covers && LEVELS.indexOf(chosen) < LEVELS.indexOf(floor.getValue())) {
+                throw new Invalid("silenced", logger + " would silence " + kept + ", which writes at "
+                        + floor.getValue() + "; " + floor.getValue() + " is the quietest level for it");
+            }
+        }
+        Map<String, String> stored = platform.get().logLevels();
+        if (chosen != null && stored.size() >= MAX_STORED
+                && stored.keySet().stream().noneMatch(key -> sameLogger(key, logger))) {
+            throw new Invalid("tooMany", "at most " + MAX_STORED + " loggers keep a level of their own; return one "
+                    + "to Default first");
+        }
+        return new Checked(logger, chosen);
+    }
+
+    /**
+     * A checked change of one logger.
+     *
+     * @param logger the logger's name, in its one spelling
+     * @param level  the level, or {@code null} for Default
+     */
+    public record Checked(String logger, String level) {
     }
 
     /** The level stored for {@code logger} (the root logger under any spelling), or null. */

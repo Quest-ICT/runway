@@ -14,8 +14,51 @@ import java.util.Objects;
  * @param routing       whose hosts and base URL the restored site answers on
  * @param keepLiveState the restored site keeps its current suspended state and maintenance mode (a site-realm restore:
  *                      a site manager never lifts a platform suspension by restoring)
+ * @param searchEngines whether the restored site is hidden from search engines as the archive says, or as the site is
+ *                      now
  */
-public record RestoreOptions(Users users, Routing routing, boolean keepLiveState) {
+public record RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines) {
+
+    /**
+     * Whether the restored site is hidden from search engines. {@link #FROM_BACKUP} is the default: a restore brings
+     * the site back as it was when the archive was taken, this setting included, and an archive from before the
+     * setting existed restores the site as visible. {@link #KEEP} is for copying a site between servers, such as a
+     * production site restored onto a staging server that must stay hidden: the copy keeps the target's setting
+     * whatever the archive says. {@link #HIDDEN} is the same need for a new site made from a backup: it starts hidden
+     * whatever the archive says, so a staging copy of a public site is never indexable, not even for a moment.
+     */
+    public enum SearchEnginesChoice {
+        /** The archive's setting (visible when the archive does not record one). */
+        FROM_BACKUP,
+        /** The site's setting as it is before the restore. Restore only. */
+        KEEP,
+        /** Hidden, whatever the archive says. Create-from-backup only. */
+        HIDDEN;
+
+        /** The API and form key: {@code from-backup}, {@code keep} or {@code hidden}. */
+        public String key() {
+            return name().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
+        }
+
+        /** Parses a key ({@code from-backup}, {@code keep}, {@code hidden}), case-insensitively; empty otherwise. */
+        public static java.util.Optional<SearchEnginesChoice> parse(String key) {
+            if (key == null) {
+                return java.util.Optional.empty();
+            }
+            String wanted = key.strip().toLowerCase(java.util.Locale.ROOT);
+            for (SearchEnginesChoice choice : values()) {
+                if (choice.key().equals(wanted)) {
+                    return java.util.Optional.of(choice);
+                }
+            }
+            return java.util.Optional.empty();
+        }
+    }
+
+    /** Options that take the archive's search-engines setting (the default). */
+    public RestoreOptions(Users users, Routing routing, boolean keepLiveState) {
+        this(users, routing, keepLiveState, SearchEnginesChoice.FROM_BACKUP);
+    }
 
     /** What becomes of the site's people ({@code users.yml}), roles ({@code roles.yml}) and grants. */
     public enum Users {
@@ -40,6 +83,7 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
     public RestoreOptions {
         Objects.requireNonNull(users, "users");
         Objects.requireNonNull(routing, "routing");
+        searchEngines = searchEngines == null ? SearchEnginesChoice.FROM_BACKUP : searchEngines;
         if (users == Users.NONE) {
             throw new IllegalArgumentException("users: none is for creating a site from a backup");
         }
@@ -53,5 +97,10 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
     /** A site manager's restore: routing, suspension and maintenance always stay as they are. */
     public static RestoreOptions site(Users users) {
         return new RestoreOptions(users, Routing.KEEP, true);
+    }
+
+    /** These options with the given search-engines choice ({@code null}: {@link SearchEnginesChoice#FROM_BACKUP}). */
+    public RestoreOptions withSearchEngines(SearchEnginesChoice choice) {
+        return new RestoreOptions(users, routing, keepLiveState, choice);
     }
 }

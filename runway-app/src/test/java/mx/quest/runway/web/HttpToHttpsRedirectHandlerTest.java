@@ -129,6 +129,70 @@ class HttpToHttpsRedirectHandlerTest {
     }
 
     @Test
+    void theWebrootLayoutAnAcmeClientWritesIsServed() throws Exception {
+        // certbot --webroot -w <dir> and acme.sh --webroot <dir> write <dir>/.well-known/acme-challenge/<token>.
+        Path nested = Files.createDirectories(acmeDir.resolve(".well-known").resolve("acme-challenge"));
+        Files.writeString(nested.resolve("certbot-tok"), "NESTED-BODY", StandardCharsets.UTF_8);
+        handler(443, 301).handle(
+                request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/certbot-tok", null), response, callback);
+        verify(response).setStatus(200);
+        ArgumentCaptor<ByteBuffer> body = ArgumentCaptor.forClass(ByteBuffer.class);
+        verify(response).write(eq(true), body.capture(), any());
+        assertEquals("NESTED-BODY", StandardCharsets.UTF_8.decode(body.getValue()).toString());
+    }
+
+    @Test
+    void theFlatFileWinsWhenBothLayoutsHoldTheToken() throws Exception {
+        Path nested = Files.createDirectories(acmeDir.resolve(".well-known").resolve("acme-challenge"));
+        Files.writeString(nested.resolve("both"), "NESTED", StandardCharsets.UTF_8);
+        Files.writeString(acmeDir.resolve("both"), "FLAT", StandardCharsets.UTF_8);
+        handler(443, 301).handle(
+                request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/both", null), response, callback);
+        ArgumentCaptor<ByteBuffer> body = ArgumentCaptor.forClass(ByteBuffer.class);
+        verify(response).write(eq(true), body.capture(), any());
+        assertEquals("FLAT", StandardCharsets.UTF_8.decode(body.getValue()).toString());
+    }
+
+    @Test
+    void aSymlinkedFolderInTheWebrootLayoutIsRefused(@TempDir Path outside) throws Exception {
+        Path elsewhere = Files.createDirectories(outside.resolve("acme-challenge"));
+        Files.writeString(elsewhere.resolve("tok"), "PRIVATE", StandardCharsets.UTF_8);
+        try {
+            Files.createSymbolicLink(acmeDir.resolve(".well-known"), outside);
+        } catch (UnsupportedOperationException | java.io.IOException unsupported) {
+            org.junit.jupiter.api.Assumptions.abort("this filesystem has no symbolic links");
+            return;
+        }
+        handler(443, 301).handle(
+                request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/tok", null), response, callback);
+        verify(response).setStatus(404);
+    }
+
+    @Test
+    void aSymlinkedTokenInTheWebrootLayoutIsRefused(@TempDir Path outside) throws Exception {
+        Files.writeString(outside.resolve("secret.txt"), "PRIVATE", StandardCharsets.UTF_8);
+        Path nested = Files.createDirectories(acmeDir.resolve(".well-known").resolve("acme-challenge"));
+        try {
+            Files.createSymbolicLink(nested.resolve("tok"), outside.resolve("secret.txt"));
+        } catch (UnsupportedOperationException | java.io.IOException unsupported) {
+            org.junit.jupiter.api.Assumptions.abort("this filesystem has no symbolic links");
+            return;
+        }
+        handler(443, 301).handle(
+                request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/tok", null), response, callback);
+        verify(response).setStatus(404);
+    }
+
+    @Test
+    void anOversizedChallengeFileInTheWebrootLayoutIsRefused() throws Exception {
+        Path nested = Files.createDirectories(acmeDir.resolve(".well-known").resolve("acme-challenge"));
+        Files.write(nested.resolve("huge-nested"), new byte[65 * 1024]);
+        handler(443, 301).handle(
+                request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/huge-nested", null), response, callback);
+        verify(response).setStatus(404);
+    }
+
+    @Test
     void aMissingChallengeTokenIsA404() throws Exception {
         handler(443, 301).handle(
                 request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/absent", null), response, callback);
@@ -152,7 +216,8 @@ class HttpToHttpsRedirectHandlerTest {
         try {
             Files.createSymbolicLink(acmeDir.resolve("innocent-token"), outside.resolve("secret.txt"));
         } catch (UnsupportedOperationException | java.io.IOException unsupported) {
-            return; // filesystem without symlink support — nothing to prove here
+            org.junit.jupiter.api.Assumptions.abort("this filesystem has no symbolic links");
+            return;
         }
         handler(443, 301).handle(
                 request(CONNECTOR, "acme.test", "/.well-known/acme-challenge/innocent-token", null),

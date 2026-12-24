@@ -42,6 +42,15 @@ secret coming back), the behaviour is fixed in `v1` and the CHANGELOG says so un
 **Every release says what changed.** Each release's CHANGELOG carries an "Admin API" line: the operations added, the
 fields added, anything fixed under the security exception, or "unchanged".
 
+## What each release added
+
+The API grows by whole groups. Each one is listed under its tag in `docs/api/openapi.json`.
+
+| Release | Added |
+|---|---|
+| `1.4.0` | `v1` itself: System (about, health, dashboard, template cache), Jobs, Uploads, Token, Sites, Site superadmins, Site templates, Backups (and restore), Site users, Site roles and permissions. |
+| `1.5.0` | Restart (in System); Platform settings; Kernel settings; Embed hosts; Log levels; Platform activity (with bandwidth); Platform users; Platform roles and permissions; Plugins (with their platform settings); Site plugins and widgets; Site search engines; Protection (served by the protection module, so present only while it runs). New fields: `searchEngines` on sites, a site's dashboard, restores and creates from a backup; `applied` on a widget settings change; `hiddenFromSearchEngines` on the platform dashboard. |
+
 ## What a client should do to stay compatible
 
 - **Ignore response fields you do not know.** New ones appear within `v1` (rule 3).
@@ -49,16 +58,22 @@ fields added, anything fixed under the security exception, or "unchanged".
   `status` and a stable `code`; a code you do not know is handled by its status class. The `detail` sentence is for a
   reader and may be reworded in any release; never parse it.
 - **Treat a job's `state` as closed:** `queued`, `running`, `succeeded`, `failed`. A job's report is open (rule 3).
-- **Send an `Idempotency-Key` on every `POST` you might retry** (the upload-session calls ignore it: an upload
-  resumes by its own id), and retry with the same key. A retry of a call that
-  started a job answers with the same job; one that was refused answers with the same refusal. A password is not
-  part of what makes two requests the same (the server keeps no digest of it), so a retry that changes only a
-  password is answered with the first answer: send a new key to set a different one.
+- **Send an `Idempotency-Key` on every `POST` you might retry**, and retry with the same key. The upload-session calls
+  ignore it (an upload resumes by its own id), and so do the ones that set a state (a plugin's enable, disable and
+  retry; a user's or a site superadmin's suspend, resume, enable and disable; a site template's reset; a kernel
+  setting's adopt; blocking an address): sent again, they set the same state again, and a repeated block starts its
+  period again. A site's suspend, resume and CAPTCHA switch-off do take the key. A refusal about an upload that is
+  not complete yet is not kept under the key, so the retry works once the upload is complete. A retry of a call that started a job answers with the
+  same job; one that was refused answers with the same refusal. A password is not part of what makes two requests the
+  same (the server keeps no digest of it), so a retry that changes only a password is answered with the first answer:
+  send a new key to set a different one.
 - **Honour `Retry-After`.** API calls pass the same rate limiter as every other request; a throttled call gets `429`
   with `Retry-After`, and the retry should keep its `Idempotency-Key`.
 - **Use `?dryRun=true` where it is offered** before an irreversible call: it runs every check and changes nothing.
-- **Read `restartRequired`** where a response carries it (the settings calls planned for `1.5.0` will): the change
-  waits for a restart.
+- **Read what waits for a restart.** A kernel-settings save and a plugin's platform settings save answer
+  `pendingRestart`: the keys saved since the node started, which apply after the next restart. The plugin list
+  answers `restartRequired`, and `GET /__api/v1/app/about` reports plugin changes and pending kernel settings under
+  `restart`. `POST /__api/v1/app/restart` applies them.
 
 ## What the API never does
 

@@ -420,6 +420,30 @@ class PluginAdminServiceTest {
     }
 
     @Test
+    void installRejectsAnArchiveThatUnpacksBeyondItsTotalOrHoldsTooManyEntries(@TempDir Path external) {
+        // Eleven entries of 100 bytes each stay under a 128-byte per-entry cap but pass the 8 x 128 total.
+        Map<String, String> entries = new java.util.LinkedHashMap<>();
+        entries.put("myplugin/plugin.yml", "id: myplugin\nversion: 1.0.0\n");
+        for (int i = 0; i < 11; i++) {
+            entries.put("myplugin/part" + i + ".bin", "x".repeat(100));
+        }
+        IllegalArgumentException total = assertThrows(IllegalArgumentException.class,
+                () -> service(external, 128L).inspect(new ByteArrayInputStream(zip(entries))));
+        assertTrue(total.getMessage().contains("unpacks to more than 1024 bytes"), total.getMessage());
+        assertFalse(Files.exists(external.resolve("plugins/myplugin")));
+
+        Map<String, String> many = new java.util.LinkedHashMap<>();
+        many.put("myplugin/plugin.yml", "id: myplugin\nversion: 1.0.0\n");
+        for (int i = 0; i < PluginAdminService.MAX_ARCHIVE_ENTRIES; i++) {
+            many.put("myplugin/e" + i, "");
+        }
+        IllegalArgumentException count = assertThrows(IllegalArgumentException.class,
+                () -> service(external).inspect(new ByteArrayInputStream(zip(many))));
+        assertTrue(count.getMessage().contains("more than " + PluginAdminService.MAX_ARCHIVE_ENTRIES),
+                count.getMessage());
+    }
+
+    @Test
     void aBareKernelListsNothing(@TempDir Path external) {
         assertTrue(service(external).list().isEmpty());
         assertNull(emptyOrNull(service(external).requiredBy("anything")));

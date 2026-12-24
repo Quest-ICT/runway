@@ -23,7 +23,7 @@ import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
-import mx.quest.runway.ops.sites.SiteOperations.Patch;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.SiteUserStore;
 import mx.quest.runway.security.TenantMasterStore;
@@ -153,7 +153,10 @@ public class SiteUserOperations {
      * @param user  the user
      * @param roles the custom roles assigned
      */
-    public record Created(SiteUserView user, List<String> roles) {
+    @Schema(name = "SiteUserCreated")
+    public record Created(
+            @Schema(description = "The created user.") SiteUserView user,
+            @Schema(description = "The custom roles assigned.") List<String> roles) {
     }
 
     /**

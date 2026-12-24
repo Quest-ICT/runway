@@ -185,6 +185,7 @@ check "11: an owner-only file stays 0600" '[ "$(mode "$D/external/app.key")" = 6
 check "11: a symbolic link below is not followed" '[ "$(mode "$ROOT/outside/target")" = 644 ]'
 install_dry "$ROOT/perms-plan"
 check "11: an install plans both commands, after the ownership" '[ "$RC" -eq 0 ] && grep -qF "+ chmod 0750 $ROOT/perms-plan/runway-data" "$OUT" && grep -qF "+ chmod -R o-rwx $ROOT/perms-plan/runway-data" "$OUT" && [ "$(grep -nF "+ chown -R" "$OUT" | head -1 | cut -d: -f1)" -lt "$(grep -nF "+ chmod 0750" "$OUT" | cut -d: -f1)" ]'
+check "11: an install says it closes the data dir" 'grep -qF "closing the data dir to other accounts: $ROOT/perms-plan/runway-data" "$OUT"'
 grep -q '^UMask=0027$' "$HERE/runway.service" && pass || fail "11: the unit sets UMask=0027"
 grep -q '^umask 027$' "$HERE/runway.sh" && pass || fail "11: the launcher sets umask 027"
 

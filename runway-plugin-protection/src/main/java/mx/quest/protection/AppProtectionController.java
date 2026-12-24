@@ -1,6 +1,9 @@
 package mx.quest.protection;
 
-import java.io.IOException;
+import mx.quest.runway.console.ConsoleCallers;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -22,9 +25,14 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * menu entry. This controller only accepts the panel's POST and redirects back to that page. Gated by the plugin's
  * own {@code protection|settings} control point (app realm; the app master/wildcard admin always passes).
  *
+ * <p><b>The same rules as the admin API.</b> The save goes through {@link ProtectionOperations#updateApp}: the same
+ * validation (a known CAPTCHA mode, a score of 0.0 to 1.0), the same atomic merge into the settings in force and the
+ * same {@code protection.settings-changed} activity line, written only when a field changed. A refusal is shown as
+ * the error flash, in the operator's language.
+ *
  * <p><b>Immediate apply.</b> A save updates {@link ProtectionConfigStore}'s live app snapshot and persists it, so
  * the login gate and form guard — which read the store fresh on every check — see the change on the next login
- * with no restart (the panel's whole reason for being over the restart-only generic settings form).
+ * with no restart.
  *
  * <p><b>Secret handling.</b> The captcha secret is <b>masked</b> in the panel (a boolean "configured?" flag, never
  * the plaintext or the {@code ENC(...)} blob), and a <b>blank</b> secret field on POST <b>keeps</b> the stored
@@ -40,12 +48,12 @@ public class AppProtectionController {
     /** Where the panel lives — the POST redirects back here so the flash shows on the plugin settings page. */
     static final String SETTINGS_PAGE = "/__app/plugins/protection/settings";
 
-    private final ProtectionConfigStore store;
+    private final ProtectionOperations operations;
     private final MessageSource messages;
 
-    public AppProtectionController(ProtectionConfigStore store,
+    public AppProtectionController(ProtectionOperations operations,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages) {
-        this.store = store;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -61,19 +69,15 @@ public class AppProtectionController {
                        @RequestParam(required = false) String secretKey,
                        @RequestParam(defaultValue = "0.5") double scoreThreshold,
                        RedirectAttributes redirect) {
-        ProtectionSettings current = store.appSettings();
+        // The panel posts the whole form, so every field is named; a blank secret keeps the stored one.
+        ProtectionOperations.Change change = new ProtectionOperations.Change(Patch.of(honeypotEnabled),
+                Patch.of(maxAttempts), Patch.of(windowSeconds), Patch.of(lockoutSeconds), Patch.of(captchaEnabled),
+                Patch.of(provider), Patch.of(siteKey), Patch.of(secretKey), Patch.of(scoreThreshold));
         try {
-            ProtectionSettings updated = ProtectionForm.merge(current, honeypotEnabled, maxAttempts, windowSeconds,
-                    lockoutSeconds, captchaEnabled, provider, siteKey, secretKey, scoreThreshold);
-            store.saveApp(updated);
+            operations.updateApp(ProtectionOperations.consoleCaller(null), change, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("protection.screen.saved", "Protection settings saved."));
-        } catch (IllegalStateException noKey) {
-            redirect.addFlashAttribute("error",
-                    message("protection.screen.noCipher", "Cannot store the captcha secret: no encryption key is "
-                            + "configured (runway.security.secret-key)."));
-        } catch (IOException e) {
-            redirect.addFlashAttribute("error",
-                    message("protection.screen.failed", "Could not save protection settings."));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         }
         return "redirect:" + SETTINGS_PAGE;
     }

@@ -3,9 +3,10 @@ package mx.quest.runway.console;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.platform.EmbedHostOperations;
 import mx.quest.runway.platform.EmbedHostService;
-import mx.quest.runway.platform.PlatformSettings.EmbedHost;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteCspService;
 import mx.quest.runway.site.SiteStore;
@@ -35,17 +36,17 @@ public class AppEmbedHostsController {
     private final PlatformAuthority platformAuthority;
     private final SiteStore sites;
     private final SiteCspService siteCsp;
-    private final AppActivityLog activity;
+    private final EmbedHostOperations operations;
     private final MessageSource messages;
 
     public AppEmbedHostsController(EmbedHostService hosts, PlatformAuthority platformAuthority, SiteStore sites,
-                                   SiteCspService siteCsp, AppActivityLog activity,
+                                   SiteCspService siteCsp, EmbedHostOperations operations,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.hosts = hosts;
         this.platformAuthority = platformAuthority;
         this.sites = sites;
         this.siteCsp = siteCsp;
-        this.activity = activity;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -74,13 +75,13 @@ public class AppEmbedHostsController {
                        Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            EmbedHost saved = hosts.save(id, label, source, directives);
-            activity.record(authentication.getName(), "platform.embed-host-saved",
-                    saved.id() + " " + saved.source() + " " + String.join(",", saved.directives()));
+            EmbedHostOperations.EmbedHostView saved = operations.save(ConsoleCallers.platform(authentication), id,
+                    label, source, directives, Mode.APPLY);
             redirect.addFlashAttribute("flash", messages.getMessage("op.embed.saved", new Object[] {saved.label()},
                     "Saved.", LocaleContextHolder.getLocale()));
-        } catch (EmbedHostService.Invalid invalid) {
-            redirect.addFlashAttribute("error", message("op.embed.invalid." + invalid.code(), invalid.getMessage()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getCause() instanceof EmbedHostService.Invalid invalid
+                    ? message("op.embed.invalid." + invalid.code(), invalid.getMessage()) : refused.getMessage());
         }
         return "redirect:" + SCREEN;
     }
@@ -89,9 +90,11 @@ public class AppEmbedHostsController {
     @PostMapping(SCREEN + "/remove")
     public String remove(@RequestParam String id, Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
-        if (hosts.remove(id)) {
-            activity.record(authentication.getName(), "platform.embed-host-removed", id);
+        try {
+            operations.remove(ConsoleCallers.platform(authentication), id, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.embed.removed", "Removed."));
+        } catch (OperationException refused) {
+            // Already gone (a second click, another operator): nothing to say, as before.
         }
         return "redirect:" + SCREEN;
     }

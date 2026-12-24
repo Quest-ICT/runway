@@ -6,6 +6,7 @@ import mx.quest.runway.authz.RoleStore;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.ops.sites.SiteOperations;
 import mx.quest.runway.ops.users.SiteUserOperations;
 import mx.quest.runway.security.RunwayUserDetails;
@@ -206,8 +207,8 @@ public class TenantUsersController {
         return ConsoleCallers.person(authentication, tenancyId);
     }
 
-    private static SiteOperations.Patch<String> patch(String value) {
-        return value == null ? SiteOperations.Patch.keep() : SiteOperations.Patch.of(value);
+    private static Patch<String> patch(String value) {
+        return value == null ? Patch.keep() : Patch.of(value);
     }
 
     private RunwayUserDetails actor(Authentication authentication) {

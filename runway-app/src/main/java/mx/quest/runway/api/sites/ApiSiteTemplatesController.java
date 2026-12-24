@@ -1,5 +1,6 @@
 package mx.quest.runway.api.sites;
 
+import mx.quest.runway.api.JsonPatch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -97,7 +98,7 @@ public class ApiSiteTemplatesController {
     }
 
     /** A new template. */
-    @Schema(description = "A new site template.")
+    @Schema(name = "SiteTemplateCreateBody", description = "A new site template.")
     public record CreateBody(
             @Schema(description = "The id: lowercase letters, digits and '-'; cannot be changed.") String id,
             @Schema(description = "The display name; the id when absent.") String name,
@@ -109,7 +110,8 @@ public class ApiSiteTemplatesController {
     @PostMapping(BASE)
     @Operation(summary = "Create a site template", description = "Creates a template with a copy of another's files. "
             + "Written to the activity log as `site-template.created`.")
-    @ApiResponse(responseCode = "201", description = "Created.")
+    @ApiResponse(responseCode = "201", description = "Created.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = TemplateView.class)))
     @ApiResponse(responseCode = "409", description = "`site-template.exists`, `site-template.reserved-id`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`site-template.no-source`: `copyFrom` names no template.",
@@ -141,7 +143,8 @@ public class ApiSiteTemplatesController {
     @Operation(summary = "Import a site template", description = "Creates a template from an archive exported by "
             + "`GET …/site-templates/{id}/export` and sent as an upload of kind `site-template`. The upload is "
             + "deleted once imported. Written to the activity log as `site-template.imported`.")
-    @ApiResponse(responseCode = "201", description = "Imported.")
+    @ApiResponse(responseCode = "201", description = "Imported.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = TemplateView.class)))
     @ApiResponse(responseCode = "422", description = "`site-template.bad-archive`, `site-template.missing-files`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> importZip(@RequestBody ImportBody body,

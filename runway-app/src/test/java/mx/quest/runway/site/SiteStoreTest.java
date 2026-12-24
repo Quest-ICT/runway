@@ -104,6 +104,72 @@ class SiteStoreTest {
         assertTrue(store.find("acme").isEmpty());
     }
 
+    /**
+     * A cluster peer rewrites {@code site.yml} on the shared storage and this node only hears the replayed event:
+     * the event alone must make the next read see the peer's record, or the node keeps serving the old one.
+     */
+    @Test
+    void aSiteEventDropsTheCachedRecordSoAPeersChangeIsSeen(@TempDir Path tmp) throws IOException {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        assertEquals(SearchEngines.VISIBLE, store.find("acme").orElseThrow().searchEngines()); // cached
+        SiteStore peer = storeIn(tmp);
+        peer.save(site("acme", "acme.test").withSearchEngines(SearchEngines.HIDDEN));
+        assertEquals(SearchEngines.VISIBLE, store.find("acme").orElseThrow().searchEngines(), "still cached");
+        store.onSiteChanged(new SiteChangedEvent("acme", SiteChangedEvent.Kind.UPDATED));
+        assertEquals(SearchEngines.HIDDEN, store.find("acme").orElseThrow().searchEngines());
+    }
+
+    /**
+     * Two edits of different fields at the same moment both survive: the second waits for the first and reads its
+     * result, instead of writing the first one's field back to its old value.
+     */
+    @Test
+    void concurrentUpdatesOfDifferentFieldsBothSurvive(@TempDir Path tmp) throws Exception {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        java.util.concurrent.CountDownLatch insideA = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch bStarted = new java.util.concurrent.CountDownLatch(1);
+        Thread a = new Thread(() -> store.update("acme", s -> {
+            insideA.countDown();
+            try {
+                bStarted.await();
+                Thread.sleep(200); // B is now waiting for the lock (or, without it, has already saved)
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            return s.withConfig("Renamed", s.defaultLocale(), s.locales());
+        }));
+        a.start();
+        insideA.await();
+        Thread b = new Thread(() -> {
+            bStarted.countDown();
+            store.update("acme", s -> s.withSearchEngines(SearchEngines.HIDDEN));
+        });
+        b.start();
+        a.join(5000);
+        b.join(5000);
+        Site stored = storeIn(tmp).find("acme").orElseThrow();
+        assertEquals("Renamed", stored.name());
+        assertEquals(SearchEngines.HIDDEN, stored.searchEngines());
+        SiteStore.Change noop = store.update("acme", s -> s);
+        assertFalse(noop.changed(), "an equal record is not written");
+        assertThrows(IllegalArgumentException.class, () -> store.update("nope", s -> s));
+    }
+
+    /** An unknown value in a hand-edited {@code site.yml} reads as hidden: a typo never exposes a hidden site. */
+    @Test
+    void anUnknownSearchEnginesValueInTheFileReadsAsHidden(@TempDir Path tmp) throws IOException {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        Path file = tmp.resolve("sites").resolve("acme").resolve("site.yml");
+        String yaml = Files.readString(file).lines().filter(line -> !line.startsWith("searchEngines:"))
+                .collect(java.util.stream.Collectors.joining("\n", "", "\nsearchEngines: \"hiden\"\n"));
+        Files.writeString(file, yaml);
+        store.evict("acme");
+        assertEquals(SearchEngines.HIDDEN, store.find("acme").orElseThrow().searchEngines());
+    }
+
     @Test
     void anOverlongMaintenanceMessageIsCappedAndClearedWhenOff() {
         Site withHuge = new Site("acme", "Acme", List.of(), EN, List.of(EN), null, SiteStatus.ACTIVE,

@@ -191,6 +191,38 @@ example "frame-src" for an embedded player). Tick the ones your pages use and sa
 **public** pages allow them (never your console). If a host you need is not listed, ask the operator to approve it.
 Scripts from other hosts cannot be switched on here; they are the operator's decision for the whole platform.
 
+**Search engines: visible or hidden.** Under **Site config → Search engines** you choose whether search engines
+such as Google and Bing may index the site. *Visible* is the default, and every site created before this setting
+existed is visible. Choose *Hidden* for a copy that is not the public site (a staging or test copy of it) or for a
+site that is not ready to be found. A hidden site, from the next request on:
+
+- sends every response with `X-Robots-Tag: noindex, nofollow`: pages, documents, images, error pages, the
+  maintenance page. A page's own robots setting cannot override it;
+- serves a `/robots.txt` that disallows everything (`User-agent: *` / `Disallow: /`), in place of whatever a plugin
+  would serve;
+- answers *not found* for its sitemap (`/sitemap.xml` and its parts), `/llms.txt` and the IndexNow key file, so
+  a plugin that tells search engines about changes gets nowhere.
+
+A hidden site is shown as such everywhere you look: a **hidden from search engines** badge next to the site
+name at the top of every console screen, and a **Search engines** card on the console's home. The change is
+written to the site's audit journal (`site.search-engines-changed`). Changing it needs *Configure site*; the
+platform operator can change it too.
+
+What *hidden* does not do: it is a request that well-behaved search engines honour, not a lock. The pages stay
+open to anyone who has the address; to keep people out, use maintenance mode (§3) or ask the operator to suspend
+the site. And a page that is already in search results does not drop out at once: a crawler that obeys the
+`robots.txt` never fetches the page again, so it never sees the `noindex`, and the engine may keep the bare address
+listed for a while. To remove pages that are already indexed, ask the search engine directly (Google Search Console
+and Bing Webmaster Tools have a removal tool). Hide a site before it is first published to avoid this.
+
+To check it from a terminal (replace the address):
+
+```
+curl -sI https://staging.example.com/ | grep -i x-robots-tag   # X-Robots-Tag: noindex, nofollow
+curl -s https://staging.example.com/robots.txt                 # User-agent: * / Disallow: /
+curl -s -o /dev/null -w '%{http_code}\n' https://staging.example.com/sitemap.xml   # 404
+```
+
 Two further site-shaping controls you hold from the console:
 
 - **which languages each page is published in** — set per page in the page editor (**§6**, **§9**);
@@ -240,14 +272,16 @@ the anonymizing setting below applies to the access log only); password recovery
 backups made on your console (§12): a backup saved on the server (`backup.saved`) or deleted (`backup.deleted`), a
 backup downloaded (`backup.downloaded`: `full` for a fresh full backup, `transfer` for a transfer copy, `full` and the
 name for a saved one) and a restore (`site.restored`, naming the backup, or `(upload)` for an uploaded file, then the
-choices made, such as `users=replace routing=keep`) — the
+choices made, such as `users=replace routing=keep searchEngines=from-backup`) — the
 platform operator's own backup work is in the platform's log, not here; role and permission
 changes on **Permissions** (`permissions.role-assigned`, `permissions.permission-granted`,
 `permissions.role-created` and their counterparts); and settings changes — a plugin's settings
 (`plugin.settings-changed`, naming the plugin), the site settings (`site-config.changed`, naming which parts —
-name, languages, contact, parameters) and these log settings (`logs.settings-changed`). Only changes that took
-effect are recorded, and **never a password, a reset link or a setting's value** — a template parameter or a
-plugin setting may hold something you would not want copied into a log.
+name, languages, contact, parameters), whether search engines may index the site (`site.search-engines-changed`,
+with the new value), a content widget's settings (`widget.settings-changed`), the site's protection
+(`protection.settings-changed`, naming the fields that changed) and these log settings (`logs.settings-changed`).
+Only changes that took effect are recorded, and **never a password, a reset link or a setting's value** — a template
+parameter or a plugin setting may hold something you would not want copied into a log.
 
 The journal is a table, newest first, 100 entries per page, covering everything your retention keeps (page
 through it with **Older** / **Newer**). Filter by a **date range**, an **actor** and an **action** — both match
@@ -435,15 +469,16 @@ assigned the same way.
 ### 5.1 API tokens for programs and AI agents
 
 A program or an AI agent can do some of this work through Runway's admin API instead of the console: manage the
-site's users, roles and permissions, and its backups. It needs a **site token**, which the site's superadmin or an
-administrator issues under **Settings → API tokens**:
+site's users, roles and permissions, its backups, its plugin settings and widget instances, whether search engines
+may index it, and, while the protection module runs, its protection; it can also read the site's dashboard. It needs
+a **site token**, which the site's superadmin or an administrator issues under **Settings → API tokens**:
 
 - Name the token after the program that will use it; the name appears in the audit log beside every change it makes.
 - Tick only the permissions the program needs. A token never holds more than you do, and it stops working
   (*suspended*) if you lose one of those permissions, are suspended, or change your password, until you reactivate it.
-- **Capabilities** are powers no role can be given: restoring the site, downloading full backups, managing roles,
-  reading the site's logs, and setting people's passwords. The screen warns about the risky ones; an account a token
-  creates outlives the token.
+- **Capabilities** are powers no role can be given: restoring the site, downloading full backups, managing roles
+  (which also covers the site's plugin settings), reading the site's logs, and setting people's passwords. The
+  screen warns about the risky ones; an account a token creates outlives the token.
 - Leave the address ranges empty unless the program runs on another machine.
 - Copy the token when it is shown: it is shown once. Give it to the program as a secret, never in a link or a shared
   document. **Rotate** it if it may have leaked, **Revoke** it when the program no longer needs it.
@@ -1214,7 +1249,8 @@ The core stops at the page's own `<head>`. The crawl surfaces themselves — `/s
 and `/llms.txt` — and the schema.org structured data that says what a page *is* come from a plugin (the `discoverability` plugin
 does all four), if your operator has installed one; it then appears in the **Settings** dropdown
 with its own per-site form (**§8**). Without one your site serves no `/robots.txt` at all, which crawlers read as
-*everything allowed*.
+*everything allowed*. A site **hidden from search engines** (§3) serves none of these: its `robots.txt` disallows
+everything, whatever the plugin is set to, and its sitemap and `llms.txt` answer *not found*.
 
 ### Site insights — what visitors reach, and what they miss
 
@@ -1375,7 +1411,11 @@ audit journal keeps its record (the backup acts made here are in it, §3).
 The restore asks what becomes of the site's **accounts** (its users, roles and permissions): *Replace accounts with the
 backup's* (everyone as they were when the backup was taken; the preselected choice), *Keep this site's accounts* (the
 people who can sign in now still can, with the roles they have now), or *Bring the backup's accounts, disabled* (each
-one stays disabled until an administrator enables it on **Users**). A backup of **another site** is refused with
+one stays disabled until an administrator enables it on **Users**). It also asks about **search engines** (§3):
+*As in the backup* (the preselected choice: the site comes back visible or hidden as it was when the backup was
+taken; a backup made before the setting existed brings it back visible) or *Keep this site's setting* (it stays as
+it is now, whatever the backup says). Keep it when you restore a backup of the public site onto a hidden copy. When
+the restored site is hidden, the confirmation says so. A backup of **another site** is refused with
 *This backup is of site "…", not "…"*, and nothing changes: only the platform operator can bring another site's backup
 in, as a new site.
 

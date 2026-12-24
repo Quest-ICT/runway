@@ -18,6 +18,7 @@ import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.wizard.Restarter;
 import mx.quest.runway.platform.KernelSettings;
 import mx.quest.runway.platform.KernelSettingsService;
 import mx.quest.runway.plugin.EssentialFloor;
@@ -36,7 +37,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * The platform's System operations: what is running and how it is, the
- * dashboard's counts, and clearing the template cache. Shared by the console and the admin API; each operation checks
+ * dashboard's counts, clearing the template cache, and the restart. Shared by the console and the admin API; each operation checks
  * its caller itself, so neither adapter can skip a rule.
  *
  * <p>Every answer describes <b>the node that serves the call</b>: version and plugins are the same on every node of a
@@ -47,6 +48,9 @@ public class SystemOperations {
 
     /** The action written to the platform activity log when the template cache is cleared. */
     public static final String TEMPLATE_CACHE_CLEARED = "platform.template-cache-cleared";
+
+    /** The action written to the platform activity log when a restart is asked for (the console's, since 0.x). */
+    public static final String RESTART_REQUESTED = "platform.restart";
 
     private final OperationGuard guard;
     private final RuntimeInfoService info;
@@ -63,13 +67,14 @@ public class SystemOperations {
     private final ObjectProvider<SiteHealthService> siteHealth;
     private final TemplateCacheService templateCache;
     private final AppActivityLog activity;
+    private final Restarter restarter;
 
     public SystemOperations(OperationGuard guard, RuntimeInfoService info, ObjectProvider<BuildProperties> build,
                             ObjectProvider<PluginAdminService> plugins, RunningPlugins running,
                             KernelSettingsService kernelSettings, SiteStore sites, AppUserStore appUsers,
                             DashboardCardRegistry cards, StorageHealthIndicator storage, EssentialFloor essentialFloor,
                             AuthzStoreIntegrity authzIntegrity, ObjectProvider<SiteHealthService> siteHealth,
-                            TemplateCacheService templateCache, AppActivityLog activity) {
+                            TemplateCacheService templateCache, AppActivityLog activity, Restarter restarter) {
         this.guard = guard;
         this.info = info;
         this.build = build;
@@ -85,6 +90,7 @@ public class SystemOperations {
         this.siteHealth = siteHealth;
         this.templateCache = templateCache;
         this.activity = activity;
+        this.restarter = restarter;
     }
 
     // ---- about ---------------------------------------------------------------------------------------------
@@ -279,7 +285,9 @@ public class SystemOperations {
         guard.requireAny(caller, Permissions.VIEW_APP_DASHBOARD);
         List<CardRef> visible = cards.cardsFor(Realm.APPLICATION, permission -> guard.may(caller, permission, null))
                 .stream().map(card -> new CardRef(card.pluginId(), card.template(), card.order())).toList();
-        return new Dashboard(sites.findAll().size(), appUsers.list().size(), running.installed().size(), visible);
+        List<Site> all = sites.findAll();
+        List<String> hidden = all.stream().filter(Site::hiddenFromSearchEngines).map(Site::id).sorted().toList();
+        return new Dashboard(all.size(), appUsers.list().size(), running.installed().size(), visible, hidden);
     }
 
     /**
@@ -287,12 +295,16 @@ public class SystemOperations {
      * @param appUsers how many platform users exist
      * @param plugins how many plugins run
      * @param cards   the plugin cards the caller may see, in display order
+     * @param hiddenFromSearchEngines the ids of the sites search engines are asked not to index, sorted
      */
     public record Dashboard(
             @Schema(description = "How many sites exist.") int sites,
             @Schema(description = "How many platform users exist.") int appUsers,
             @Schema(description = "How many plugins run.") int plugins,
-            @Schema(description = "The plugin cards the caller may see, in display order.") List<CardRef> cards) {
+            @Schema(description = "The plugin cards the caller may see, in display order.") List<CardRef> cards,
+            @Schema(description = "The ids of the sites hidden from search engines (search engines are asked not "
+                    + "to index them), sorted; empty when every site may be indexed.")
+                    List<String> hiddenFromSearchEngines) {
     }
 
     /**
@@ -330,6 +342,58 @@ public class SystemOperations {
      * @param node    the node whose cache this was
      * @param cleared {@code true} when cleared; {@code false} for a dry run
      */
-    public record TemplateCacheCleared(String node, boolean cleared) {
+    @Schema(description = "The outcome of clearing a node's template cache.")
+    public record TemplateCacheCleared(
+            @Schema(description = "The node whose cache this was; on a cluster, the only node cleared.") String node,
+            @Schema(description = "`true` when cleared; `false` for a dry run, which clears nothing.")
+            boolean cleared) {
+    }
+
+    // ---- restart -------------------------------------------------------------------------------------------
+
+    /**
+     * Checks that {@code caller} may restart the node: the platform realm and {@code RESTART} (for a person, the
+     * application master or a wildcard administrator, as on the console). Changes nothing; the API calls it before
+     * it queues the restart job, so a refusal is an immediate {@code 403} rather than a failed job.
+     */
+    public void checkRestart(Caller caller) {
+        guard.requirePlatform(caller);
+        guard.requireAny(caller, Permissions.RESTART);
+    }
+
+    /**
+     * Restarts the node that serves the call, to apply what only a start reads: plugin installs, upgrades and
+     * removals, and kernel settings saved as pending. The context closes gracefully and the process exits with the
+     * relaunch code, which the service manager (or the launcher's own loop) turns into a fresh start; without a
+     * supervisor the process simply stops. Running admin API jobs finish first, since shutdown never interrupts one.
+     *
+     * <p>Applied, it writes {@value #RESTART_REQUESTED} to the platform activity log and returns at once: the exit
+     * follows on a background thread a moment later, so the answer reaches the caller. A dry run checks the caller and
+     * restarts nothing. On a cluster it restarts this node only.
+     *
+     * @return the node, when its current process started (a caller polls {@code about} until {@code startedAt}
+     *         changes), and whether a restart was asked for
+     */
+    public RestartRequested restart(Caller caller, Mode mode) {
+        checkRestart(caller);
+        Instant startedAt = Instant.ofEpochMilli(ManagementFactory.getRuntimeMXBean().getStartTime());
+        if (mode.applies()) {
+            activity.record(caller.auditActor(), RESTART_REQUESTED, caller.withAuditDetail(""));
+            restarter.restart();
+        }
+        return new RestartRequested(info.nodeName(), startedAt, mode.applies());
+    }
+
+    /**
+     * @param node       the node that restarts
+     * @param startedAt  when its current process started; a different value from {@code about} means the restart
+     *                   is done
+     * @param restarting {@code true} when the restart was asked for; {@code false} for a dry run
+     */
+    public record RestartRequested(
+            @Schema(description = "The node that restarts.") String node,
+            @Schema(description = "When its current process started. Once `GET /__api/v1/app/about` reports a "
+                    + "different `startedAt`, the restart is done.") Instant startedAt,
+            @Schema(description = "`true` when the restart was asked for; `false` for a dry run.") boolean restarting) {
     }
 }

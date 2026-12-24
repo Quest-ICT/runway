@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
 import java.util.List;
 import mx.quest.runway.plugin.PluginSettingDef;
+import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.plugin.SettingValidationException;
 import mx.quest.runway.site.SiteResolver;
 import mx.quest.runway.storage.PathSafety;
@@ -43,12 +44,15 @@ public class WidgetInstancesController {
     private final WidgetSettingsCatalog catalog;
     private final WidgetInstanceConfigService config;
     private final MessageSource messages;
+    private final mx.quest.runway.ops.plugins.SitePluginOperations sitePluginOps;
 
     public WidgetInstancesController(SiteResolver siteResolver, WidgetInstanceDiscovery discovery,
+                                     mx.quest.runway.ops.plugins.SitePluginOperations sitePluginOps,
                                      WidgetSettingsCatalog catalog, WidgetInstanceConfigService config,
                                      @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                      SettingRefusals refusals) {
         this.refusals = refusals;
+        this.sitePluginOps = sitePluginOps;
         this.siteResolver = siteResolver;
         this.discovery = discovery;
         this.catalog = catalog;
@@ -89,7 +93,8 @@ public class WidgetInstancesController {
     @PostMapping("/__admin/widgets/{type}/{instance}")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
     public String save(@PathVariable String type, @PathVariable String instance, HttpServletRequest request,
-                       RedirectAttributes redirect) {
+                       RedirectAttributes redirect,
+                       org.springframework.security.core.Authentication authentication) {
         String siteId = currentSiteId();
         if (!PathSafety.isSafeId(type) || !PathSafety.isSafeId(instance)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid widget instance");
@@ -100,12 +105,13 @@ public class WidgetInstancesController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "widget type '" + type + "' is not configurable");
         }
         try {
-            config.save(siteId, type, instance, schema,
+            sitePluginOps.saveWidgetForm(ConsoleCallers.person(authentication, siteId), siteId, type, instance,
                     PluginSettingsController.submittedValues(request, schema));
             redirect.addFlashAttribute("flash",
                     message("op.widgets.saved", "Widget settings saved — applied immediately."));
-        } catch (SettingValidationException invalid) {
-            redirect.addFlashAttribute("error", refusals.describe(invalid));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getCause() instanceof SettingValidationException invalid
+                    ? refusals.describe(invalid) : message("op.widgets.failed", "Could not save widget settings."));
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", message("op.widgets.failed", "Could not save widget settings."));
         }

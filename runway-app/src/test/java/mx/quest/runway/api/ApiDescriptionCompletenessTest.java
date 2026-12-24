@@ -5,7 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
@@ -56,8 +58,11 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>every API handler carries {@code @Operation} with a summary and a description, every path, query and header
  *       parameter a {@code @Parameter} description, and every component of a request record a
  *       {@code @Schema} description;</li>
- *   <li>the generated document lists every mapped API endpoint, and every property of every schema in it has a
- *       description;</li>
+ *   <li>the generated document lists every mapped API endpoint, every property of every schema in it has a
+ *       description, and every success answer that is not a file download names its schema (an answer declared
+ *       {@code ResponseEntity<?>} documents as a bare object unless its {@code @ApiResponse} gives the type);</li>
+ *   <li>no two classes the API reads or answers share a schema name, which would make the document show one
+ *       class's fields for the other;</li>
  *   <li>the document equals the committed {@code docs/api/openapi.json}, so each change to the API shows as a
  *       reviewable diff. When it differs the test writes the new one to {@code target/openapi.json} and says how to
  *       refresh the committed copy.</li>
@@ -68,6 +73,9 @@ class ApiDescriptionCompletenessTest {
 
     private static final Path SNAPSHOT = Path.of("..", "docs", "api", "openapi.json");
     private static final JsonMapper JSON = JsonMapper.builder().build();
+    /** Answers that are files: their body is the bytes, so they need no schema. */
+    private static final Set<String> FILE_MEDIA_TYPES = Set.of("application/zip", "text/csv",
+            "application/octet-stream");
 
     @DynamicPropertySource
     static void config(DynamicPropertyRegistry registry) throws IOException {
@@ -124,6 +132,45 @@ class ApiDescriptionCompletenessTest {
         assertThat(problems).isEmpty();
     }
 
+    /**
+     * The generator names a schema after the class's simple name, and two classes with the same simple name silently
+     * share one schema: the document then shows one class's fields for the other's request or answer. Every type an
+     * API handler reads or answers, and every type inside one, must therefore have a schema name of its own; a
+     * {@code @Schema(name = ...)} gives a duplicate one. A generic class must not fix its name, or each of its
+     * parameterizations (each list's page) shares one schema.
+     */
+    @Test
+    void noTwoTypesShareASchemaName() {
+        Map<String, Set<String>> byName = new java.util.TreeMap<>();
+        Set<java.lang.reflect.Type> seen = new java.util.HashSet<>();
+        for (HandlerMethod handler : apiHandlers().values()) {
+            Method method = handler.getMethod();
+            walk(method.getGenericReturnType(), byName, seen);
+            for (java.lang.reflect.Parameter parameter : method.getParameters()) {
+                if (parameter.isAnnotationPresent(RequestBody.class)) {
+                    walk(parameter.getParameterizedType(), byName, seen);
+                }
+            }
+            Operation operation = AnnotatedElementUtils.findMergedAnnotation(method, Operation.class);
+            if (operation != null) {
+                for (Content content : operation.requestBody().content()) {
+                    walk(content.schema().implementation(), byName, seen);
+                }
+            }
+            for (ApiResponse response : AnnotatedElementUtils.findMergedRepeatableAnnotations(method,
+                    ApiResponse.class)) {
+                for (Content content : response.content()) {
+                    walk(content.schema().implementation(), byName, seen);
+                    walk(content.array().schema().implementation(), byName, seen);
+                }
+            }
+        }
+        List<String> shared = byName.entrySet().stream().filter(e -> e.getValue().size() > 1)
+                .map(e -> e.getKey() + " " + e.getValue()).toList();
+        assertThat(byName).as("the walk reached the API's types").containsKeys("SiteView", "Problem");
+        assertThat(shared).as("schema names used by more than one class").isEmpty();
+    }
+
     @Test
     void theDocumentListsEveryEndpointDescribesEveryFieldAndMatchesTheCommittedCopy() throws Exception {
         JsonNode document = fetch();
@@ -146,6 +193,19 @@ class ApiDescriptionCompletenessTest {
                         problems.add("schema " + schema.getKey() + "." + property.getKey() + " has no description");
                     }
                 }));
+        document.path("paths").properties().forEach(path -> path.getValue().properties().forEach(op -> op.getValue()
+                .path("responses").properties().forEach(response -> {
+                    if (!response.getKey().startsWith("2")) {
+                        return;
+                    }
+                    response.getValue().path("content").properties().forEach(media -> {
+                        if (!FILE_MEDIA_TYPES.contains(media.getKey()) && untyped(media.getValue().path("schema"))) {
+                            problems.add("untyped answer: " + op.getKey().toUpperCase(java.util.Locale.ROOT) + " "
+                                    + path.getKey() + " " + response.getKey() + " " + media.getKey()
+                                    + " (give its @ApiResponse a content schema)");
+                        }
+                    });
+                })));
         assertThat(problems).isEmpty();
 
         String generated = JSON.writerWithDefaultPrettyPrinter().writeValueAsString(document) + "\n";
@@ -159,6 +219,61 @@ class ApiDescriptionCompletenessTest {
     }
 
     // ---- helpers -------------------------------------------------------------------------------------------
+
+    /** Records every Runway class reachable from {@code type} under its schema name, through records and fields. */
+    private static void walk(java.lang.reflect.Type type, Map<String, Set<String>> byName,
+                             Set<java.lang.reflect.Type> seen) {
+        if (type == null || !seen.add(type)) {
+            return;
+        }
+        if (type instanceof java.lang.reflect.ParameterizedType parameterized) {
+            walk(parameterized.getRawType(), byName, seen);
+            for (java.lang.reflect.Type argument : parameterized.getActualTypeArguments()) {
+                walk(argument, byName, seen);
+            }
+        } else if (type instanceof java.lang.reflect.WildcardType wildcard) {
+            for (java.lang.reflect.Type bound : wildcard.getUpperBounds()) {
+                walk(bound, byName, seen);
+            }
+        } else if (type instanceof java.lang.reflect.GenericArrayType array) {
+            walk(array.getGenericComponentType(), byName, seen);
+        } else if (type instanceof Class<?> c) {
+            if (c.isArray()) {
+                walk(c.getComponentType(), byName, seen);
+                return;
+            }
+            if (c.isPrimitive() || c.isEnum() || c == Void.class || !c.getName().startsWith("mx.quest.")) {
+                return;
+            }
+            Schema schema = c.getAnnotation(Schema.class);
+            boolean fixedName = schema != null && !schema.name().isBlank();
+            String name = fixedName ? schema.name() : c.getSimpleName();
+            byName.computeIfAbsent(name, k -> new TreeSet<>()).add(c.getName());
+            if (fixedName && c.getTypeParameters().length > 0) {
+                // Every parameterization would share the one name, so every list one item type.
+                byName.get(name).add(c.getName() + "<every type argument>");
+            }
+            if (c.isRecord()) {
+                for (RecordComponent component : c.getRecordComponents()) {
+                    walk(component.getGenericType(), byName, seen);
+                }
+            } else {
+                for (java.lang.reflect.Field field : c.getDeclaredFields()) {
+                    if (!java.lang.reflect.Modifier.isStatic(field.getModifiers())) {
+                        walk(field.getGenericType(), byName, seen);
+                    }
+                }
+            }
+        }
+    }
+
+    /** No schema, an empty one, or a bare {@code object}: a reader cannot tell what the answer holds. */
+    private static boolean untyped(JsonNode schema) {
+        if (schema.isMissingNode() || schema.isEmpty()) {
+            return true;
+        }
+        return schema.size() == 1 && "object".equals(schema.path("type").asString(""));
+    }
 
     private Map<RequestMappingInfo, HandlerMethod> apiHandlers() {
         Map<RequestMappingInfo, HandlerMethod> api = new java.util.LinkedHashMap<>();

@@ -6,6 +6,9 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import mx.quest.runway.console.ConsoleCallers;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.spi.service.ConsoleScreen;
 import mx.quest.runway.web.ClientIp;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -30,9 +33,13 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * Renders inside the kernel {@code op-layout} shell as a {@link ConsoleScreen} (the SPI's shell seam), supplying only
  * its {@code contentTemplate} + {@code pageTitleKey}.
  *
- * <p><b>Safety rail.</b> A manual block refuses the operator's own gated IP and any allowlisted/loopback address
- * (rejected with a clear message) — {@link IpBlocklist#block} enforces the allowlist rule too, so the screen can
- * never lock the operator out of the console. A manual block persists; an unblock removes it.
+ * <p><b>Safety rail.</b> Block and unblock go through {@link ProtectionOperations#block} and
+ * {@link ProtectionOperations#unblock}, so the screen applies exactly the admin API's rules and writes the same
+ * activity lines: a block refuses the operator's own address, any allowlisted or loopback one, a malformed one, a
+ * range that covers every address alone or with the blocks in force, a range wider than {@code /8} (IPv4) or
+ * {@code /16} (IPv6) without {@code MANAGE_PROTECTION}, a duration over a year, an over-long reason, and a new block
+ * once the blocks in force are at their limit. A refusal is shown as the error flash, in the operator's language.
+ * A manual block persists; an unblock removes it.
  */
 @Controller
 @ConsoleScreen
@@ -44,12 +51,14 @@ public class DosController {
 
     private final TokenBucketRateLimiter limiter;
     private final IpBlocklist blocklist;
+    private final ProtectionOperations operations;
     private final MessageSource messages;
 
-    public DosController(TokenBucketRateLimiter limiter, IpBlocklist blocklist,
+    public DosController(TokenBucketRateLimiter limiter, IpBlocklist blocklist, ProtectionOperations operations,
                          @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.limiter = limiter;
         this.blocklist = blocklist;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -94,24 +103,17 @@ public class DosController {
                         HttpServletRequest request,
                         RedirectAttributes redirect) {
         String target = ip == null ? "" : ip.trim();
-        String self = ClientIp.of(request);
         if (target.isBlank()) {
             redirect.addFlashAttribute("error", message("dos.block.blank", "Enter an IP address or CIDR to block."));
-        } else if (target.equals(self) || blocklist.isAllowlisted(target)) {
-            redirect.addFlashAttribute("error",
-                    message("dos.block.refused", "Refusing to block your own address or an allowlisted one."));
-        } else {
-            String why = (reason == null || reason.isBlank())
-                    ? message("dos.source.manual", "manual")
-                    : reason.trim();
-            boolean applied = blocklist.block(target, seconds, why, true);
-            if (applied) {
-                redirect.addFlashAttribute("flash", message("dos.block.done", "Address blocked."));
-            } else {
-                // block() only refuses allowlisted/blank — already handled above; this is a defensive fallback.
-                redirect.addFlashAttribute("error",
-                        message("dos.block.refused", "Refusing to block your own address or an allowlisted one."));
-            }
+            return "redirect:/__app/dos";
+        }
+        String why = (reason == null || reason.isBlank()) ? message("dos.source.manual", "manual") : reason;
+        try {
+            operations.block(ProtectionOperations.consoleCaller(null), target, seconds, why, ClientIp.of(request),
+                    Mode.APPLY);
+            redirect.addFlashAttribute("flash", message("dos.block.done", "Address blocked."));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         }
         return "redirect:/__app/dos";
     }
@@ -120,8 +122,12 @@ public class DosController {
     @PreAuthorize("@authz.may('protection|settings')")
     public String unblock(@RequestParam(required = false) String ip, RedirectAttributes redirect) {
         if (ip != null && !ip.isBlank()) {
-            blocklist.unblock(ip.trim());
-            redirect.addFlashAttribute("flash", message("dos.unblock.done", "Address unblocked."));
+            try {
+                operations.unblock(ProtectionOperations.consoleCaller(null), ip, Mode.APPLY);
+                redirect.addFlashAttribute("flash", message("dos.unblock.done", "Address unblocked."));
+            } catch (OperationException refused) {
+                redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+            }
         }
         return "redirect:/__app/dos";
     }
@@ -134,7 +140,6 @@ public class DosController {
     public record OffenderRow(String ip, long requests, long throttled, boolean blocked) {
     }
 
-    /** A blocklist row for the screen: the IP/CIDR, reason, source (manual/auto), expiry text, and manual flag. */
     /**
      * A block that is no longer in force: what it was, and when it ended.
      *
@@ -145,6 +150,7 @@ public class DosController {
     public record EndedRow(String ip, String reason, String source, String endedAt) {
     }
 
+    /** A blocklist row for the screen: the IP/CIDR, reason, source (manual/auto), expiry text, and manual flag. */
     public record BlockRow(String ip, String reason, String source, String until, boolean manual) {
     }
 }

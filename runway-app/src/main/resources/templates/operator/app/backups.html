@@ -80,6 +80,13 @@
                             <option id="cs-users-none" value="none">No accounts (its superadmins only)</option>
                         </select>
                     </div>
+                    <div class="col-md-6 mb-2">
+                        <label class="form-label" id="cs-l-search" for="cs-search">Search engines</label>
+                        <select class="form-select" id="cs-search" name="searchEngines">
+                            <option id="cs-search-from-backup" value="from-backup" selected>As in the backup</option>
+                            <option id="cs-search-hidden" value="hidden">Hidden from search engines</option>
+                        </select>
+                    </div>
                 </div>
                 <button type="submit" class="btn btn-primary" id="cs-submit">Create site</button>
             </form>
@@ -115,6 +122,11 @@
                             <option class="o-archive" value="archive" selected>Use the backup's hosts</option>
                             <option class="o-keep" value="keep">Keep this site's hosts</option>
                         </select>
+                        <select class="sc-restore-search form-select form-select-sm d-inline-block" name="searchEngines"
+                                aria-label="Search engines" style="width:auto">
+                        <option class="o-from-backup" value="from-backup" selected>Search engines: as in the backup</option>
+                        <option class="o-keep" value="keep">Search engines: keep this site's setting</option>
+                        </select>
                         <button class="btn btn-sm btn-danger sc-restore" type="submit">Restore</button>
                     </form>
                 </div>
@@ -134,6 +146,11 @@
                                     aria-label="Hosts" style="width:auto">
                             <option class="o-archive" value="archive" selected>Use the backup's hosts</option>
                             <option class="o-keep" value="keep">Keep this site's hosts</option>
+                            </select>
+                            <select class="si-restore-search form-select form-select-sm d-inline-block" name="searchEngines"
+                                    aria-label="Search engines" style="width:auto">
+                            <option class="o-from-backup" value="from-backup" selected>Search engines: as in the backup</option>
+                            <option class="o-keep" value="keep">Search engines: keep this site's setting</option>
                             </select>
                             <button class="btn btn-sm si-restore" type="submit">Restore</button>
                         </form>

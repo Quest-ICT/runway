@@ -61,6 +61,373 @@
         },
         "type" : "object"
       },
+      "ActivityPage" : {
+        "properties" : {
+          "items" : {
+            "description" : "The entries, newest first.",
+            "items" : {
+              "$ref" : "#/components/schemas/Entry"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          },
+          "truncated" : {
+            "description" : "`true` when the scan stopped at its limit before reading the whole log: narrow the filter (a date range) to see older entries.",
+            "type" : "boolean"
+          }
+        },
+        "type" : "object"
+      },
+      "Adopted" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`false` for a dry run.",
+            "type" : "boolean"
+          },
+          "key" : {
+            "description" : "The setting.",
+            "type" : "string"
+          },
+          "lockedBy" : {
+            "description" : "Where the server sets it.",
+            "type" : "string"
+          },
+          "stored" : {
+            "description" : "`true` when the console now stores the server's value; `false` when none was needed (the default is the same) or for a dry run.",
+            "type" : "boolean"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageAppUserView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/AppUserView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageEmbedHostView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/EmbedHostView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageJob" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/Job"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageKernelSettingView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/KernelSettingView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageLevelView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/LevelView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageSiteTraffic" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/SiteTraffic"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageSiteUserView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/SiteUserView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageSiteView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/SiteView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageStoredBackup" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/StoredBackup"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageSuperadminView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/SuperadminView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageTemplateView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/TemplateView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "ApiPageWidgetInstanceView" : {
+        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
+        "properties" : {
+          "items" : {
+            "description" : "The items of this page.",
+            "items" : {
+              "$ref" : "#/components/schemas/WidgetInstanceView"
+            },
+            "type" : "array"
+          },
+          "next" : {
+            "description" : "The cursor for the next page; absent on the last page.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "AppRoleBody" : {
+        "description" : "A new custom role.",
+        "properties" : {
+          "inherits" : {
+            "description" : "Existing custom roles it inherits; the token must hold every key of each. Optional.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "name" : {
+            "description" : "1 to 64 letters, digits, `_` or `-`; not a reserved or existing role's name.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "AppUserCreateBody" : {
+        "description" : "A new platform user.",
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console; the username when absent.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "A recovery address for \"Forgot your password?\"; optional.",
+            "type" : "string"
+          },
+          "password" : {
+            "description" : "The first password, chosen by the caller; stored only as a hash and never returned.",
+            "type" : "string",
+            "writeOnly" : true
+          },
+          "roles" : {
+            "description" : "Platform custom roles to assign as well; the token must hold every key each role carries. Optional.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "tier" : {
+            "description" : "The access tier: `SYSTEMOPERATOR` (only what is granted) or `SYSTEMADMIN` (every grantable platform permission). The token must hold every key the tier carries.",
+            "type" : "string"
+          },
+          "username" : {
+            "description" : "The login name; free among the platform's users, ignoring case.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "AppUserCreated" : {
+        "properties" : {
+          "roles" : {
+            "description" : "The custom roles assigned.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "user" : {
+            "$ref" : "#/components/schemas/AppUserView",
+            "description" : "The created user."
+          }
+        },
+        "type" : "object"
+      },
+      "AppUserEditDoc" : {
+        "description" : "A change to a platform user. An absent field keeps its value.",
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console; empty for the username.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "The recovery address; empty for none.",
+            "type" : "string"
+          },
+          "tier" : {
+            "description" : "The access tier, `SYSTEMOPERATOR` or `SYSTEMADMIN`; not your issuer's own nor the pinned superadmin's. The token must hold every key of both the old and the new tier.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "AppUserView" : {
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "The recovery address, or empty.",
+            "type" : "string"
+          },
+          "enabled" : {
+            "description" : "May sign in.",
+            "type" : "boolean"
+          },
+          "id" : {
+            "description" : "The stable principal id.",
+            "type" : "string"
+          },
+          "manageable" : {
+            "description" : "Whether the caller may act on this user (the bounded-authority rule).",
+            "type" : "boolean"
+          },
+          "pinned" : {
+            "description" : "Whether this is the pinned application superadmin, which can be neither deleted, suspended nor re-tiered.",
+            "type" : "boolean"
+          },
+          "tier" : {
+            "description" : "The access tier: `SYSTEMSUPERADMIN` (the pinned superadmin only), `SYSTEMADMIN` or `SYSTEMOPERATOR`.",
+            "type" : "string"
+          },
+          "username" : {
+            "description" : "The login name.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "CardRef" : {
         "properties" : {
           "order" : {
@@ -79,35 +446,51 @@
         },
         "type" : "object"
       },
-      "CreateBody" : {
-        "description" : "A new site user.",
+      "CompressionDoc" : {
         "properties" : {
-          "displayName" : {
-            "description" : "The name shown in the console; the username when absent.",
+          "brotli" : {
+            "description" : "Brotli.",
+            "type" : [ "boolean", "null" ]
+          },
+          "enabled" : {
+            "description" : "The master switch.",
+            "type" : [ "boolean", "null" ]
+          },
+          "gzip" : {
+            "description" : "gzip.",
+            "type" : [ "boolean", "null" ]
+          }
+        },
+        "type" : "object"
+      },
+      "CompressionView" : {
+        "properties" : {
+          "brotli" : {
+            "description" : "Brotli, as it applies now.",
+            "type" : "boolean"
+          },
+          "brotliLockedBy" : {
+            "description" : "Where the server itself sets Brotli, or `null`.",
             "type" : "string"
           },
-          "email" : {
-            "description" : "A recovery address for \"Forgot your password?\"; optional.",
+          "brotliNativeAvailable" : {
+            "description" : "Whether the Brotli native library loaded on this node; without it only gzip is sent.",
+            "type" : "boolean"
+          },
+          "enabled" : {
+            "description" : "The master switch, as it applies now.",
+            "type" : "boolean"
+          },
+          "enabledLockedBy" : {
+            "description" : "Where the server itself sets the master switch (then it cannot be changed here), or `null`.",
             "type" : "string"
           },
-          "password" : {
-            "description" : "The first password, chosen by the caller; stored only as a hash and never returned.",
-            "type" : "string",
-            "writeOnly" : true
+          "gzip" : {
+            "description" : "gzip, as it applies now.",
+            "type" : "boolean"
           },
-          "roles" : {
-            "description" : "Custom roles of the site to assign as well; needs `MANAGE_ROLES`, and the token must hold every key each role carries. Optional.",
-            "items" : {
-              "type" : "string"
-            },
-            "type" : "array"
-          },
-          "tier" : {
-            "description" : "The access tier: `OPERATOR` (only what is granted) or `ADMIN` (everything on the site). The token must hold every key the tier carries.",
-            "type" : "string"
-          },
-          "username" : {
-            "description" : "The login name; free among the site's users and superadmins, ignoring case.",
+          "gzipLockedBy" : {
+            "description" : "Where the server itself sets gzip, or `null`.",
             "type" : "string"
           }
         },
@@ -124,6 +507,13 @@
             "description" : "The plugin cards the caller may see, in display order.",
             "items" : {
               "$ref" : "#/components/schemas/CardRef"
+            },
+            "type" : "array"
+          },
+          "hiddenFromSearchEngines" : {
+            "description" : "The ids of the sites hidden from search engines (search engines are asked not to index them), sorted; empty when every site may be indexed.",
+            "items" : {
+              "type" : "string"
             },
             "type" : "array"
           },
@@ -217,15 +607,75 @@
         },
         "type" : "object"
       },
-      "EditDoc" : {
-        "description" : "A change to a superadmin's profile. An absent field keeps its value.",
+      "EmbedHostDoc" : {
+        "description" : "An embed host's approval.",
         "properties" : {
-          "displayName" : {
-            "description" : "The name shown in the console; empty for the username.",
+          "directives" : {
+            "items" : {
+              "description" : "A directive it may join: `frame-src`, `img-src`, `media-src`, `font-src`, `style-src` or `connect-src`.",
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "label" : {
+            "description" : "Its name on the console, up to 60 characters.",
             "type" : "string"
           },
-          "email" : {
-            "description" : "The recovery address; empty for none.",
+          "source" : {
+            "description" : "`https://` and a host, such as `https://www.youtube-nocookie.com`.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "EmbedHostView" : {
+        "properties" : {
+          "directives" : {
+            "description" : "The directives it may join (`frame-src`, `img-src`, …).",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "id" : {
+            "description" : "Its id: lowercase letters, digits and dashes, such as `youtube`.",
+            "type" : "string"
+          },
+          "label" : {
+            "description" : "Its name on the console.",
+            "type" : "string"
+          },
+          "sites" : {
+            "description" : "The sites that switched it on (empty in the answer to an approval).",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "source" : {
+            "description" : "The source added to the policy: `https://` and a host, such as `https://www.youtube-nocookie.com`.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "Entry" : {
+        "properties" : {
+          "action" : {
+            "description" : "What, such as `platform.settings-changed`.",
+            "type" : "string"
+          },
+          "actor" : {
+            "description" : "Who: a username, or `api:<token-id>` for a token.",
+            "type" : "string"
+          },
+          "detail" : {
+            "description" : "The detail written with it; for a token it ends with `via=api token=… issuer=… ip=…`.",
+            "type" : "string"
+          },
+          "time" : {
+            "description" : "When it happened.",
+            "format" : "date-time",
             "type" : "string"
           }
         },
@@ -336,6 +786,34 @@
         },
         "type" : "object"
       },
+      "InstallBody" : {
+        "description" : "A plugin archive to install.",
+        "properties" : {
+          "uploadId" : {
+            "description" : "A completed upload of kind `plugin` (`POST /__api/v1/app/uploads`); it is used up by the install.",
+            "type" : "string"
+          }
+        },
+        "required" : [ "uploadId" ],
+        "type" : "object"
+      },
+      "Installed" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`false` for a dry run: the archive was checked, nothing installed. Applies after the next restart.",
+            "type" : "boolean"
+          },
+          "id" : {
+            "description" : "The plugin the archive installs.",
+            "type" : "string"
+          },
+          "version" : {
+            "description" : "Its version.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "JavaRuntime" : {
         "properties" : {
           "vendor" : {
@@ -427,6 +905,121 @@
         },
         "type" : "object"
       },
+      "KernelSettingView" : {
+        "properties" : {
+          "advanced" : {
+            "description" : "Whether the console shows it under Advanced.",
+            "type" : "boolean"
+          },
+          "defaultValue" : {
+            "description" : "The declared default, as text; `null` for a secret.",
+            "type" : "string"
+          },
+          "group" : {
+            "description" : "Its section on that screen.",
+            "type" : "string"
+          },
+          "help" : {
+            "description" : "Its help text on the console, in English, or `null`.",
+            "type" : "string"
+          },
+          "key" : {
+            "description" : "The full property name, such as `runway.csp.mode`.",
+            "type" : "string"
+          },
+          "label" : {
+            "description" : "Its label on the console, in English.",
+            "type" : "string"
+          },
+          "lockState" : {
+            "description" : "For a key the server sets, what removing the server's line would do: `same` or `default` (nothing changes), `differs` (the console's value takes effect), `none` (the default takes effect). `null` otherwise.",
+            "type" : "string"
+          },
+          "lockedBy" : {
+            "description" : "Where the server itself sets it (then it cannot be changed here), or `null`.",
+            "type" : "string"
+          },
+          "pendingRestart" : {
+            "description" : "Whether a value saved since this node started waits for a restart.",
+            "type" : "boolean"
+          },
+          "range" : {
+            "description" : "The allowed range or values (`1..3600`, `report,enforce,off`), or `null`.",
+            "type" : "string"
+          },
+          "screen" : {
+            "description" : "The console screen it is on: `server`, `backups`, `bandwidth`, `activity` or `plugins`.",
+            "type" : "string"
+          },
+          "secretSet" : {
+            "description" : "For a secret, whether one is set; `null` otherwise. A secret is never returned.",
+            "type" : "boolean"
+          },
+          "type" : {
+            "description" : "`string`, `int`, `long`, `boolean`, `enum`, `list`, `secret`, …",
+            "type" : "string"
+          },
+          "value" : {
+            "description" : "The value it has now, as text: the console's, else the server's for a key the server sets, else the default. `null` for a secret.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "KernelSettingsSaved" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`false` for a dry run.",
+            "type" : "boolean"
+          },
+          "changed" : {
+            "description" : "The keys whose value changed, or would change; never a value.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "pendingRestart" : {
+            "description" : "Every key saved since this node started; they apply after the next restart (`POST /__api/v1/app/restart`).",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          }
+        },
+        "type" : "object"
+      },
+      "LevelDoc" : {
+        "description" : "A logger's level.",
+        "properties" : {
+          "level" : {
+            "description" : "`OFF`, `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`; `null` for Default (the level it inherits).",
+            "type" : [ "string", "null" ]
+          }
+        },
+        "type" : "object"
+      },
+      "LevelView" : {
+        "properties" : {
+          "chosen" : {
+            "description" : "The level chosen here, or `null` for Default. For a dry run, the level that would be chosen.",
+            "type" : "string"
+          },
+          "effective" : {
+            "description" : "The level it logs at now (its own or inherited), such as `INFO`.",
+            "type" : "string"
+          },
+          "lockedBy" : {
+            "description" : "Where the server itself sets it (then it cannot be changed here), or `null`.",
+            "type" : "string"
+          },
+          "logger" : {
+            "description" : "The logger's name, such as `mx.quest.runway` or `ROOT`.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "Limit" : {
         "properties" : {
           "bytes" : {
@@ -461,23 +1054,6 @@
           }
         },
         "required" : [ "kind", "sha256", "size" ],
-        "type" : "object"
-      },
-      "Page" : {
-        "description" : "One page of a list. Pass `next` as `?cursor=` to get the following page.",
-        "properties" : {
-          "items" : {
-            "description" : "The items of this page.",
-            "items" : {
-              "$ref" : "#/components/schemas/SiteUserView"
-            },
-            "type" : "array"
-          },
-          "next" : {
-            "description" : "The cursor for the next page; absent on the last page.",
-            "type" : "string"
-          }
-        },
         "type" : "object"
       },
       "ParticipantOutcome" : {
@@ -537,6 +1113,215 @@
         },
         "type" : "object"
       },
+      "PlatformPermissionsView" : {
+        "properties" : {
+          "assignableRoles" : {
+            "description" : "Every role that can be assigned: `SYSTEMADMIN`, `SYSTEMOPERATOR` and the custom roles.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "grantablePermissions" : {
+            "description" : "Every permission key that can be granted in the platform realm. Capabilities (such as `MANAGE_PLUGINS`) are never among them.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "roles" : {
+            "description" : "Each assignable role with the keys it effectively holds (every grantable key for the `SYSTEMADMIN` tier) and, for a custom role, the roles it inherits.",
+            "items" : {
+              "$ref" : "#/components/schemas/PlatformRoleView"
+            },
+            "type" : "array"
+          },
+          "users" : {
+            "description" : "The platform's users with the roles (access tier included) and direct grants they hold.",
+            "items" : {
+              "$ref" : "#/components/schemas/PlatformUserGrants"
+            },
+            "type" : "array"
+          }
+        },
+        "type" : "object"
+      },
+      "PlatformRoleView" : {
+        "properties" : {
+          "custom" : {
+            "description" : "A custom role of the platform (can be deleted and can inherit).",
+            "type" : "boolean"
+          },
+          "inherits" : {
+            "description" : "The custom roles it inherits directly.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "name" : {
+            "description" : "The role's name.",
+            "type" : "string"
+          },
+          "permissions" : {
+            "description" : "The keys the role effectively holds.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "wildcard" : {
+            "description" : "The `SYSTEMADMIN` tier, which holds every key.",
+            "type" : "boolean"
+          }
+        },
+        "type" : "object"
+      },
+      "PlatformSettingsSaved" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`false` for a dry run.",
+            "type" : "boolean"
+          },
+          "changed" : {
+            "description" : "The names of the settings that changed, or would change; never a value.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "cleared" : {
+            "description" : "Stored secrets dropped because the server they are sent to changed: enter them again.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "settings" : {
+            "$ref" : "#/components/schemas/SettingsView",
+            "description" : "The settings now; for a dry run, as they still are."
+          }
+        },
+        "type" : "object"
+      },
+      "PlatformUserGrants" : {
+        "properties" : {
+          "id" : {
+            "description" : "The user's principal id.",
+            "type" : "string"
+          },
+          "permissions" : {
+            "description" : "The permissions granted to the user directly.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "roles" : {
+            "description" : "The roles held: the access tier and every custom role assigned.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "username" : {
+            "description" : "The login name.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "PluginList" : {
+        "properties" : {
+          "plugins" : {
+            "description" : "Every install folder.",
+            "items" : {
+              "$ref" : "#/components/schemas/PluginView"
+            },
+            "type" : "array"
+          },
+          "restartRequired" : {
+            "description" : "Whether a restart would change what runs (`POST /__api/v1/app/restart`).",
+            "type" : "boolean"
+          }
+        },
+        "type" : "object"
+      },
+      "PluginSettingView" : {
+        "properties" : {
+          "advanced" : {
+            "description" : "Whether the console shows it under Advanced.",
+            "type" : "boolean"
+          },
+          "defaultValue" : {
+            "description" : "The declared default, as text; `null` for a secret.",
+            "type" : "string"
+          },
+          "help" : {
+            "description" : "Its help text, in English when available, else `null`.",
+            "type" : "string"
+          },
+          "key" : {
+            "description" : "The setting's key.",
+            "type" : "string"
+          },
+          "label" : {
+            "description" : "Its label on the console, in English when the plugin ships English text, else its message key.",
+            "type" : "string"
+          },
+          "range" : {
+            "description" : "The allowed range or values, or `null`.",
+            "type" : "string"
+          },
+          "secretSet" : {
+            "description" : "For a secret, whether one is stored; `null` otherwise. A secret is never returned.",
+            "type" : "boolean"
+          },
+          "type" : {
+            "description" : "`string`, `int`, `long`, `boolean`, `enum`, `list`, `secret`, …",
+            "type" : "string"
+          },
+          "value" : {
+            "description" : "The value now, as text; `null` for a secret.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "PluginSettings" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`true` when the change was saved; `false` for a read or a dry run.",
+            "type" : "boolean"
+          },
+          "dropped" : {
+            "description" : "Stored secrets the change removed because a setting they are bound to changed: enter them again.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "pendingRestart" : {
+            "description" : "Keys saved since this node started; they apply after the next restart.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "pluginId" : {
+            "description" : "The plugin.",
+            "type" : "string"
+          },
+          "settings" : {
+            "description" : "Its settings, secrets redacted.",
+            "items" : {
+              "$ref" : "#/components/schemas/PluginSettingView"
+            },
+            "type" : "array"
+          }
+        },
+        "type" : "object"
+      },
       "PluginState" : {
         "properties" : {
           "blockedReason" : {
@@ -575,6 +1360,85 @@
           "version" : {
             "description" : "Its descriptor version (`?` when the descriptor cannot be read).",
             "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "PluginView" : {
+        "properties" : {
+          "blockedReason" : {
+            "description" : "Why it was not loaded, or `null`.",
+            "type" : "string"
+          },
+          "degraded" : {
+            "description" : "Its contributions that were refused or degraded this boot.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "drift" : {
+            "description" : "Whether the folder differs from what runs: a restart applies it.",
+            "type" : "boolean"
+          },
+          "enabled" : {
+            "description" : "Whether its folder says enabled (what the next start uses).",
+            "type" : "boolean"
+          },
+          "essential" : {
+            "description" : "An essential plugin, delivered with Runway: it cannot be disabled or uninstalled.",
+            "type" : "boolean"
+          },
+          "failures" : {
+            "description" : "How many of its contributions failed this boot.",
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "hasSettings" : {
+            "description" : "Whether it declares app-level settings.",
+            "type" : "boolean"
+          },
+          "id" : {
+            "description" : "The plugin's id.",
+            "type" : "string"
+          },
+          "linksHost" : {
+            "description" : "Whether it links host internals beyond the published interface.",
+            "type" : "boolean"
+          },
+          "loaded" : {
+            "description" : "Whether it runs now.",
+            "type" : "boolean"
+          },
+          "name" : {
+            "description" : "Its name.",
+            "type" : "string"
+          },
+          "quarantined" : {
+            "description" : "Whether it was quarantined after breaking a start (see retry).",
+            "type" : "boolean"
+          },
+          "requiredBy" : {
+            "description" : "The plugins that require it.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "status" : {
+            "description" : "Its state this boot: `LOADED`, `DISABLED`, `BLOCKED`, `MALFORMED`, …",
+            "type" : "string"
+          },
+          "version" : {
+            "description" : "The version in its install folder.",
+            "type" : "string"
+          },
+          "warnings" : {
+            "description" : "Compliance warnings about it.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
           }
         },
         "type" : "object"
@@ -621,6 +1485,19 @@
         },
         "type" : "object"
       },
+      "Removed" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`false` for a dry run.",
+            "type" : "boolean"
+          },
+          "id" : {
+            "description" : "The withdrawn host.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "ResetResult" : {
         "description" : "The outcome of a reset.",
         "properties" : {
@@ -652,6 +1529,24 @@
         },
         "type" : "object"
       },
+      "RestartRequested" : {
+        "properties" : {
+          "node" : {
+            "description" : "The node that restarts.",
+            "type" : "string"
+          },
+          "restarting" : {
+            "description" : "`true` when the restart was asked for; `false` for a dry run.",
+            "type" : "boolean"
+          },
+          "startedAt" : {
+            "description" : "When its current process started. Once `GET /__api/v1/app/about` reports a different `startedAt`, the restart is done.",
+            "format" : "date-time",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "RestoreBody" : {
         "description" : "A restore. Name exactly one source: `backup` or `uploadId`.",
         "properties" : {
@@ -661,6 +1556,11 @@
           },
           "routing" : {
             "description" : "Required of a platform token; ignored for a site token, whose restore always keeps the site's hosts, base URL, suspension and maintenance. `keep` (the site's hosts and base URL stay) or `archive` (the archive's, less hosts another site answers on now).",
+            "type" : "string"
+          },
+          "searchEngines" : {
+            "description" : "Whether the restored site is hidden from search engines: `from-backup` (the default: as the archive records it, visible for an archive taken before the setting existed) or `keep` (the site's setting before the restore stays, whatever the archive says; for a production archive restored onto a staging copy that must stay hidden).",
+            "enum" : [ "from-backup", "keep" ],
             "type" : "string"
           },
           "uploadId" : {
@@ -715,6 +1615,10 @@
             "$ref" : "#/components/schemas/RoutingOutcome",
             "description" : "The routing outcome."
           },
+          "searchEngines" : {
+            "$ref" : "#/components/schemas/SearchEnginesOutcome",
+            "description" : "Whether the site is hidden from search engines after the restore, and why."
+          },
           "siteId" : {
             "description" : "The site restored or created.",
             "type" : "string"
@@ -738,19 +1642,19 @@
         },
         "type" : "object"
       },
-      "RoleBody" : {
-        "description" : "A new custom role.",
+      "Retried" : {
         "properties" : {
-          "inherits" : {
-            "description" : "Existing custom roles it inherits; the token must hold every key of each. Optional.",
-            "items" : {
-              "type" : "string"
-            },
-            "type" : "array"
+          "applied" : {
+            "description" : "`false` for a dry run.",
+            "type" : "boolean"
           },
-          "name" : {
-            "description" : "1 to 64 letters, digits, `_` or `-`; not a reserved or existing role's name.",
+          "id" : {
+            "description" : "The plugin.",
             "type" : "string"
+          },
+          "quarantined" : {
+            "description" : "Whether it was quarantined, and is now cleared for the next start; `false` when there was nothing to clear.",
+            "type" : "boolean"
           }
         },
         "type" : "object"
@@ -813,11 +1717,152 @@
         },
         "type" : "object"
       },
+      "SearchEnginesDoc" : {
+        "description" : "Whether search engines may index the site.",
+        "properties" : {
+          "searchEngines" : {
+            "description" : "`visible` (search engines may index the site) or `hidden` (they are asked not to).",
+            "enum" : [ "visible", "hidden" ],
+            "type" : "string"
+          }
+        },
+        "required" : [ "searchEngines" ],
+        "type" : "object"
+      },
+      "SearchEnginesOutcome" : {
+        "properties" : {
+          "archive" : {
+            "description" : "What the archive records: `visible` or `hidden` (`visible` for an archive taken before the setting existed).",
+            "type" : "string"
+          },
+          "mode" : {
+            "description" : "`from-backup` (the archive's setting) or `keep` (the site's own stays) for a restore; `from-backup` or `hidden` (hidden whatever the archive says) for a new site.",
+            "type" : "string"
+          },
+          "result" : {
+            "description" : "The site's setting after the restore: `visible` or `hidden`.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SearchEnginesView" : {
+        "description" : "Whether search engines are asked to index the site.",
+        "properties" : {
+          "searchEngines" : {
+            "description" : "`visible` (search engines may index it) or `hidden` (every response carries `X-Robots-Tag: noindex, nofollow`, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key answer 404).",
+            "type" : "string"
+          },
+          "siteId" : {
+            "description" : "The site id.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SettingsPatchDoc" : {
+        "description" : "A change of the platform settings. An absent field keeps its value.",
+        "properties" : {
+          "compression" : {
+            "$ref" : "#/components/schemas/CompressionDoc",
+            "description" : "Response compression switches; each absent one keeps its value, `null` returns it to the server's default, and `\"compression\": null` returns all three. A value for a switch the server itself sets is refused (`settings.locked-by-host`). Applies at once.",
+            "type" : "null"
+          },
+          "defaultSiteId" : {
+            "description" : "The catch-all site's id; `null` for none. Applies at once.",
+            "type" : [ "string", "null" ]
+          },
+          "nodeName" : {
+            "description" : "This node's name; `null` for `runway.node.name`, else the host name.",
+            "type" : [ "string", "null" ]
+          },
+          "passwordStrength" : {
+            "description" : "`STANDARD` or `HIGH`; `null` for the server's default. Applies to new password hashes after the next restart.",
+            "type" : [ "string", "null" ]
+          },
+          "smtp" : {
+            "$ref" : "#/components/schemas/SmtpDoc",
+            "description" : "The platform mail account; each absent field keeps its value. `null` removes the account, its secrets included. Applies at once.",
+            "type" : "null"
+          }
+        },
+        "type" : "object"
+      },
+      "SettingsView" : {
+        "properties" : {
+          "compression" : {
+            "$ref" : "#/components/schemas/CompressionView",
+            "description" : "Response compression as this node runs it."
+          },
+          "defaultPasswordStrength" : {
+            "description" : "The server's default strength, used when none is stored.",
+            "type" : "string"
+          },
+          "defaultSiteId" : {
+            "description" : "The catch-all site that answers hosts no other site claims, or `null`.",
+            "type" : "string"
+          },
+          "nodeName" : {
+            "description" : "The stored node name, or `null` (then `runway.node.name`, else the host name).",
+            "type" : "string"
+          },
+          "passwordStrength" : {
+            "description" : "The stored password-hashing strength, `STANDARD` or `HIGH`, or `null` for the server's default. Applies to new hashes after the next restart.",
+            "type" : "string"
+          },
+          "smtp" : {
+            "$ref" : "#/components/schemas/SmtpView",
+            "description" : "The platform mail account, or `null` when none is set."
+          }
+        },
+        "type" : "object"
+      },
       "SiteBody" : {
         "description" : "A site.",
         "properties" : {
           "siteId" : {
             "description" : "The site's id.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteCreateBody" : {
+        "description" : "A new site and its first superadmin.",
+        "properties" : {
+          "defaultLocale" : {
+            "description" : "The default language tag, such as `en` or `es-MX`.",
+            "type" : "string"
+          },
+          "hosts" : {
+            "items" : {
+              "description" : "A host name, such as `www.example.com`; a host belongs to one site only.",
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "id" : {
+            "description" : "The site id: lowercase letters, digits and '-', unique; it names the site's folder and cannot be changed.",
+            "example" : "acme",
+            "type" : "string"
+          },
+          "locales" : {
+            "items" : {
+              "description" : "An available language tag; the default is added when missing.",
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "name" : {
+            "description" : "The display name.",
+            "type" : "string"
+          },
+          "superadmin" : {
+            "$ref" : "#/components/schemas/SuperadminBody",
+            "description" : "Its first superadmin."
+          },
+          "templateId" : {
+            "description" : "The site template it is born from; absent for the built-in default.",
             "type" : "string"
           }
         },
@@ -837,10 +1882,93 @@
             "format" : "int32",
             "type" : "integer"
           },
+          "searchEngines" : {
+            "description" : "`visible` (search engines may index the site) or `hidden` (they are asked not to).",
+            "type" : "string"
+          },
           "users" : {
             "description" : "How many users the site has (its superadmins not counted).",
             "format" : "int32",
             "type" : "integer"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteFromBackupBody" : {
+        "description" : "A new site from an uploaded backup.",
+        "properties" : {
+          "hosts" : {
+            "items" : {
+              "description" : "A host it answers on; a host belongs to one site only.",
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "name" : {
+            "description" : "Its display name; the archive's when absent.",
+            "type" : "string"
+          },
+          "searchEngines" : {
+            "description" : "`from-backup` (the default: the new site is visible or hidden as the archive records it) or `hidden` (the new site starts hidden from search engines whatever the archive says, for a staging copy of a public site).",
+            "enum" : [ "from-backup", "hidden" ],
+            "type" : "string"
+          },
+          "siteId" : {
+            "description" : "The new site's id: lowercase letters, digits and '-'.",
+            "type" : "string"
+          },
+          "uploadId" : {
+            "description" : "A completed upload of kind `backup`; deleted once the job ends.",
+            "type" : "string"
+          },
+          "users" : {
+            "description" : "Required. `replace` (the archive's accounts, as they were), `disable` (each disabled until enabled) or `none` (no accounts; its superadmins still reach it).",
+            "type" : "string"
+          }
+        },
+        "required" : [ "users" ],
+        "type" : "object"
+      },
+      "SitePluginSettings" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`true` when the change was saved; `false` for a read or a dry run.",
+            "type" : "boolean"
+          },
+          "dropped" : {
+            "description" : "Stored secrets the change removed because a setting they are bound to changed: enter them again.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "pluginId" : {
+            "description" : "The plugin.",
+            "type" : "string"
+          },
+          "settings" : {
+            "description" : "Its settings for the site, secrets redacted.",
+            "items" : {
+              "$ref" : "#/components/schemas/PluginSettingView"
+            },
+            "type" : "array"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteRoleBody" : {
+        "description" : "A new custom role.",
+        "properties" : {
+          "inherits" : {
+            "description" : "Existing custom roles it inherits; the token must hold every key of each. Optional.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "name" : {
+            "description" : "1 to 64 letters, digits, `_` or `-`; not a reserved or existing role's name.",
+            "type" : "string"
           }
         },
         "type" : "object"
@@ -865,6 +1993,115 @@
           },
           "status" : {
             "description" : "`UP`, `DEGRADED` or `DOWN`.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteTemplateCreateBody" : {
+        "description" : "A new site template.",
+        "properties" : {
+          "copyFrom" : {
+            "description" : "The template whose files to copy; the platform default when absent.",
+            "type" : "string"
+          },
+          "description" : {
+            "description" : "What the template is for.",
+            "type" : "string"
+          },
+          "id" : {
+            "description" : "The id: lowercase letters, digits and '-'; cannot be changed.",
+            "type" : "string"
+          },
+          "name" : {
+            "description" : "The display name; the id when absent.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteTraffic" : {
+        "properties" : {
+          "bytesIn" : {
+            "description" : "Bytes received.",
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "bytesOut" : {
+            "description" : "Bytes sent.",
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "siteId" : {
+            "description" : "The site.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteUserCreateBody" : {
+        "description" : "A new site user.",
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console; the username when absent.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "A recovery address for \"Forgot your password?\"; optional.",
+            "type" : "string"
+          },
+          "password" : {
+            "description" : "The first password, chosen by the caller; stored only as a hash and never returned.",
+            "type" : "string",
+            "writeOnly" : true
+          },
+          "roles" : {
+            "description" : "Custom roles of the site to assign as well; needs `MANAGE_ROLES`, and the token must hold every key each role carries. Optional.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "tier" : {
+            "description" : "The access tier: `OPERATOR` (only what is granted) or `ADMIN` (everything on the site). The token must hold every key the tier carries.",
+            "type" : "string"
+          },
+          "username" : {
+            "description" : "The login name; free among the site's users and superadmins, ignoring case.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SiteUserCreated" : {
+        "properties" : {
+          "roles" : {
+            "description" : "The custom roles assigned.",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "user" : {
+            "$ref" : "#/components/schemas/SiteUserView",
+            "description" : "The created user."
+          }
+        },
+        "type" : "object"
+      },
+      "SiteUserEditDoc" : {
+        "description" : "A change to a site user. An absent field keeps its value.",
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console; empty for the username.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "The recovery address; empty for none.",
+            "type" : "string"
+          },
+          "tier" : {
+            "description" : "The access tier, `OPERATOR` or `ADMIN`; not your issuer's own. The token must hold every key of both the old and the new tier.",
             "type" : "string"
           }
         },
@@ -951,6 +2188,10 @@
             "description" : "Its display name.",
             "type" : "string"
           },
+          "searchEngines" : {
+            "description" : "`visible` (search engines may index it) or `hidden` (every response asks them not to, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key answer 404).",
+            "type" : "string"
+          },
           "status" : {
             "description" : "`ACTIVE` or `SUSPENDED`.",
             "type" : "string"
@@ -965,6 +2206,126 @@
               "type" : "string"
             },
             "type" : "array"
+          }
+        },
+        "type" : "object"
+      },
+      "SmtpDoc" : {
+        "properties" : {
+          "auth" : {
+            "description" : "Whether Runway signs in.",
+            "type" : [ "boolean", "null" ]
+          },
+          "authMethod" : {
+            "description" : "`password` or `oauth2`.",
+            "type" : [ "string", "null" ]
+          },
+          "from" : {
+            "description" : "The From address of every platform message.",
+            "type" : [ "string", "null" ]
+          },
+          "host" : {
+            "description" : "The mail server's host name.",
+            "type" : [ "string", "null" ]
+          },
+          "oauthClientId" : {
+            "description" : "The OAuth2 client ID.",
+            "type" : [ "string", "null" ]
+          },
+          "oauthClientSecret" : {
+            "description" : "Write-only. A new OAuth2 client secret; absent, `null` or empty keeps the stored one, as long as the token endpoint and client ID (and for an OAuth2 account the host, port and scope) stay the same.",
+            "type" : [ "string", "null" ]
+          },
+          "oauthScope" : {
+            "description" : "The OAuth2 scope, such as `https://outlook.office365.com/.default`.",
+            "type" : [ "string", "null" ]
+          },
+          "oauthTokenUrl" : {
+            "description" : "The OAuth2 token endpoint: `https`, or `http` to loopback.",
+            "type" : [ "string", "null" ]
+          },
+          "password" : {
+            "description" : "Write-only. A new password; absent, `null` or empty keeps the stored one, as long as host, port and username stay the same (otherwise it is dropped and listed in `cleared`).",
+            "type" : [ "string", "null" ]
+          },
+          "port" : {
+            "description" : "Its port, 1 to 65535; `null` for the default of the chosen TLS mode.",
+            "format" : "int32",
+            "type" : [ "integer", "null" ]
+          },
+          "ssl" : {
+            "description" : "TLS from the start (port 465).",
+            "type" : [ "boolean", "null" ]
+          },
+          "starttls" : {
+            "description" : "Upgrade the connection with STARTTLS.",
+            "type" : [ "boolean", "null" ]
+          },
+          "username" : {
+            "description" : "The sign-in user name.",
+            "type" : [ "string", "null" ]
+          }
+        },
+        "type" : "object"
+      },
+      "SmtpView" : {
+        "properties" : {
+          "auth" : {
+            "description" : "Whether Runway signs in.",
+            "type" : "boolean"
+          },
+          "authMethod" : {
+            "description" : "`password` or `oauth2` (SASL XOAUTH2 with a client-credentials token).",
+            "type" : "string"
+          },
+          "configured" : {
+            "description" : "Whether enough is set to send: a host and a From address.",
+            "type" : "boolean"
+          },
+          "from" : {
+            "description" : "The From address of every platform message.",
+            "type" : "string"
+          },
+          "host" : {
+            "description" : "The mail server's host name.",
+            "type" : "string"
+          },
+          "oauthClientId" : {
+            "description" : "The OAuth2 client ID, or `null`.",
+            "type" : "string"
+          },
+          "oauthClientSecretSet" : {
+            "description" : "Whether an OAuth2 client secret is stored. Its value is never returned.",
+            "type" : "boolean"
+          },
+          "oauthScope" : {
+            "description" : "The OAuth2 scope, or `null`.",
+            "type" : "string"
+          },
+          "oauthTokenUrl" : {
+            "description" : "The OAuth2 token endpoint, or `null`.",
+            "type" : "string"
+          },
+          "passwordSet" : {
+            "description" : "Whether a password is stored. Its value is never returned.",
+            "type" : "boolean"
+          },
+          "port" : {
+            "description" : "Its port, or `null` for the default of the chosen TLS mode.",
+            "format" : "int32",
+            "type" : "integer"
+          },
+          "ssl" : {
+            "description" : "Whether the connection is TLS from the start (port 465).",
+            "type" : "boolean"
+          },
+          "starttls" : {
+            "description" : "Whether the connection is upgraded with STARTTLS.",
+            "type" : "boolean"
+          },
+          "username" : {
+            "description" : "The sign-in user name.",
+            "type" : "string"
           }
         },
         "type" : "object"
@@ -1019,6 +2380,47 @@
         },
         "type" : "object"
       },
+      "SuperadminCreateBody" : {
+        "description" : "A new site superadmin.",
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console; the username when absent.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "A recovery address for \"Forgot your password?\"; optional.",
+            "type" : "string"
+          },
+          "password" : {
+            "description" : "The password; stored only as a hash and never returned.",
+            "type" : "string",
+            "writeOnly" : true
+          },
+          "siteId" : {
+            "description" : "The first site assigned.",
+            "type" : "string"
+          },
+          "username" : {
+            "description" : "The login name; free among superadmins and the site's users.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "SuperadminEditDoc" : {
+        "description" : "A change to a superadmin's profile. An absent field keeps its value.",
+        "properties" : {
+          "displayName" : {
+            "description" : "The name shown in the console; empty for the username.",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "The recovery address; empty for none.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "SuperadminView" : {
         "properties" : {
           "displayName" : {
@@ -1051,6 +2453,20 @@
         },
         "type" : "object"
       },
+      "TemplateCacheCleared" : {
+        "description" : "The outcome of clearing a node's template cache.",
+        "properties" : {
+          "cleared" : {
+            "description" : "`true` when cleared; `false` for a dry run, which clears nothing.",
+            "type" : "boolean"
+          },
+          "node" : {
+            "description" : "The node whose cache this was; on a cluster, the only node cleared.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "TemplateView" : {
         "properties" : {
           "builtIn" : {
@@ -1074,6 +2490,29 @@
           },
           "name" : {
             "description" : "Its display name.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
+      "TestEmailDoc" : {
+        "description" : "Where to send the test message.",
+        "properties" : {
+          "to" : {
+            "description" : "The recipient; absent or empty sends it to the account's From address.",
+            "type" : [ "string", "null" ]
+          }
+        },
+        "type" : "object"
+      },
+      "TestEmailSent" : {
+        "properties" : {
+          "sent" : {
+            "description" : "`true` once the mail server accepted the message; `false` for a dry run.",
+            "type" : "boolean"
+          },
+          "to" : {
+            "description" : "The recipient.",
             "type" : "string"
           }
         },
@@ -1145,6 +2584,11 @@
           },
           "name" : {
             "description" : "The display name.",
+            "type" : "string"
+          },
+          "searchEngines" : {
+            "description" : "`visible` (search engines may index the site) or `hidden` (every response asks them not to, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key answer 404). It applies on the next request.",
+            "enum" : [ "visible", "hidden" ],
             "type" : "string"
           },
           "storageCeilingBytes" : {
@@ -1243,6 +2687,41 @@
           }
         },
         "type" : "object"
+      },
+      "WidgetInstanceView" : {
+        "properties" : {
+          "applied" : {
+            "description" : "`true` when the change was saved; `false` for a read or a dry run.",
+            "type" : "boolean"
+          },
+          "configurable" : {
+            "description" : "Whether its type has settings.",
+            "type" : "boolean"
+          },
+          "instance" : {
+            "description" : "The instance name, as the template names it.",
+            "type" : "string"
+          },
+          "settings" : {
+            "description" : "Its settings, secrets redacted; empty when not configurable.",
+            "items" : {
+              "$ref" : "#/components/schemas/PluginSettingView"
+            },
+            "type" : "array"
+          },
+          "templates" : {
+            "description" : "The templates it is placed in; empty when it is not placed (yet).",
+            "items" : {
+              "type" : "string"
+            },
+            "type" : "array"
+          },
+          "type" : {
+            "description" : "The widget type, as the template names it.",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
       }
     },
     "securitySchemes" : {
@@ -1254,7 +2733,7 @@
     }
   },
   "info" : {
-    "description" : "Everything an operator can do in the Runway console, for programs. Every call authenticates with an API token issued in the console (Settings → API tokens) and sent as `Authorization: Bearer rwt_…`. Platform calls are under `/__api/v1/app`; one site's calls are under `/__api/v1/sites/{siteId}`. Errors are RFC 9457 problem documents with a stable `code`. Long operations answer `202` with a job to poll. Every `POST` accepts an `Idempotency-Key`. Requests are rate-limited per client address like any other traffic: on `429`, wait for `Retry-After`.",
+    "description" : "Everything an operator can do in the Runway console, for programs. Every call authenticates with an API token issued in the console (Settings → API tokens) and sent as `Authorization: Bearer rwt_…`. Platform calls are under `/__api/v1/app`; one site's calls are under `/__api/v1/sites/{siteId}`. Errors are RFC 9457 problem documents with a stable `code`. Long operations answer `202` with a job to poll. A `POST` that creates or starts something accepts an `Idempotency-Key`; one that sets a state (enable, suspend, adopt…) needs none, since repeating it sets the same state. Requests are rate-limited per client address like any other traffic: on `429`, wait for `Retry-After`.",
     "license" : {
       "name" : "AGPL-3.0, with the Runway additional permission for plugins"
     },
@@ -1280,6 +2759,213 @@
         },
         "summary" : "Describe the running platform",
         "tags" : [ "System" ]
+      }
+    },
+    "/__api/v1/app/activity" : {
+      "get" : {
+        "description" : "Returns the platform activity entries that match the filter, newest first, a page at a time. `truncated` says the scan stopped at its limit: narrow the dates to see older entries. Needs `VIEW_AUDIT`. Changes nothing.",
+        "operationId" : "activity",
+        "parameters" : [ {
+          "description" : "The first day, `YYYY-MM-DD` in the server's time zone.",
+          "in" : "query",
+          "name" : "from",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The last day, `YYYY-MM-DD`.",
+          "in" : "query",
+          "name" : "to",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Only entries whose actor contains this, in any case (`api:` finds every token's).",
+          "in" : "query",
+          "name" : "actor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Only entries whose action contains this, such as `settings`.",
+          "in" : "query",
+          "name" : "action",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ActivityPage"
+                }
+              }
+            },
+            "description" : "A page of entries."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`activity.invalid-filter`, `request.invalid-parameter`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "Read the activity log",
+        "tags" : [ "Platform activity" ]
+      }
+    },
+    "/__api/v1/app/activity.csv" : {
+      "get" : {
+        "description" : "The entries that match the filter, newest first, at most 10,000, as CSV with the columns `time`, `actor`, `action`, `detail`. A cell that starts with `=`, `+`, `-` or `@` is prefixed with `'` so a spreadsheet does not run it. When the file holds fewer rows than match (the 10,000-row cap, or the scan stopped at its limit), the answer carries `X-Runway-Audit-Incomplete: true`: narrow the filter. Needs `VIEW_AUDIT`. Changes nothing.",
+        "operationId" : "csv",
+        "parameters" : [ {
+          "description" : "The first day, `YYYY-MM-DD` in the server's time zone.",
+          "in" : "query",
+          "name" : "from",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The last day, `YYYY-MM-DD`.",
+          "in" : "query",
+          "name" : "to",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Only entries whose actor contains this, in any case (`api:` finds every token's).",
+          "in" : "query",
+          "name" : "actor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Only entries whose action contains this, such as `settings`.",
+          "in" : "query",
+          "name" : "action",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "text/csv" : { }
+            },
+            "description" : "The CSV; `X-Runway-Audit-Incomplete: true` when it holds fewer rows than match."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`activity.invalid-filter`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "Export the activity log as CSV",
+        "tags" : [ "Platform activity" ]
+      }
+    },
+    "/__api/v1/app/bandwidth" : {
+      "get" : {
+        "description" : "Bytes received and sent by each site over the kept bandwidth window, as the console's Bandwidth screen shows them. Needs `VIEW_BANDWIDTH`. Changes nothing.",
+        "operationId" : "bandwidth",
+        "parameters" : [ {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiPageSiteTraffic"
+                }
+              }
+            },
+            "description" : "A page of sites."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "Read bandwidth by site",
+        "tags" : [ "Platform activity" ]
       }
     },
     "/__api/v1/app/dashboard" : {
@@ -1402,6 +3088,186 @@
         "tags" : [ "Sites" ]
       }
     },
+    "/__api/v1/app/embed-hosts" : {
+      "get" : {
+        "description" : "Lists the approved hosts in the order they were added, each with the sites that switched it on. Needs `READ_SETTINGS` or `CONFIGURE_PLATFORM`. Changes nothing.",
+        "operationId" : "list_9",
+        "parameters" : [ {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiPageEmbedHostView"
+                }
+              }
+            },
+            "description" : "A page of hosts."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "List the approved embed hosts",
+        "tags" : [ "Embed hosts" ]
+      }
+    },
+    "/__api/v1/app/embed-hosts/{id}" : {
+      "delete" : {
+        "description" : "Withdraws the approval: every site that had switched the host on stops getting it from its next page. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.embed-host-removed`. With `dryRun=true` it checks that the host exists and removes nothing.",
+        "operationId" : "remove",
+        "parameters" : [ {
+          "description" : "The host's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Removed"
+                }
+              }
+            },
+            "description" : "Withdrawn."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`embed-host.not-found`."
+          }
+        },
+        "summary" : "Withdraw an embed host",
+        "tags" : [ "Embed hosts" ]
+      },
+      "put" : {
+        "description" : "Approves a host under `id`, or replaces the approval with that id. A site still has to switch it on for its own pages. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.embed-host-saved`. With `dryRun=true` it checks and saves nothing.",
+        "operationId" : "save",
+        "parameters" : [ {
+          "description" : "The host's id: lowercase letters, digits and dashes.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/EmbedHostDoc"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/EmbedHostView"
+                }
+              }
+            },
+            "description" : "The approval as saved."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`embed-host.invalid` (the field is named), `request.unknown-field`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`embed-host.duplicate`: another id has this source; `embed-host.too-many`."
+          }
+        },
+        "summary" : "Approve an embed host",
+        "tags" : [ "Embed hosts" ]
+      }
+    },
     "/__api/v1/app/health" : {
       "get" : {
         "description" : "Returns the overall status (`UP`, `DEGRADED` or `DOWN`), the data directory's state, whether every essential plugin loaded, the sites whose role store is quarantined and, for a token holding `VIEW_TENANCIES`, each site's health as its `/__health` probe reports it (`sites` is `null` otherwise). Any platform token may read it. Changes nothing.",
@@ -1457,7 +3323,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageJob"
                 }
               }
             },
@@ -1517,10 +3383,221 @@
         "tags" : [ "Jobs" ]
       }
     },
-    "/__api/v1/app/site-superadmins" : {
+    "/__api/v1/app/kernel-settings" : {
       "get" : {
-        "description" : "Lists every site superadmin by username, with their sites. Needs `MANAGE_TENANT_MASTERS` or `VIEW_TENANCIES`. Changes nothing.",
-        "operationId" : "list_5",
+        "description" : "Lists every kernel setting with its screen, type, label and help (English), default, allowed range, current value, where the server itself sets it, and whether a saved value waits for a restart. Secrets (the health, metrics and reload tokens) are never returned: `secretSet` says whether one is set. Needs `READ_SETTINGS` or `CONFIGURE_PLATFORM`. Changes nothing.",
+        "operationId" : "list_8",
+        "parameters" : [ {
+          "description" : "Only the settings of this screen: `server`, `backups`, `bandwidth`, `activity` or `plugins`.",
+          "in" : "query",
+          "name" : "screen",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiPageKernelSettingView"
+                }
+              }
+            },
+            "description" : "A page of settings, in console order."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "List the kernel settings",
+        "tags" : [ "Kernel settings" ]
+      },
+      "patch" : {
+        "description" : "Sets the settings the body names, by full property name, as `{\"runway.csp.mode\": \"enforce\", \"runway.logs.max-retention-days\": 60}`; every other setting keeps its value. A value may be a string, number, boolean or array (for a list); `null` returns the setting to its default. For a secret, a string sets it and `null` keeps it. One atomic change, checked in full first. Saved at once; applies after the next restart (`pendingRestart`). A key the server itself sets is refused. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.kernel-settings-changed` per screen with the changed keys, never a value. With `dryRun=true` it checks and reports without saving.",
+        "operationId" : "update_2",
+        "parameters" : [ {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "description" : "Property name to new value.",
+                "type" : "object"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KernelSettingsSaved"
+                }
+              }
+            },
+            "description" : "What changed, and what waits for a restart."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.invalid` or `settings.placeholder` (a value with `${`), naming the key; `request.malformed-body`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.unknown-key`."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.locked-by-host`: the server itself sets that key."
+          }
+        },
+        "summary" : "Change kernel settings",
+        "tags" : [ "Kernel settings" ]
+      }
+    },
+    "/__api/v1/app/kernel-settings/{key}/adopt" : {
+      "post" : {
+        "description" : "For a setting the server itself sets, stores the value the server runs with as the console's own, so the server's line can then be removed and the server restarted with nothing changing. The setting stays locked until that line is gone. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.kernel-setting-adopted` with the key, never the value. With `dryRun=true` it checks that there is something to copy and stores nothing.",
+        "operationId" : "adopt",
+        "parameters" : [ {
+          "description" : "The full property name, such as `runway.csp.mode`.",
+          "in" : "path",
+          "name" : "key",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Adopted"
+                }
+              }
+            },
+            "description" : "Copied, or for a dry run, could be copied."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.invalid` or `settings.placeholder`: the server's value cannot be stored by the console."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.unknown-key`."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.not-on-host`: the server does not set it."
+          }
+        },
+        "summary" : "Copy the server's value into the console",
+        "tags" : [ "Kernel settings" ]
+      }
+    },
+    "/__api/v1/app/log-levels" : {
+      "get" : {
+        "description" : "Lists the common loggers and every logger with a chosen level, each with the level it logs at now. Needs `READ_SETTINGS` or `CONFIGURE_PLATFORM`. Changes nothing.",
+        "operationId" : "levels",
         "parameters" : [ {
           "description" : "Page size, 1 to 500; default 50.",
           "in" : "query",
@@ -1544,7 +3621,1107 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageLevelView"
+                }
+              }
+            },
+            "description" : "A page of loggers."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "List the log levels",
+        "tags" : [ "Log levels" ]
+      }
+    },
+    "/__api/v1/app/log-levels/{logger}" : {
+      "put" : {
+        "description" : "Sets the level now and keeps it; `null` returns the logger to Default. `ROOT` in any case is the root logger. A logger the server itself sets is refused. On a cluster it applies to the node that serves the call; the others take it at their next start. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.log-level-changed`. With `dryRun=true` it checks and changes nothing.",
+        "operationId" : "setLevel",
+        "parameters" : [ {
+          "description" : "The logger's name, such as `mx.quest.runway`.",
+          "in" : "path",
+          "name" : "logger",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/LevelDoc"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/LevelView"
+                }
+              }
+            },
+            "description" : "The logger as it is now."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`log-level.invalid`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`log-level.locked-by-host`."
+          },
+          "503" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`log-level.failed`: the logging system or the settings file refused; the server log says why."
+          }
+        },
+        "summary" : "Set a logger's level",
+        "tags" : [ "Log levels" ]
+      }
+    },
+    "/__api/v1/app/permissions" : {
+      "get" : {
+        "description" : "Every user with the roles and direct grants they hold, every assignable role with the keys it effectively holds, and every grantable key. Needs `MANAGE_APP_USERS`. Changes nothing.",
+        "operationId" : "read_8",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix."
+          }
+        },
+        "summary" : "Read the platform's roles and permissions",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
+    "/__api/v1/app/plugins" : {
+      "get" : {
+        "description" : "Every install folder with its state this boot, whether a restart would change it, and whether a restart is needed at all. Any platform token. Changes nothing.",
+        "operationId" : "list_7",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginList"
+                }
+              }
+            },
+            "description" : "The plugins."
+          }
+        },
+        "summary" : "List the plugins",
+        "tags" : [ "Plugins" ]
+      },
+      "post" : {
+        "description" : "Installs the plugin in an uploaded archive, or upgrades it when its id is installed: the folder is replaced whole, its app-level settings and every site's data are kept. Runs as a job on the platform lane; the job's report names the plugin and its version. Applies after the next restart. An essential plugin's id is refused (it comes with Runway). Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.installed`. With `dryRun=true` the archive is checked as an install checks it, answers `200`, and nothing is installed (the upload is kept).",
+        "operationId" : "install",
+        "parameters" : [ {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "description" : "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same key replays the first answer instead of acting twice.",
+          "in" : "header",
+          "name" : "Idempotency-Key",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/InstallBody"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Installed"
+                }
+              }
+            },
+            "description" : "Dry run: what the archive would install."
+          },
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Job"
+                }
+              }
+            },
+            "description" : "Queued; poll the job."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`upload.not-found`: no completed upload of kind `plugin` with that id for this token."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.invalid`: the archive cannot be installed; the detail says why."
+          }
+        },
+        "summary" : "Install or upgrade a plugin",
+        "tags" : [ "Plugins" ]
+      }
+    },
+    "/__api/v1/app/plugins/{id}" : {
+      "delete" : {
+        "description" : "Removes the plugin's install folder; it stops after the next restart. Its app-level settings and every site's data are kept, so a reinstall resumes with them. An essential plugin is refused. Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.uninstalled`. With `dryRun=true` it checks and removes nothing.",
+        "operationId" : "uninstall",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginView"
+                }
+              }
+            },
+            "description" : "The plugin as it was."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.refused`: an essential plugin."
+          }
+        },
+        "summary" : "Uninstall a plugin",
+        "tags" : [ "Plugins" ]
+      },
+      "get" : {
+        "description" : "Any platform token. Changes nothing.",
+        "operationId" : "read_7",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginView"
+                }
+              }
+            },
+            "description" : "The plugin."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.not-found`."
+          }
+        },
+        "summary" : "Read a plugin",
+        "tags" : [ "Plugins" ]
+      }
+    },
+    "/__api/v1/app/plugins/{id}/disable" : {
+      "post" : {
+        "description" : "Marks the plugin disabled; it stops after the next restart. An essential plugin is refused. Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.disabled`. With `dryRun=true` it checks and changes nothing.",
+        "operationId" : "disable_1",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginView"
+                }
+              }
+            },
+            "description" : "The plugin; `enabled` is what the next start uses."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.refused`: an essential plugin."
+          }
+        },
+        "summary" : "Disable a plugin",
+        "tags" : [ "Plugins" ]
+      }
+    },
+    "/__api/v1/app/plugins/{id}/enable" : {
+      "post" : {
+        "description" : "Marks the plugin enabled; it runs after the next restart. Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.enabled`. With `dryRun=true` it checks and changes nothing.",
+        "operationId" : "enable_1",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginView"
+                }
+              }
+            },
+            "description" : "The plugin; `enabled` is what the next start uses."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.not-found`."
+          }
+        },
+        "summary" : "Enable a plugin",
+        "tags" : [ "Plugins" ]
+      }
+    },
+    "/__api/v1/app/plugins/{id}/retry" : {
+      "post" : {
+        "description" : "A plugin that broke a start is quarantined and skipped. This clears its marker, so the next restart tries it again (and quarantines it again if it still breaks the start). Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.retried`. With `dryRun=true` it reports whether it is quarantined and changes nothing.",
+        "operationId" : "retry",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Retried"
+                }
+              }
+            },
+            "description" : "Whether there was a quarantine to clear."
+          }
+        },
+        "summary" : "Retry a quarantined plugin",
+        "tags" : [ "Plugins" ]
+      }
+    },
+    "/__api/v1/app/plugins/{id}/settings" : {
+      "get" : {
+        "description" : "The settings the plugin declares for the whole platform, with their type, default, range and current value, and the keys saved since this node started. Secrets are never returned. Needs the plugin's `<id>|settings` permission when it declares one, `READ_SETTINGS` or `CONFIGURE_PLATFORM`. Changes nothing.",
+        "operationId" : "settings_1",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginSettings"
+                }
+              }
+            },
+            "description" : "The settings."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.not-found`."
+          }
+        },
+        "summary" : "Read a plugin's app-level settings",
+        "tags" : [ "Plugins" ]
+      },
+      "patch" : {
+        "description" : "Sets the settings the body names, as `{\"key\": value}`; the others keep their value. `null` returns a setting to its default; for a secret a string sets it and `null` keeps it, while every setting it is bound to keeps its value (else it is dropped and listed in `dropped`). Saved at once; applies after the next restart. Needs the plugin's `<id>|settings` permission when it declares one, else `CONFIGURE_PLATFORM`. Written to the platform activity log as `plugin.settings-changed`, never with a value. With `dryRun=true` each value's type and range is checked and nothing is saved.",
+        "operationId" : "updateSettings_1",
+        "parameters" : [ {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "description" : "Setting key to new value.",
+                "type" : "object"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PluginSettings"
+                }
+              }
+            },
+            "description" : "The settings after the change."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.invalid` naming the key, `request.invalid-field`."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.not-found`, `settings.unknown-key`."
+          }
+        },
+        "summary" : "Change a plugin's app-level settings",
+        "tags" : [ "Plugins" ]
+      }
+    },
+    "/__api/v1/app/restart" : {
+      "post" : {
+        "description" : "Restarts the node that serves the call, to apply what only a start reads: plugin installs, upgrades and removals, and kernel settings saved as pending (`GET /__api/v1/app/about` lists them under `restart`). Runs as a job on the platform lane, so it waits for running site jobs and they finish first. The job ends `succeeded` as soon as the restart is asked for; the process then closes gracefully and the service manager starts it again (without a supervisor it only stops). While it is down every call fails to connect: poll `GET /__api/v1/app/about` until `startedAt` differs from the value in the job's report. On a cluster it restarts this node only. Needs `RESTART`. Written to the platform activity log as `platform.restart`. With `dryRun=true` it checks the permission, answers `200` and restarts nothing.",
+        "operationId" : "restart",
+        "parameters" : [ {
+          "description" : "`true` to check without restarting.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "description" : "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same key replays the first answer instead of acting twice.",
+          "in" : "header",
+          "name" : "Idempotency-Key",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RestartRequested"
+                }
+              }
+            },
+            "description" : "Dry run: the restart would be asked for."
+          },
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Job"
+                }
+              }
+            },
+            "description" : "Queued; poll the job. Its report is the node, its current `startedAt`, and `restarting: true`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "Restart the node",
+        "tags" : [ "System" ]
+      }
+    },
+    "/__api/v1/app/roles" : {
+      "post" : {
+        "description" : "Creates a role that carries no permission of its own yet. Needs `MANAGE_APP_USERS`. Written to the platform activity log as `permissions.role-created`.",
+        "operationId" : "createRole_1",
+        "parameters" : [ {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "description" : "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same key replays the first answer instead of acting twice.",
+          "in" : "header",
+          "name" : "Idempotency-Key",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AppRoleBody"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "201" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "Created; the matrix after the change."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permissions.invalid`: a malformed or taken name, or an unknown role inherited."
+          }
+        },
+        "summary" : "Create a custom role",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
+    "/__api/v1/app/roles/{role}" : {
+      "delete" : {
+        "description" : "Refused while another role inherits it. Users who held it lose what it carried. Needs `MANAGE_APP_USERS`. Written to the platform activity log as `permissions.role-deleted`.",
+        "operationId" : "deleteRole_1",
+        "parameters" : [ {
+          "description" : "A custom role's name.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permissions.invalid`: not a custom role, or still inherited."
+          }
+        },
+        "summary" : "Delete a custom role",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
+    "/__api/v1/app/roles/{role}/inherits/{parent}" : {
+      "delete" : {
+        "description" : "Needs `MANAGE_APP_USERS`. Written to the platform activity log as `permissions.role-inherit-removed`.",
+        "operationId" : "removeInherit_1",
+        "parameters" : [ {
+          "description" : "A custom role's name.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The inherited custom role.",
+          "in" : "path",
+          "name" : "parent",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          }
+        },
+        "summary" : "Stop a custom role inheriting another",
+        "tags" : [ "Platform roles and permissions" ]
+      },
+      "put" : {
+        "description" : "Holders of `role` gain what `parent` carries; a cycle is refused. Needs `MANAGE_APP_USERS`; the token must hold every key of `parent`. Written to the platform activity log as `permissions.role-inherit-added`.",
+        "operationId" : "addInherit_1",
+        "parameters" : [ {
+          "description" : "A custom role's name.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The custom role to inherit.",
+          "in" : "path",
+          "name" : "parent",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permissions.conflict`: the edge would make a cycle."
+          }
+        },
+        "summary" : "Make a custom role inherit another",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
+    "/__api/v1/app/roles/{role}/permissions/{key}" : {
+      "delete" : {
+        "description" : "Every holder of the role loses it, unless granted another way. Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the site's audit log as `permissions.role-permission-revoked`.",
+        "operationId" : "revokeFromRole_1",
+        "parameters" : [ {
+          "description" : "A role's name: `SYSTEMADMIN`, `SYSTEMOPERATOR` or a custom role of the platform.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "A permission key from `grantablePermissions`. A plugin's key contains `|`, sent percent-encoded as `%7C`.",
+          "in" : "path",
+          "name" : "key",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          }
+        },
+        "summary" : "Take a permission from a role",
+        "tags" : [ "Platform roles and permissions" ]
+      },
+      "put" : {
+        "description" : "Every holder of the role gains it. Not on `SYSTEMADMIN`, which holds every key already. Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the platform activity log as `permissions.role-permission-granted`.",
+        "operationId" : "grantToRole_1",
+        "parameters" : [ {
+          "description" : "A role's name: `SYSTEMADMIN`, `SYSTEMOPERATOR` or a custom role of the platform.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "A permission key from `grantablePermissions`. A plugin's key contains `|`, sent percent-encoded as `%7C`.",
+          "in" : "path",
+          "name" : "key",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          }
+        },
+        "summary" : "Add a permission to a role",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
+    "/__api/v1/app/settings" : {
+      "get" : {
+        "description" : "Returns the default site, the password strength, the node name, response compression as this node runs it (with any switch the server itself sets, and where), and the platform mail account. Secrets are never returned: `passwordSet` and `oauthClientSecretSet` say whether one is stored. Needs `READ_SETTINGS` or `CONFIGURE_PLATFORM`. Changes nothing.",
+        "operationId" : "read_5",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SettingsView"
+                }
+              }
+            },
+            "description" : "The settings."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          }
+        },
+        "summary" : "Read the platform settings",
+        "tags" : [ "Platform settings" ]
+      },
+      "patch" : {
+        "description" : "Changes the fields the body names; the others keep their value. One atomic change, so a save made at the same moment elsewhere is not lost. A stored mail secret follows its server: it is kept only while the settings that say where it is sent stay the same, and otherwise dropped and listed in `cleared`. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.settings-changed`, with the names of the changed settings and never a value. With `dryRun=true` it checks everything and reports `changed` without saving.",
+        "operationId" : "update_1",
+        "parameters" : [ {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SettingsPatchDoc"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformSettingsSaved"
+                }
+              }
+            },
+            "description" : "What changed, and the settings now."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.invalid` (the field is named), `request.unknown-field`, `request.invalid-field`, `request.malformed-body`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.locked-by-host`: the server itself sets that switch; `settings.no-secret-key`: a secret cannot be stored without `runway.security.secret-key`."
+          }
+        },
+        "summary" : "Change the platform settings",
+        "tags" : [ "Platform settings" ]
+      }
+    },
+    "/__api/v1/app/settings/test-email" : {
+      "post" : {
+        "description" : "Sends a diagnostic message through the platform mail account, to `to` or to the account's From address, and says whether the mail server accepted it. Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.test-email` with the recipient. With `dryRun=true` it checks that an account is configured and sends nothing.",
+        "operationId" : "testEmail",
+        "parameters" : [ {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "description" : "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same key replays the first answer instead of acting twice.",
+          "in" : "header",
+          "name" : "Idempotency-Key",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/TestEmailDoc"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/TestEmailSent"
+                }
+              }
+            },
+            "description" : "Sent, or for a dry run, would be sent."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks the permission named in the detail."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`mail.not-configured`: set the account's host and From address first."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`mail.token-failed`: no OAuth2 token could be had; `mail.send-failed`: the mail server refused the message or could not be reached. The detail says why."
+          }
+        },
+        "summary" : "Send a test message",
+        "tags" : [ "Platform settings" ]
+      }
+    },
+    "/__api/v1/app/site-superadmins" : {
+      "get" : {
+        "description" : "Lists every site superadmin by username, with their sites. Needs `MANAGE_TENANT_MASTERS` or `VIEW_TENANCIES`. Changes nothing.",
+        "operationId" : "list_6",
+        "parameters" : [ {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiPageSuperadminView"
                 }
               }
             },
@@ -1556,7 +4733,7 @@
       },
       "post" : {
         "description" : "Creates a superadmin assigned to one site. Needs `MANAGE_TENANT_MASTERS` and `SET_CREDENTIALS`. Written to the activity log as `master.created` and to the site's audit log as `master.assigned`.",
-        "operationId" : "create_5",
+        "operationId" : "create_6",
         "parameters" : [ {
           "description" : "`true` to check everything and change nothing; the answer is what the call would return.",
           "in" : "query",
@@ -1578,7 +4755,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/CreateBody"
+                "$ref" : "#/components/schemas/SuperadminCreateBody"
               }
             }
           },
@@ -1587,9 +4764,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SuperadminView"
                 }
               }
             },
@@ -1633,7 +4810,7 @@
     "/__api/v1/app/site-superadmins/{id}" : {
       "delete" : {
         "description" : "Refused while they are any site's only superadmin. **Irreversible.** Needs `MANAGE_TENANT_MASTERS`. Written to the activity log as `master.deleted`.",
-        "operationId" : "delete_3",
+        "operationId" : "delete_4",
         "parameters" : [ {
           "description" : "The superadmin's id (not the username).",
           "in" : "path",
@@ -1678,7 +4855,7 @@
       },
       "get" : {
         "description" : "Needs `MANAGE_TENANT_MASTERS` or `VIEW_TENANCIES`. Changes nothing.",
-        "operationId" : "read_3",
+        "operationId" : "read_4",
         "parameters" : [ {
           "description" : "The superadmin's id (not the username).",
           "in" : "path",
@@ -1715,7 +4892,7 @@
       },
       "patch" : {
         "description" : "Changes the display name and recovery address. Needs `MANAGE_TENANT_MASTERS`. Written to the activity log as `master.edited`.",
-        "operationId" : "edit_1",
+        "operationId" : "edit_2",
         "parameters" : [ {
           "description" : "The superadmin's id (not the username).",
           "in" : "path",
@@ -1737,7 +4914,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/EditDoc"
+                "$ref" : "#/components/schemas/SuperadminEditDoc"
               }
             }
           },
@@ -1801,9 +4978,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SuperadminView"
                 }
               }
             },
@@ -1901,7 +5078,7 @@
     "/__api/v1/app/site-superadmins/{id}/reset-password" : {
       "post" : {
         "description" : "Sets the password; tokens the superadmin issued are suspended until reactivated, as after any password change. Needs `MANAGE_TENANT_MASTERS` and `SET_CREDENTIALS`. Written to the activity log and to each of their sites' audit logs as `master.password-reset`.",
-        "operationId" : "resetPassword_1",
+        "operationId" : "resetPassword_2",
         "parameters" : [ {
           "description" : "The superadmin's id (not the username).",
           "in" : "path",
@@ -1940,9 +5117,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SuperadminView"
                 }
               }
             },
@@ -1995,9 +5172,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SuperadminView"
                 }
               }
             },
@@ -2021,7 +5198,7 @@
     "/__api/v1/app/site-templates" : {
       "get" : {
         "description" : "Lists every template. Changes nothing.",
-        "operationId" : "list_4",
+        "operationId" : "list_5",
         "parameters" : [ {
           "description" : "Page size, 1 to 500; default 50.",
           "in" : "query",
@@ -2045,7 +5222,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageTemplateView"
                 }
               }
             },
@@ -2057,7 +5234,7 @@
       },
       "post" : {
         "description" : "Creates a template with a copy of another's files. Written to the activity log as `site-template.created`.",
-        "operationId" : "create_4",
+        "operationId" : "create_5",
         "parameters" : [ {
           "description" : "`true` to check everything and change nothing; the answer is what the call would return.",
           "in" : "query",
@@ -2079,7 +5256,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/CreateBody"
+                "$ref" : "#/components/schemas/SiteTemplateCreateBody"
               }
             }
           },
@@ -2088,9 +5265,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/TemplateView"
                 }
               }
             },
@@ -2155,9 +5332,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/TemplateView"
                 }
               }
             },
@@ -2181,7 +5358,7 @@
     "/__api/v1/app/site-templates/{id}" : {
       "delete" : {
         "description" : "Deletes a template; sites born from it keep their files. The built-in template cannot be deleted. **Irreversible** unless exported first. Written to the activity log as `site-template.deleted`.",
-        "operationId" : "delete_2",
+        "operationId" : "delete_3",
         "parameters" : [ {
           "description" : "The template's id; `default` is the built-in one.",
           "in" : "path",
@@ -2226,7 +5403,7 @@
       },
       "get" : {
         "description" : "Returns the template with its files and whether each differs from the platform default. Changes nothing.",
-        "operationId" : "read_2",
+        "operationId" : "read_3",
         "parameters" : [ {
           "description" : "The template's id; `default` is the built-in one.",
           "in" : "path",
@@ -2547,7 +5724,7 @@
     "/__api/v1/app/sites" : {
       "get" : {
         "description" : "Lists every site by id, with its hosts, languages, status, superadmins and limits. Needs `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`. Changes nothing.",
-        "operationId" : "list_1",
+        "operationId" : "list_2",
         "parameters" : [ {
           "description" : "Page size, 1 to 500; default 50.",
           "in" : "query",
@@ -2571,7 +5748,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageSiteView"
                 }
               }
             },
@@ -2593,7 +5770,7 @@
       },
       "post" : {
         "description" : "Creates a site born from a site template, with its first superadmin. If the superadmin cannot be created the site is deleted again, so no site is left without one. Needs `CREATE_SITES` and `SET_CREDENTIALS` (the superadmin gets a password, and outlives the token). Written to the activity log as `site.created`.",
-        "operationId" : "create_1",
+        "operationId" : "create_2",
         "parameters" : [ {
           "description" : "`true` to check everything and change nothing; the answer is what the call would return.",
           "in" : "query",
@@ -2615,7 +5792,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/CreateBody"
+                "$ref" : "#/components/schemas/SiteCreateBody"
               }
             }
           },
@@ -2624,9 +5801,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -2692,7 +5869,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/CreateBody"
+                "$ref" : "#/components/schemas/SiteFromBackupBody"
               }
             }
           },
@@ -2711,9 +5888,9 @@
           },
           "202" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/Job"
                 }
               }
             },
@@ -2768,9 +5945,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -2804,7 +5981,7 @@
     "/__api/v1/app/sites/{siteId}" : {
       "delete" : {
         "description" : "Deletes a site with all its pages, files, users, settings and logs, and revokes its tokens. **Irreversible**: only a backup taken before brings it back. Needs `MANAGE_TENANCIES`. Written to the activity log as `site.deleted`.",
-        "operationId" : "delete_1",
+        "operationId" : "delete_2",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -2849,7 +6026,7 @@
       },
       "get" : {
         "description" : "Returns one site. Needs `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`. Changes nothing.",
-        "operationId" : "read_1",
+        "operationId" : "read_2",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -2885,7 +6062,7 @@
         "tags" : [ "Sites" ]
       },
       "patch" : {
-        "description" : "Changes a site's name, languages, bandwidth cap and storage ceiling; an absent field keeps its value. A language change applies on the next request. Needs `MANAGE_TENANCIES`. Written to the activity log as `site.updated` (and `site.quota-changed`, `site.storage-ceiling-changed`).",
+        "description" : "Changes a site's name, languages, bandwidth cap, storage ceiling and whether search engines may index it; an absent field keeps its value. A change applies on the next request. Needs `MANAGE_TENANCIES`. Written to the activity log as `site.updated` (and `site.quota-changed`, `site.storage-ceiling-changed`, `site.search-engines-changed`).",
         "operationId" : "update",
         "parameters" : [ {
           "description" : "The site's id.",
@@ -2917,9 +6094,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -2933,7 +6110,7 @@
                 }
               }
             },
-            "description" : "`site.invalid-name`, `site.invalid-locales`, `site.invalid-limit`, `request.unknown-field`, `request.invalid-field`."
+            "description" : "`site.invalid-name`, `site.invalid-locales`, `site.invalid-limit`, `site.invalid-search-engines`, `request.unknown-field`, `request.invalid-field`."
           },
           "409" : {
             "content" : {
@@ -2986,7 +6163,7 @@
     "/__api/v1/app/sites/{siteId}/backups" : {
       "get" : {
         "description" : "Lists the site's backups stored on the server, newest first. Platform: `VIEW_TENANCIES`, `MANAGE_TENANCIES`, `RESTORE_SITES` or `DOWNLOAD_FULL_BACKUPS`. Site: `MANAGE_BACKUPS`. Changes nothing.",
-        "operationId" : "list_2",
+        "operationId" : "list_3",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3018,7 +6195,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageStoredBackup"
                 }
               }
             },
@@ -3030,7 +6207,7 @@
       },
       "post" : {
         "description" : "Takes a full backup of the site and stores it on the server, as a job; the job's report names the backup. Older stored backups are pruned by the retention setting. Platform: `MANAGE_TENANCIES`, `RESTORE_SITES` or `DOWNLOAD_FULL_BACKUPS`. Site: `MANAGE_BACKUPS`. Written to the log as `backup.saved`.",
-        "operationId" : "create_2",
+        "operationId" : "create_3",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3051,9 +6228,9 @@
         "responses" : {
           "202" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/Job"
                 }
               }
             },
@@ -3067,7 +6244,7 @@
     "/__api/v1/app/sites/{siteId}/backups/{name}" : {
       "delete" : {
         "description" : "**Irreversible.** Platform: `MANAGE_TENANCIES`. Site: `MANAGE_BACKUPS`. Written to the log as `backup.deleted`.",
-        "operationId" : "delete_4",
+        "operationId" : "delete_5",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3193,9 +6370,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -3240,9 +6417,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -3275,7 +6452,7 @@
     },
     "/__api/v1/app/sites/{siteId}/restore" : {
       "post" : {
-        "description" : "Replaces the site with an archive of it, as a job whose report says what became of the accounts, the routing and each plugin's data. **Replaces the whole site; only a backup taken before brings the current state back.** An archive of another site is refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`. Site: `RESTORE_SITE`. Written to the log as `site.restored` with the choices.",
+        "description" : "Replaces the site with an archive of it, as a job whose report says what became of the accounts, the routing, the search-engines setting and each plugin's data. **Replaces the whole site; only a backup taken before brings the current state back.** An archive of another site is refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`. Site: `RESTORE_SITE`. Written to the log as `site.restored` with the choices.",
         "operationId" : "restore",
         "parameters" : [ {
           "description" : "The site's id.",
@@ -3325,9 +6502,9 @@
           },
           "202" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/Job"
                 }
               }
             },
@@ -3341,7 +6518,7 @@
                 }
               }
             },
-            "description" : "`backup.invalid-option`: `users` or `routing` missing or unknown, or not exactly one source."
+            "description" : "`backup.invalid-option`: `users` or `routing` missing or unknown, `searchEngines` unknown, or not exactly one source."
           },
           "409" : {
             "content" : {
@@ -3371,7 +6548,7 @@
     "/__api/v1/app/sites/{siteId}/resume" : {
       "post" : {
         "description" : "Resumes a suspended site. Needs `MANAGE_TENANCIES`. Written to the activity log as `site.resumed`.",
-        "operationId" : "resume_1",
+        "operationId" : "resume_2",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3400,9 +6577,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -3416,7 +6593,7 @@
     "/__api/v1/app/sites/{siteId}/suspend" : {
       "post" : {
         "description" : "Suspends a site: its public pages and its console answer 503 until it is resumed; its tokens stop working meanwhile. Needs `MANAGE_TENANCIES`. Written to the activity log as `site.suspended`.",
-        "operationId" : "suspend_1",
+        "operationId" : "suspend_2",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3445,9 +6622,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteView"
                 }
               }
             },
@@ -3482,9 +6659,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/TemplateCacheCleared"
                 }
               }
             },
@@ -3839,6 +7016,633 @@
         "tags" : [ "Uploads" ]
       }
     },
+    "/__api/v1/app/users" : {
+      "get" : {
+        "description" : "Lists the platform users by username; `manageable` says whether this token may act on each. Needs `MANAGE_APP_USERS`. Changes nothing.",
+        "operationId" : "list_1",
+        "parameters" : [ {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiPageAppUserView"
+                }
+              }
+            },
+            "description" : "A page of users."
+          }
+        },
+        "summary" : "List the platform users",
+        "tags" : [ "Platform users" ]
+      },
+      "post" : {
+        "description" : "Creates a user with a password the caller chooses. Needs `MANAGE_APP_USERS` and `SET_CREDENTIALS`. Written to the platform activity log as `appuser.created`.",
+        "operationId" : "create_1",
+        "parameters" : [ {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "description" : "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same key replays the first answer instead of acting twice.",
+          "in" : "header",
+          "name" : "Idempotency-Key",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AppUserCreateBody"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "201" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserCreated"
+                }
+              }
+            },
+            "description" : "Created; the user and the custom roles assigned."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.invalid-username`, `user.invalid-password`, `user.invalid-tier`, `user.invalid-email`, `user.display-name-too-long`."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.tier-not-allowed`, `user.roles-admin-only`, `role.beyond-authority`, or a missing permission."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.username-taken`, `role.assign-failed`."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`role.not-found`."
+          }
+        },
+        "summary" : "Create a platform user",
+        "tags" : [ "Platform users" ]
+      }
+    },
+    "/__api/v1/app/users/{id}" : {
+      "delete" : {
+        "description" : "**Irreversible** except by restoring a backup. Never the pinned superadmin. Needs `MANAGE_APP_USERS`, and the user within reach. Written to the platform activity log as `appuser.deleted`.",
+        "operationId" : "delete_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserView"
+                }
+              }
+            },
+            "description" : "Deleted; the user as they were."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.not-found`."
+          }
+        },
+        "summary" : "Delete a platform user",
+        "tags" : [ "Platform users" ]
+      },
+      "get" : {
+        "description" : "Needs `MANAGE_APP_USERS`. Changes nothing.",
+        "operationId" : "read_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserView"
+                }
+              }
+            },
+            "description" : "The user."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.not-found`."
+          }
+        },
+        "summary" : "Read a platform user",
+        "tags" : [ "Platform users" ]
+      },
+      "patch" : {
+        "description" : "Changes the display name, recovery address and access tier. A changed recovery address also needs `SET_CREDENTIALS`. Needs `MANAGE_APP_USERS`, and the user within reach. Written to the platform activity log as `appuser.updated`.",
+        "operationId" : "edit_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AppUserEditDoc"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserView"
+                }
+              }
+            },
+            "description" : "The user as changed."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.beyond-authority`, `user.tier-not-allowed`."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.self-tier`, `user.protected`."
+          }
+        },
+        "summary" : "Change a platform user",
+        "tags" : [ "Platform users" ]
+      }
+    },
+    "/__api/v1/app/users/{id}/reset-password" : {
+      "post" : {
+        "description" : "Sets the password to one the caller chooses; nothing is generated or returned, and the user's open sessions end on their next request. Not the token's issuer (`user.issuer-password`). Needs `MANAGE_APP_USERS` and `SET_CREDENTIALS`, and the user within reach. Written to the platform activity log as `appuser.password-reset`.",
+        "operationId" : "resetPassword_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        }, {
+          "description" : "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same key replays the first answer instead of acting twice.",
+          "in" : "header",
+          "name" : "Idempotency-Key",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PasswordBody"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserView"
+                }
+              }
+            },
+            "description" : "Set; the user."
+          }
+        },
+        "summary" : "Set a platform user's password",
+        "tags" : [ "Platform users" ]
+      }
+    },
+    "/__api/v1/app/users/{id}/resume" : {
+      "post" : {
+        "description" : "Lets a suspended user sign in again with the same password. Needs `MANAGE_APP_USERS`, and the user within reach. Written to the platform activity log as `appuser.resumed`.",
+        "operationId" : "resume_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserView"
+                }
+              }
+            },
+            "description" : "The user as changed."
+          }
+        },
+        "summary" : "Resume a platform user",
+        "tags" : [ "Platform users" ]
+      }
+    },
+    "/__api/v1/app/users/{id}/suspend" : {
+      "post" : {
+        "description" : "Refuses sign-in and ends their open sessions on their next request; the password is kept. Not the token's issuer nor the pinned superadmin. Needs `MANAGE_APP_USERS`, and the user within reach. Written to the platform activity log as `appuser.suspended`.",
+        "operationId" : "suspend_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AppUserView"
+                }
+              }
+            },
+            "description" : "The user as changed."
+          },
+          "409" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`user.self-suspend`."
+          }
+        },
+        "summary" : "Suspend a platform user",
+        "tags" : [ "Platform users" ]
+      }
+    },
+    "/__api/v1/app/users/{userId}/permissions/{key}" : {
+      "delete" : {
+        "description" : "Removes a direct grant; what the user's roles carry is unchanged. Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the platform activity log as `permissions.permission-revoked`.",
+        "operationId" : "revokePermission_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "userId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "A permission key from `grantablePermissions`. A plugin's key contains `|`, sent percent-encoded as `%7C`.",
+          "in" : "path",
+          "name" : "key",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          }
+        },
+        "summary" : "Remove a permission granted to a user",
+        "tags" : [ "Platform roles and permissions" ]
+      },
+      "put" : {
+        "description" : "Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the platform activity log as `permissions.permission-granted`.",
+        "operationId" : "grantPermission_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "userId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "A permission key from `grantablePermissions`. A plugin's key contains `|`, sent percent-encoded as `%7C`.",
+          "in" : "path",
+          "name" : "key",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permission.not-found`."
+          }
+        },
+        "summary" : "Grant a permission to a user",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
+    "/__api/v1/app/users/{userId}/roles/{role}" : {
+      "delete" : {
+        "description" : "Not the user's access tier, which is changed on the user. Needs `MANAGE_APP_USERS`; the token must hold every key the role carries. Written to the platform activity log as `permissions.role-revoked`.",
+        "operationId" : "revokeRole_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "userId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "A role's name: `SYSTEMADMIN`, `SYSTEMOPERATOR` or a custom role of the platform.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permissions.not-allowed`, `permission.beyond-authority`, `role.beyond-authority`, `user.beyond-authority`, or a missing permission."
+          }
+        },
+        "summary" : "Take a role from a user",
+        "tags" : [ "Platform roles and permissions" ]
+      },
+      "put" : {
+        "description" : "Needs `MANAGE_APP_USERS`; the token must hold every key the role carries. Written to the platform activity log as `permissions.role-assigned`.",
+        "operationId" : "assignRole_1",
+        "parameters" : [ {
+          "description" : "The user's id (not the username).",
+          "in" : "path",
+          "name" : "userId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "A role's name: `SYSTEMADMIN`, `SYSTEMOPERATOR` or a custom role of the platform.",
+          "in" : "path",
+          "name" : "role",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check and report without changing anything.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/PlatformPermissionsView"
+                }
+              }
+            },
+            "description" : "The matrix after the change."
+          },
+          "403" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permissions.not-allowed`, `permission.beyond-authority`, `role.beyond-authority`, `user.beyond-authority`, or a missing permission."
+          },
+          "422" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`permissions.invalid`: no such role."
+          }
+        },
+        "summary" : "Assign a role to a user",
+        "tags" : [ "Platform roles and permissions" ]
+      }
+    },
     "/__api/v1/sites/{siteId}/archive" : {
       "get" : {
         "description" : "Streams a new archive of the site as it is now. `purpose=transfer` leaves out accounts, secrets and hostnames (for handing the site to someone else); `purpose=full` is everything. No `Range`: each call builds a new archive. To fetch a full archive resumably, store a backup and download that. Transfer: platform `MANAGE_TENANCIES` or `DOWNLOAD_FULL_BACKUPS`, site `MANAGE_BACKUPS`. Full: platform `DOWNLOAD_FULL_BACKUPS`, site `DOWNLOAD_FULL_BACKUP`. Written to the log as `backup.downloaded`.",
@@ -3875,7 +7679,7 @@
     "/__api/v1/sites/{siteId}/backups" : {
       "get" : {
         "description" : "Lists the site's backups stored on the server, newest first. Platform: `VIEW_TENANCIES`, `MANAGE_TENANCIES`, `RESTORE_SITES` or `DOWNLOAD_FULL_BACKUPS`. Site: `MANAGE_BACKUPS`. Changes nothing.",
-        "operationId" : "list_3",
+        "operationId" : "list_4",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3907,7 +7711,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageStoredBackup"
                 }
               }
             },
@@ -3919,7 +7723,7 @@
       },
       "post" : {
         "description" : "Takes a full backup of the site and stores it on the server, as a job; the job's report names the backup. Older stored backups are pruned by the retention setting. Platform: `MANAGE_TENANCIES`, `RESTORE_SITES` or `DOWNLOAD_FULL_BACKUPS`. Site: `MANAGE_BACKUPS`. Written to the log as `backup.saved`.",
-        "operationId" : "create_3",
+        "operationId" : "create_4",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -3940,9 +7744,9 @@
         "responses" : {
           "202" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/Job"
                 }
               }
             },
@@ -3956,7 +7760,7 @@
     "/__api/v1/sites/{siteId}/backups/{name}" : {
       "delete" : {
         "description" : "**Irreversible.** Platform: `MANAGE_TENANCIES`. Site: `MANAGE_BACKUPS`. Written to the log as `backup.deleted`.",
-        "operationId" : "delete_5",
+        "operationId" : "delete_6",
         "parameters" : [ {
           "description" : "The site's id.",
           "in" : "path",
@@ -4122,7 +7926,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageJob"
                 }
               }
             },
@@ -4193,7 +7997,7 @@
     "/__api/v1/sites/{siteId}/permissions" : {
       "get" : {
         "description" : "Every user with the roles and direct grants they hold, every assignable role with the keys it effectively holds, and every grantable key. Needs `MANAGE_ROLES`. Changes nothing.",
-        "operationId" : "read_4",
+        "operationId" : "read_6",
         "parameters" : [ {
           "description" : "The site's id; it must be the token's own site.",
           "in" : "path",
@@ -4219,9 +8023,130 @@
         "tags" : [ "Site roles and permissions" ]
       }
     },
+    "/__api/v1/sites/{siteId}/plugins/{pluginId}/settings" : {
+      "get" : {
+        "description" : "The settings the plugin declares for each site, with their type, default, range and current value here. Secrets are never returned. Needs the plugin's `<id>|settings` permission when it declares one, `READ_SITE_SETTINGS`, or the site's administrator power (`MANAGE_ROLES` on a token). Changes nothing.",
+        "operationId" : "settings",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "pluginId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SitePluginSettings"
+                }
+              }
+            },
+            "description" : "The settings."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.not-found`, `plugin.no-site-settings`."
+          }
+        },
+        "summary" : "Read a plugin's settings for the site",
+        "tags" : [ "Site plugins and widgets" ]
+      },
+      "patch" : {
+        "description" : "Sets the settings the body names, as `{\"key\": value}`; the others keep their value. `null` returns a setting to its default; for a secret a string sets it and `null` keeps it, while every setting it is bound to keeps its value (else it is dropped and listed in `dropped`). Applies at once. Needs the plugin's `<id>|settings` permission when it declares one, else the site's administrator power (`MANAGE_ROLES` on a token). Written to the site's audit log as `plugin.settings-changed`, never with a value. With `dryRun=true` each value's type and range is checked and nothing is saved.",
+        "operationId" : "updateSettings",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The plugin's id.",
+          "in" : "path",
+          "name" : "pluginId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check everything and change nothing; the answer is what the call would return.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "description" : "Setting key to new value.",
+                "type" : "object"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SitePluginSettings"
+                }
+              }
+            },
+            "description" : "The settings after the change."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.invalid` naming the key, `request.invalid-field`."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`plugin.not-found`, `plugin.no-site-settings`, `settings.unknown-key`."
+          }
+        },
+        "summary" : "Change a plugin's settings for the site",
+        "tags" : [ "Site plugins and widgets" ]
+      }
+    },
     "/__api/v1/sites/{siteId}/restore" : {
       "post" : {
-        "description" : "Replaces the site with an archive of it, as a job whose report says what became of the accounts, the routing and each plugin's data. **Replaces the whole site; only a backup taken before brings the current state back.** An archive of another site is refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`. Site: `RESTORE_SITE`. Written to the log as `site.restored` with the choices.",
+        "description" : "Replaces the site with an archive of it, as a job whose report says what became of the accounts, the routing, the search-engines setting and each plugin's data. **Replaces the whole site; only a backup taken before brings the current state back.** An archive of another site is refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`. Site: `RESTORE_SITE`. Written to the log as `site.restored` with the choices.",
         "operationId" : "restore_1",
         "parameters" : [ {
           "description" : "The site's id.",
@@ -4271,9 +8196,9 @@
           },
           "202" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/Job"
                 }
               }
             },
@@ -4287,7 +8212,7 @@
                 }
               }
             },
-            "description" : "`backup.invalid-option`: `users` or `routing` missing or unknown, or not exactly one source."
+            "description" : "`backup.invalid-option`: `users` or `routing` missing or unknown, `searchEngines` unknown, or not exactly one source."
           },
           "409" : {
             "content" : {
@@ -4347,7 +8272,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/RoleBody"
+                "$ref" : "#/components/schemas/SiteRoleBody"
               }
             }
           },
@@ -4356,9 +8281,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/PermissionsView"
                 }
               }
             },
@@ -4650,6 +8575,90 @@
         },
         "summary" : "Add a permission to a role",
         "tags" : [ "Site roles and permissions" ]
+      }
+    },
+    "/__api/v1/sites/{siteId}/search-engines" : {
+      "get" : {
+        "description" : "Any token of the site. Changes nothing.",
+        "operationId" : "get",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SearchEnginesView"
+                }
+              }
+            },
+            "description" : "The setting."
+          }
+        },
+        "summary" : "Read whether search engines may index the site",
+        "tags" : [ "Site search engines" ]
+      },
+      "put" : {
+        "description" : "Sets the site `visible` or `hidden`; it applies on the next request. Setting the value it already has changes nothing. Needs `CONFIGURE_SITE`. Written to the site's audit log as `site.search-engines-changed`.",
+        "operationId" : "set",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check everything and change nothing; the answer is what the call would return.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SearchEnginesDoc"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SearchEnginesView"
+                }
+              }
+            },
+            "description" : "The setting as stored, or in a dry run as it would be."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`site.invalid-search-engines`, `request.unknown-field`, `request.invalid-field`."
+          }
+        },
+        "summary" : "Set whether search engines may index the site",
+        "tags" : [ "Site search engines" ]
       }
     },
     "/__api/v1/sites/{siteId}/token" : {
@@ -5082,7 +9091,7 @@
             "content" : {
               "*/*" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/Page"
+                  "$ref" : "#/components/schemas/ApiPageSiteUserView"
                 }
               }
             },
@@ -5124,7 +9133,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/CreateBody"
+                "$ref" : "#/components/schemas/SiteUserCreateBody"
               }
             }
           },
@@ -5133,9 +9142,9 @@
         "responses" : {
           "201" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteUserCreated"
                 }
               }
             },
@@ -5317,7 +9326,7 @@
           "content" : {
             "application/json" : {
               "schema" : {
-                "$ref" : "#/components/schemas/EditDoc"
+                "$ref" : "#/components/schemas/SiteUserEditDoc"
               }
             }
           },
@@ -5409,9 +9418,9 @@
         "responses" : {
           "200" : {
             "content" : {
-              "*/*" : {
+              "application/json" : {
                 "schema" : {
-                  "type" : "object"
+                  "$ref" : "#/components/schemas/SiteUserView"
                 }
               }
             },
@@ -5769,14 +9778,215 @@
         "summary" : "Assign a role to a user",
         "tags" : [ "Site roles and permissions" ]
       }
+    },
+    "/__api/v1/sites/{siteId}/widgets" : {
+      "get" : {
+        "description" : "Every widget placed in the site's templates, with the templates it sits in and, when its type has settings, their current values. Needs `CONFIGURE_SITE` or `READ_SITE_SETTINGS`. Changes nothing.",
+        "operationId" : "widgets",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "Page size, 1 to 500; default 50.",
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "format" : "int32",
+            "type" : "integer"
+          }
+        }, {
+          "description" : "The `next` value of the previous page.",
+          "in" : "query",
+          "name" : "cursor",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiPageWidgetInstanceView"
+                }
+              }
+            },
+            "description" : "A page of widget instances."
+          }
+        },
+        "summary" : "List the site's widgets",
+        "tags" : [ "Site plugins and widgets" ]
+      }
+    },
+    "/__api/v1/sites/{siteId}/widgets/{type}/{instance}" : {
+      "get" : {
+        "description" : "One instance's settings, which can be set before the instance is placed in a template. Needs `CONFIGURE_SITE` or `READ_SITE_SETTINGS`. Changes nothing.",
+        "operationId" : "widget",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The widget type, as the template names it.",
+          "in" : "path",
+          "name" : "type",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The instance name, as the template names it.",
+          "in" : "path",
+          "name" : "instance",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/WidgetInstanceView"
+                }
+              }
+            },
+            "description" : "The instance."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`widget.not-configurable`."
+          }
+        },
+        "summary" : "Read a widget instance",
+        "tags" : [ "Site plugins and widgets" ]
+      },
+      "patch" : {
+        "description" : "Sets the settings the body names, as `{\"key\": value}`; the others keep their value; `null` is the default. Applies at once. Needs `CONFIGURE_SITE`. Written to the site's audit log as `widget.settings-changed`. With `dryRun=true` each value is checked and nothing is saved.",
+        "operationId" : "updateWidget",
+        "parameters" : [ {
+          "description" : "The site's id; it must be the token's own site.",
+          "in" : "path",
+          "name" : "siteId",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The widget type, as the template names it.",
+          "in" : "path",
+          "name" : "type",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The instance name, as the template names it.",
+          "in" : "path",
+          "name" : "instance",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "`true` to check everything and change nothing; the answer is what the call would return.",
+          "in" : "query",
+          "name" : "dryRun",
+          "required" : false,
+          "schema" : {
+            "type" : "boolean"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "description" : "Setting key to new value.",
+                "type" : "object"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/WidgetInstanceView"
+                }
+              }
+            },
+            "description" : "The instance after the change."
+          },
+          "400" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`settings.invalid`, `widget.invalid-instance`."
+          },
+          "404" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "`widget.not-configurable`, `settings.unknown-key`."
+          }
+        },
+        "summary" : "Change a widget instance's settings",
+        "tags" : [ "Site plugins and widgets" ]
+      }
     }
   },
   "security" : [ {
     "bearerToken" : [ ]
   } ],
   "tags" : [ {
-    "description" : "What is running and how it is, the platform dashboard, and the template cache. Every answer describes the node that served the call.",
-    "name" : "System"
+    "description" : "The platform activity log (what operators and tokens did on the platform) and bandwidth by site.",
+    "name" : "Platform activity"
+  }, {
+    "description" : "The sources a site may add to its own public pages' Content Security Policy, each limited to the directives approved here (Settings → Embed hosts).",
+    "name" : "Embed hosts"
+  }, {
+    "description" : "The starting points a new site is born from, and the files inside each. A change affects sites created afterwards only. Every call needs `MANAGE_STYLES`.",
+    "name" : "Site templates"
+  }, {
+    "description" : "The server's own settings that the console manages (Settings → Server settings and the policy cards of Backups, Bandwidth, Activity → Logs and Plugins). They are read at startup: a change is saved at once and applies after the next restart.",
+    "name" : "Kernel settings"
+  }, {
+    "description" : "The installed plugins and their app-level settings. Installing, enabling, disabling, retrying and uninstalling need `MANAGE_PLUGINS`, which amounts to full control of the server: a plugin is code that runs in it. Every change applies after the next restart.",
+    "name" : "Plugins"
+  }, {
+    "description" : "Stored backups, live archives, restore and creating a site from a backup. Restores and creates take `users` (and on the platform `routing`) explicitly, offer a dry run, and refuse an archive of another site.",
+    "name" : "Backups"
+  }, {
+    "description" : "The people who sign in to one site's console, below its superadmins. A token reaches only users who hold nothing the token does not hold, and never a superadmin. Creating a user and setting a password also need `SET_SITE_CREDENTIALS`: each hands someone a sign-in that outlives the token.",
+    "name" : "Site users"
   }, {
     "description" : "Long operations started by other calls. Poll a job at most once a second until it has ended.",
     "name" : "Jobs"
@@ -5784,11 +9994,23 @@
     "description" : "Send a file in chunks, checked by size and SHA-256, for an operation to use by its id. Open, PUT each chunk with Content-Range, complete, then pass the id to the operation.",
     "name" : "Uploads"
   }, {
-    "description" : "The starting points a new site is born from, and the files inside each. A change affects sites created afterwards only. Every call needs `MANAGE_STYLES`.",
-    "name" : "Site templates"
+    "description" : "A site's settings of each plugin and of each widget placed in its templates. Changes apply at once.",
+    "name" : "Site plugins and widgets"
   }, {
     "description" : "Who holds which role and permission on a site, the site's custom roles and what each role carries. Everything here needs `MANAGE_ROLES`. A token hands out only what it holds itself, and changes only users within its reach.",
     "name" : "Site roles and permissions"
+  }, {
+    "description" : "What is running and how it is, the platform dashboard, the template cache, and the restart. Every answer describes the node that served the call.",
+    "name" : "System"
+  }, {
+    "description" : "Who holds which role and permission on the platform, the platform's custom roles and what each role carries. Everything here needs `MANAGE_APP_USERS`. A token hands out only what it holds itself, and changes only users within its reach.",
+    "name" : "Platform roles and permissions"
+  }, {
+    "description" : "The operators who sign in to the application console. Everything here needs `MANAGE_APP_USERS`. A token reaches only users who hold nothing the token does not hold, and never the pinned application superadmin. Creating a user and setting a password also need `SET_CREDENTIALS`: each hands someone a sign-in that outlives the token.",
+    "name" : "Platform users"
+  }, {
+    "description" : "The default site, password strength, node name, response compression and the platform mail account (Settings → Platform settings on the console).",
+    "name" : "Platform settings"
   }, {
     "description" : "The calling token itself.",
     "name" : "Token"
@@ -5796,13 +10018,13 @@
     "description" : "The people who hold every power on the sites assigned to them. Creating one, resetting a password and assigning a site need `SET_CREDENTIALS` as well as `MANAGE_TENANT_MASTERS`: each hands someone a sign-in that outlives any token.",
     "name" : "Site superadmins"
   }, {
-    "description" : "Stored backups, live archives, restore and creating a site from a backup. Restores and creates take `users` (and on the platform `routing`) explicitly, offer a dry run, and refuse an archive of another site.",
-    "name" : "Backups"
+    "description" : "How much each logger writes to the server log (Activity → Logs → Log levels). A change applies at once on the node that serves the call and is kept across restarts.",
+    "name" : "Log levels"
+  }, {
+    "description" : "Whether search engines may index a site. A hidden site answers every request with `X-Robots-Tag: noindex, nofollow`, serves a robots.txt that disallows everything, and answers 404 for its sitemap, llms.txt and IndexNow key. Its pages stay reachable to anyone who has the address: this asks search engines not to index the site; it does not restrict access.",
+    "name" : "Site search engines"
   }, {
     "description" : "The platform's sites: create, read, change, re-host, suspend, resume, delete, the default site and the bundled demos.",
     "name" : "Sites"
-  }, {
-    "description" : "The people who sign in to one site's console, below its superadmins. A token reaches only users who hold nothing the token does not hold, and never a superadmin. Creating a user and setting a password also need `SET_SITE_CREDENTIALS`: each hands someone a sign-in that outlives the token.",
-    "name" : "Site users"
   } ]
 }

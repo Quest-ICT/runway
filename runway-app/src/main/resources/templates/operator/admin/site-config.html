@@ -150,6 +150,27 @@
         <button type="submit" class="btn btn-primary" id="cfg-save">Save</button>
     </form>
 
+    <form method="post" action="/__admin/config/search-engines" id="search-engines">
+        <input id="cfg-search-csrf" type="hidden" name="_csrf" value="">
+        <div class="card mb-3">
+            <div class="card-header"><h3 class="card-title" id="cfg-l-search">Search engines</h3></div>
+            <div class="card-body">
+                <p class="text-secondary" id="cfg-search-intro">Whether search engines may index this site.</p>
+                <label class="form-check">
+                    <input class="form-check-input" type="radio" name="searchEngines" value="visible" id="cfg-search-visible">
+                    <span class="form-check-label" id="cfg-search-visible-label">Visible: search engines may index it</span>
+                </label>
+                <label class="form-check">
+                    <input class="form-check-input" type="radio" name="searchEngines" value="hidden" id="cfg-search-hidden">
+                    <span class="form-check-label" id="cfg-search-hidden-label">Hidden: ask search engines not to index it</span>
+                </label>
+                <p class="text-secondary small mb-2" id="cfg-search-help">Hidden asks search engines not to index it;
+                    the pages stay open to anyone with the address.</p>
+                <button type="submit" class="btn btn-primary" id="cfg-search-save">Save</button>
+            </div>
+        </div>
+    </form>
+
     <form method="post" action="/__admin/config/embeds" id="cfg-embeds-form">
         <input id="cfg-embeds-csrf" type="hidden" name="_csrf" value="">
         <div class="card mb-3">

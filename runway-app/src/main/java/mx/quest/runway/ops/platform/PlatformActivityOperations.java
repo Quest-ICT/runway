@@ -1,0 +1,115 @@
+package mx.quest.runway.ops.platform;
+
+import io.swagger.v3.oas.annotations.media.Schema;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.List;
+import java.util.Map;
+import mx.quest.runway.authz.Permissions;
+import mx.quest.runway.bandwidth.BandwidthService;
+import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.log.AuditPage;
+import mx.quest.runway.log.AuditQuery;
+import mx.quest.runway.ops.Caller;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.OperationGuard;
+import org.springframework.stereotype.Service;
+
+/**
+ * The platform's records: the activity log (Activity → Logs, what operators and tokens did on the platform) and
+ * bandwidth by site. Shared by the console and the admin API; each read checks its caller: the activity log needs
+ * {@code VIEW_AUDIT}, bandwidth {@code VIEW_BANDWIDTH}. Reads change nothing.
+ */
+@Service
+public class PlatformActivityOperations {
+
+    /** The most rows one read or one export returns. */
+    public static final int MAX_EXPORT_ROWS = 10_000;
+
+    private final OperationGuard guard;
+    private final AppActivityLog activity;
+    private final BandwidthService bandwidth;
+
+    public PlatformActivityOperations(OperationGuard guard, AppActivityLog activity, BandwidthService bandwidth) {
+        this.guard = guard;
+        this.activity = activity;
+        this.bandwidth = bandwidth;
+    }
+
+    /**
+     * The activity entries matching the filter, newest first, from {@code offset}, at most {@code limit}.
+     *
+     * @param from   the first day, {@code YYYY-MM-DD} in the server's time zone, or {@code null}
+     * @param to     the last day, or {@code null}
+     * @param actor  entries whose actor contains this (any case), or {@code null}
+     * @param action entries whose action contains this (any case), or {@code null}
+     * @throws OperationException {@code activity.invalid-filter} (400) for a date that does not parse or a range that
+     *                            ends before it starts
+     */
+    public ActivityPage activity(Caller caller, String from, String to, String actor, String action, int offset,
+                                 int limit) {
+        guard.requirePlatform(caller);
+        guard.requireAny(caller, Permissions.VIEW_AUDIT);
+        LocalDate first = date("from", from);
+        LocalDate last = date("to", to);
+        if (first != null && last != null && last.isBefore(first)) {
+            throw new OperationException(OperationException.Kind.INVALID, "activity.invalid-filter",
+                    "'to' (" + last + ") is before 'from' (" + first + ").", "to", Map.of());
+        }
+        AuditPage page = activity.query(new AuditQuery(first, last, actor, action), Math.max(0, offset),
+                Math.max(1, Math.min(limit, MAX_EXPORT_ROWS)));
+        List<Entry> entries = page.rows().stream().map(row -> new Entry(row.time(), row.actor(), row.action(),
+                row.detail())).toList();
+        return new ActivityPage(entries, page.hasMore() ? String.valueOf(page.offset() + entries.size()) : null,
+                page.truncated());
+    }
+
+    /** Bytes in and out by site, over the bandwidth window the console shows. Needs {@code VIEW_BANDWIDTH}. */
+    public List<SiteTraffic> bandwidth(Caller caller) {
+        guard.requirePlatform(caller);
+        guard.requireAny(caller, Permissions.VIEW_BANDWIDTH);
+        return bandwidth.aggregate().stream().map(site -> new SiteTraffic(site.siteId(), site.bytesIn(),
+                site.bytesOut())).toList();
+    }
+
+    private static LocalDate date(String field, String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            return LocalDate.parse(value.strip());
+        } catch (DateTimeParseException e) {
+            throw new OperationException(OperationException.Kind.INVALID, "activity.invalid-filter",
+                    "'" + field + "' must be a date as YYYY-MM-DD, such as 2026-12-23.", field, Map.of());
+        }
+    }
+
+    /** One activity entry. */
+    public record Entry(
+            @Schema(description = "When it happened.") OffsetDateTime time,
+            @Schema(description = "Who: a username, or `api:<token-id>` for a token.") String actor,
+            @Schema(description = "What, such as `platform.settings-changed`.") String action,
+            @Schema(description = "The detail written with it; for a token it ends with `via=api token=… issuer=… "
+                    + "ip=…`.") String detail) {
+    }
+
+    /**
+     * @param items     the entries, newest first
+     * @param next      the offset of the next page, or {@code null} on the last
+     * @param truncated whether the scan stopped at its limit before the whole log was read
+     */
+    public record ActivityPage(
+            @Schema(description = "The entries, newest first.") List<Entry> items,
+            @Schema(description = "The cursor for the next page; absent on the last page.") String next,
+            @Schema(description = "`true` when the scan stopped at its limit before reading the whole log: narrow the "
+                    + "filter (a date range) to see older entries.") boolean truncated) {
+    }
+
+    /** One site's traffic. */
+    public record SiteTraffic(
+            @Schema(description = "The site.") String siteId,
+            @Schema(description = "Bytes received.") long bytesIn,
+            @Schema(description = "Bytes sent.") long bytesOut) {
+    }
+}

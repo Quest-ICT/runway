@@ -1,5 +1,6 @@
 package mx.quest.runway.api.sites;
 
+import mx.quest.runway.api.JsonPatch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
@@ -18,7 +19,7 @@ import mx.quest.runway.api.idempotency.IdempotencyService;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.sites.SiteOperations;
-import mx.quest.runway.ops.sites.SiteOperations.Patch;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.web.RequestPaths;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -97,7 +98,7 @@ public class ApiSitesController {
     // ---- create --------------------------------------------------------------------------------------------
 
     /** The body of a create. */
-    @Schema(description = "A new site and its first superadmin.")
+    @Schema(name = "SiteCreateBody", description = "A new site and its first superadmin.")
     public record CreateBody(
             @Schema(description = "The site id: lowercase letters, digits and '-', unique; it names the site's folder "
                     + "and cannot be changed.", example = "acme") String id,
@@ -135,7 +136,9 @@ public class ApiSitesController {
             + "superadmin. If the superadmin cannot be created the site is deleted again, so no site is left without "
             + "one. Needs `CREATE_SITES` and `SET_CREDENTIALS` (the superadmin gets a password, and outlives the "
             + "token). Written to the activity log as `site.created`.")
-    @ApiResponse(responseCode = "201", description = "Created; the site, or for a dry run the site it would create.")
+    @ApiResponse(responseCode = "201", description = "Created; the site, or for a dry run the site it would create.",
+            content = @Content(mediaType = "application/json",
+                    schema = @Schema(implementation = SiteOperations.SiteView.class)))
     @ApiResponse(responseCode = "400", description = "`site.invalid-id`, `site.invalid-name`, `site.invalid-locales`, "
             + "`site.invalid-host`, `user.invalid-username`, `user.invalid-password`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
@@ -161,7 +164,8 @@ public class ApiSitesController {
     @Operation(summary = "Install a bundled demo site", description = "Installs one of the demos listed by `GET "
             + "/__api/v1/app/demos` as an ordinary site with its superadmin. Needs `CREATE_SITES` and "
             + "`SET_CREDENTIALS`. Written to the activity log as `demo.installed`.")
-    @ApiResponse(responseCode = "201", description = "Installed; the new site.")
+    @ApiResponse(responseCode = "201", description = "Installed; the new site.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     @ApiResponse(responseCode = "404", description = "`demo.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`site.exists`, `site.host-taken`, `user.username-taken`.",
@@ -204,19 +208,26 @@ public class ApiSitesController {
                     nullable = true) Long bandwidthQuotaBytes,
             @Schema(description = "The storage ceiling for the site's files in bytes; 0 for none; null for the "
                     + "platform default. It refuses further uploads, and never deletes a file.", nullable = true)
-            Long storageCeilingBytes) {
+            Long storageCeilingBytes,
+            @Schema(description = "`visible` (search engines may index the site) or `hidden` (every response asks "
+                    + "them not to, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key "
+                    + "answer 404). It applies on the next request.", allowableValues = {"visible", "hidden"})
+            String searchEngines) {
     }
 
     @PatchMapping(ApiPaths.APP + "/sites/{siteId}")
-    @Operation(summary = "Change a site", description = "Changes a site's name, languages, bandwidth cap and storage "
-            + "ceiling; an absent field keeps its value. A language change applies on the next request. Needs "
-            + "`MANAGE_TENANCIES`. Written to the activity log as `site.updated` (and `site.quota-changed`, "
-            + "`site.storage-ceiling-changed`).", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+    @Operation(summary = "Change a site", description = "Changes a site's name, languages, bandwidth cap, storage "
+            + "ceiling and whether search engines may index it; an absent field keeps its value. A change applies on "
+            + "the next request. Needs `MANAGE_TENANCIES`. Written to the activity log as `site.updated` (and "
+            + "`site.quota-changed`, `site.storage-ceiling-changed`, `site.search-engines-changed`).",
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = UpdateDoc.class))))
-    @ApiResponse(responseCode = "200", description = "The site as changed.")
+    @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     @ApiResponse(responseCode = "400", description = "`site.invalid-name`, `site.invalid-locales`, "
-            + "`site.invalid-limit`, `request.unknown-field`, `request.invalid-field`.", content = @Content(
-            mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+            + "`site.invalid-limit`, `site.invalid-search-engines`, `request.unknown-field`, "
+            + "`request.invalid-field`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`site.quota-host-set`: the server's configuration sets this "
             + "site's cap.", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> update(@Parameter(description = SITE_ID) @PathVariable String siteId,
@@ -224,10 +235,10 @@ public class ApiSitesController {
                                     @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                     Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "name", "defaultLocale", "locales", "bandwidthQuotaBytes",
-                "storageCeilingBytes");
+                "storageCeilingBytes", "searchEngines");
         SiteOperations.UpdateSite in = new SiteOperations.UpdateSite(patch.text("name"),
                 patch.text("defaultLocale"), patch.texts("locales"), patch.number("bandwidthQuotaBytes"),
-                patch.number("storageCeilingBytes"));
+                patch.number("storageCeilingBytes"), patch.text("searchEngines"));
         return ResponseEntity.ok(operations.update(caller(authentication), siteId, in, Mode.of(dryRun)));
     }
 
@@ -246,7 +257,8 @@ public class ApiSitesController {
             + "default site's hosts also need `MANAGE_TENANCIES`. Written to the activity log as "
             + "`site.hosts-updated`.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = HostsDoc.class))))
-    @ApiResponse(responseCode = "200", description = "The site as changed.")
+    @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     @ApiResponse(responseCode = "400", description = "`site.invalid-host`, `site.invalid-base-url`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`site.host-taken`, with the hosts in `hosts`.",
@@ -266,7 +278,8 @@ public class ApiSitesController {
     @Operation(summary = "Suspend a site", description = "Suspends a site: its public pages and its console answer "
             + "503 until it is resumed; its tokens stop working meanwhile. Needs `MANAGE_TENANCIES`. Written to the "
             + "activity log as `site.suspended`.")
-    @ApiResponse(responseCode = "200", description = "The site as changed.")
+    @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     public ResponseEntity<?> suspend(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                      @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                      @Parameter(description = KEY) @RequestHeader(name = "Idempotency-Key",
@@ -281,7 +294,8 @@ public class ApiSitesController {
     @PostMapping(ApiPaths.APP + "/sites/{siteId}/resume")
     @Operation(summary = "Resume a site", description = "Resumes a suspended site. Needs `MANAGE_TENANCIES`. Written "
             + "to the activity log as `site.resumed`.")
-    @ApiResponse(responseCode = "200", description = "The site as changed.")
+    @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     public ResponseEntity<?> resume(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                     @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                     @Parameter(description = KEY) @RequestHeader(name = "Idempotency-Key",
@@ -298,7 +312,8 @@ public class ApiSitesController {
             + "and keeps its keys, so a site locked out by a broken CAPTCHA can sign in and fix it. Does nothing when "
             + "no protection plugin is installed. Needs `MANAGE_TENANCIES`. Written to the activity log as "
             + "`site.captcha-disabled`.")
-    @ApiResponse(responseCode = "200", description = "The site as changed.")
+    @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     public ResponseEntity<?> disableCaptcha(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                             @Parameter(description = DRY_RUN) @RequestParam(required = false)
                                             Boolean dryRun,
@@ -356,7 +371,7 @@ public class ApiSitesController {
     // ---- helpers -------------------------------------------------------------------------------------------
 
     /** What identifies "the same request" for an idempotency key: the body and the dry-run flag. */
-    record Echo(Object body, Mode mode) {
+    public record Echo(Object body, Mode mode) {
     }
 
     private ResponseEntity<?> once(Caller.Token caller, HttpServletRequest request, String key, Echo echo,

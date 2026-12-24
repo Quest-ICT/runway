@@ -42,6 +42,19 @@
                 </div>
             </a>
         </div>
+        <!-- The sites search engines are asked not to index: a hidden site is easy to forget once it goes live. -->
+        <div class="col-sm-6 col-lg-4">
+            <a href="/__app/sites" class="card card-link" id="home-link-search">
+                <div class="card-body">
+                    <div class="subheader" id="home-lbl-search">Hidden from search engines</div>
+                    <div class="h1 mb-0" id="home-count-hidden">0</div>
+                    <div class="small text-secondary" id="home-hidden-none">Search engines may index every site.</div>
+                    <div class="d-flex flex-wrap gap-1" id="home-hidden-list">
+                        <span class="badge bg-warning-lt" id="home-hidden-site">site</span>
+                    </div>
+                </div>
+            </a>
+        </div>
         <div id="home-card-slot" class="col-12"><div class="home-card-inner"><!-- plugin dashboard card --></div></div>
     </div>
 </div>

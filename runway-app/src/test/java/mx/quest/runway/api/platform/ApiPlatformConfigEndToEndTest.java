@@ -1,0 +1,422 @@
+package mx.quest.runway.api.platform;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import mx.quest.runway.api.ApiListener;
+import mx.quest.runway.api.token.ApiTokenService;
+import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.ops.Caller;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.platform.EmbedHostOperations;
+import mx.quest.runway.ops.platform.KernelSettingsOperations;
+import mx.quest.runway.ops.platform.LogLevelOperations;
+import mx.quest.runway.platform.PlatformSettingsStore;
+import mx.quest.runway.security.AppUserStore;
+import mx.quest.runway.security.PasswordEncoders;
+import mx.quest.runway.security.PasswordStrength;
+import mx.quest.runway.security.Roles;
+import mx.quest.runway.security.RunwayUserDetails;
+import mx.quest.runway.security.User;
+import mx.quest.runway.security.UserStore;
+import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteStatus;
+import mx.quest.runway.site.SiteStore;
+import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.StorageProperties;
+import mx.quest.runway.storage.YamlStore;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+
+/**
+ * Kernel settings, embed hosts, log levels, the activity log and bandwidth over HTTP on the loopback listener: reads
+ * need their key and never return a secret, a change is checked in full and audited by key, a host-set key is refused
+ * and can be adopted, dry runs change nothing, and each operation refuses the other realm and a non-admin person.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class ApiPlatformConfigEndToEndTest {
+
+    private static final String PW = "Secret-Pass-7";
+
+    @DynamicPropertySource
+    static void config(DynamicPropertyRegistry registry) throws IOException {
+        Path external = Files.createTempDirectory("runway-api-config");
+        StorageProperties props = new StorageProperties();
+        props.setExternal(external);
+        StorageLayout layout = StorageLayout.from(props);
+        YamlStore yaml = new YamlStore();
+        UserStore users = new UserStore(yaml);
+        String hash = PasswordEncoders.argon2id(PasswordStrength.STANDARD).encode(PW);
+        new SiteStore(layout, yaml).save(new Site("acme", "Acme", List.of("acme.test"), Locale.ENGLISH,
+                List.of(Locale.ENGLISH), null, SiteStatus.ACTIVE));
+        users.save(external.resolve("app-users.yml"), new User("app-master", "root", hash, "Root", "", true, true,
+                Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
+        users.save(external.resolve("app-users.yml"), new User("app-op", "operator", hash, "Op", "", true, false,
+                Realm.APPLICATION, Set.of(Roles.SYSTEM_OPERATOR), List.of()));
+        registry.add("runway.storage.external", () -> external.toString());
+        registry.add("runway.security.app-master-id", () -> "app-master");
+        registry.add("runway.security.secret-key", () -> "api-config-test-master-key-0123456789");
+        registry.add("runway.csp.strict-dynamic", () -> "true"); // set on the host, equal to the default
+        registry.add("logging.level.mx.quest.hostset", () -> "WARN"); // a logger the host sets
+    }
+
+    @Autowired
+    private ApiListener listener;
+    @Autowired
+    private ApiTokenService tokens;
+    @Autowired
+    private AppUserStore appUsers;
+    @Autowired
+    private AppActivityLog activity;
+    @Autowired
+    private PlatformSettingsStore platform;
+    @Autowired
+    private KernelSettingsOperations kernel;
+    @Autowired
+    private EmbedHostOperations embeds;
+    @Autowired
+    private LogLevelOperations levels;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    // ---- kernel settings ---------------------------------------------------------------------------------
+
+    @Test
+    void kernelSettingsListEveryKeyWithItsStateAndNoSecret() throws Exception {
+        String writer = token("ks-seed", Set.of("CONFIGURE_PLATFORM"));
+        assertThat(patch(writer, "/__api/v1/app/kernel-settings",
+                "{\"runway.reload.token\":\"Reload-Token-Value-123\"}").statusCode()).isEqualTo(200);
+
+        String reader = token("ks-reader", Set.of("READ_SETTINGS"));
+        HttpResponse<String> page = get(reader, "/__api/v1/app/kernel-settings?limit=500");
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(page.body()).contains("\"key\":\"runway.csp.mode\"", "\"screen\":\"server\"",
+                "\"type\":\"enum\"", "\"range\":\"report,enforce,off\"", "\"label\":\"",
+                "\"key\":\"runway.reload.token\"", "\"secretSet\":true",
+                "\"lockedBy\":", "\"lockState\":\"default\"")
+                .doesNotContain("Reload-Token-Value-123", "ENC(");
+
+        HttpResponse<String> screen = get(reader, "/__api/v1/app/kernel-settings?screen=backups&limit=500");
+        assertThat(screen.body()).contains("\"screen\":\"backups\"").doesNotContain("\"screen\":\"server\"");
+
+        assertThat(get(token("ks-blind", Set.of("VIEW_AUDIT")), "/__api/v1/app/kernel-settings").statusCode())
+                .isEqualTo(403);
+    }
+
+    @Test
+    void aKernelChangeIsCheckedInFullSavedAtomicallyAndAuditedByKey() throws Exception {
+        ApiTokenService.Issued issued = issue("ks-writer", Set.of("CONFIGURE_PLATFORM"));
+        HttpResponse<String> saved = patch(issued.token(), "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.mode\":\"enforce\",\"runway.logs.max-retention-days\":45,"
+                        + "\"runway.csp.extra-hosts\":[\"https://a.example\",\"https://b.example\"]}");
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).contains("\"changed\":[", "runway.csp.mode", "runway.logs.max-retention-days",
+                "runway.csp.extra-hosts", "\"pendingRestart\":[", "\"applied\":true");
+        assertThat(platform.get().settings()).containsEntry("runway.csp.mode", "enforce")
+                .containsEntry("runway.logs.max-retention-days", "45")
+                .containsEntry("runway.csp.extra-hosts", "https://a.example,https://b.example");
+
+        String actor = "api:" + issued.record().id();
+        assertThat(activity.tail(50)).anyMatch(line -> line.contains(KernelSettingsOperations.CHANGED)
+                && line.contains(actor) && line.contains("server: ") && line.contains("runway.csp.mode")
+                && !line.contains("enforce"));
+        assertThat(activity.tail(50)).as("one line per screen; all three keys are on Server settings")
+                .anyMatch(line -> line.contains(KernelSettingsOperations.CHANGED) && line.contains(actor)
+                        && line.contains("server: runway.csp.mode, runway.csp.extra-hosts, "
+                                + "runway.logs.max-retention-days"));
+
+        HttpResponse<String> half = patch(issued.token(), "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.mode\":\"report\",\"runway.logs.max-retention-days\":\"lots\"}");
+        assertThat(half.statusCode()).isEqualTo(400);
+        assertThat(half.body()).contains("\"code\":\"settings.invalid\"",
+                "\"field\":\"runway.logs.max-retention-days\"");
+        assertThat(platform.get().settings()).as("nothing written when one value is refused")
+                .containsEntry("runway.csp.mode", "enforce");
+
+        HttpResponse<String> reset = patch(issued.token(), "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.mode\":null}");
+        assertThat(reset.statusCode()).isEqualTo(200);
+        assertThat(platform.get().settings()).as("null is the default").doesNotContainKey("runway.csp.mode");
+        assertThat(platform.get().settings()).as("other keys keep their value")
+                .containsEntry("runway.logs.max-retention-days", "45");
+    }
+
+    @Test
+    void kernelRefusalsSayWhatToDo() throws Exception {
+        String writer = token("ks-refusals", Set.of("CONFIGURE_PLATFORM"));
+        HttpResponse<String> unknown = patch(writer, "/__api/v1/app/kernel-settings", "{\"runway.no.such\":1}");
+        assertThat(unknown.statusCode()).isEqualTo(404);
+        assertThat(unknown.body()).contains("settings.unknown-key", "/__api/v1/app/kernel-settings");
+
+        HttpResponse<String> locked = patch(writer, "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.strict-dynamic\":false}");
+        assertThat(locked.statusCode()).isEqualTo(409);
+        assertThat(locked.body()).contains("settings.locked-by-host");
+
+        HttpResponse<String> placeholder = patch(writer, "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.report-uri\":\"${runway.security.secret-key}\"}");
+        assertThat(placeholder.statusCode()).isEqualTo(400);
+        assertThat(placeholder.body()).contains("settings.placeholder");
+        // A source list is one directive's value, on one line: neither another directive nor a line break gets in.
+        HttpResponse<String> directive = patch(writer, "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.img-src\":\"'self'; script-src *\"}");
+        assertThat(directive.statusCode()).isEqualTo(400);
+        assertThat(directive.body()).contains("settings.invalid", "runway.csp.img-src");
+        HttpResponse<String> newline = patch(writer, "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.report-uri\":\"/__csp-report\\r\\nX-Evil: 1\"}");
+        assertThat(newline.statusCode()).isEqualTo(400);
+        assertThat(newline.body()).contains("settings.invalid", "runway.csp.report-uri");
+
+        HttpResponse<String> notObject = patch(writer, "/__api/v1/app/kernel-settings", "[1]");
+        assertThat(notObject.statusCode()).isEqualTo(400);
+        assertThat(notObject.body()).contains("request.malformed-body");
+
+        assertThat(patch(token("ks-reader-only", Set.of("READ_SETTINGS")), "/__api/v1/app/kernel-settings",
+                "{\"runway.csp.mode\":\"off\"}").statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void aKernelDryRunChecksButWritesNothing() throws Exception {
+        ApiTokenService.Issued issued = issue("ks-dry", Set.of("CONFIGURE_PLATFORM"));
+        HttpResponse<String> dryMode = patch(issued.token(), "/__api/v1/app/kernel-settings?dryRun=true",
+                "{\"runway.csp.mode\":\"off\"}");
+        assertThat(dryMode.statusCode()).isEqualTo(200);
+        assertThat(dryMode.body()).contains("\"changed\":[\"runway.csp.mode\"]", "\"applied\":false");
+        assertThat(platform.get().settings()).doesNotContainEntry("runway.csp.mode", "off");
+        String actor = "api:" + issued.record().id();
+        assertThat(activity.tail(200)).noneMatch(line -> line.contains(actor));
+    }
+
+    @Test
+    void aHostSetKeyCanBeAdoptedAndAnotherCannot() throws Exception {
+        ApiTokenService.Issued issued = issue("ks-adopt", Set.of("CONFIGURE_PLATFORM"));
+        HttpResponse<String> dry = post(issued.token(),
+                "/__api/v1/app/kernel-settings/runway.csp.strict-dynamic/adopt?dryRun=true");
+        assertThat(dry.statusCode()).isEqualTo(200);
+        assertThat(dry.body()).contains("\"applied\":false");
+
+        HttpResponse<String> adopted = post(issued.token(),
+                "/__api/v1/app/kernel-settings/runway.csp.strict-dynamic/adopt");
+        assertThat(adopted.statusCode()).isEqualTo(200);
+        assertThat(adopted.body()).contains("\"key\":\"runway.csp.strict-dynamic\"", "\"applied\":true",
+                "\"stored\":false"); // the host's value is the default: nothing to store
+        assertThat(activity.tail(50)).anyMatch(line -> line.contains(KernelSettingsOperations.ADOPTED)
+                && line.contains("api:" + issued.record().id()) && line.contains("runway.csp.strict-dynamic"));
+
+        HttpResponse<String> notOnHost = post(issued.token(), "/__api/v1/app/kernel-settings/runway.csp.mode/adopt");
+        assertThat(notOnHost.statusCode()).isEqualTo(409);
+        assertThat(notOnHost.body()).contains("settings.not-on-host");
+        assertThat(post(issued.token(), "/__api/v1/app/kernel-settings/runway.nope/adopt").statusCode())
+                .isEqualTo(404);
+    }
+
+    // ---- embed hosts ---------------------------------------------------------------------------------------
+
+    @Test
+    void embedHostsAreApprovedListedAndWithdrawn() throws Exception {
+        ApiTokenService.Issued issued = issue("embed-writer", Set.of("CONFIGURE_PLATFORM"));
+        String writer = issued.token();
+        HttpResponse<String> dry = put(writer, "/__api/v1/app/embed-hosts/video-dry?dryRun=true",
+                "{\"label\":\"Video\",\"source\":\"https://video.example\",\"directives\":[\"frame-src\"]}");
+        assertThat(dry.statusCode()).isEqualTo(200);
+        assertThat(platform.get().embedHosts()).noneMatch(host -> host.id().equals("video-dry"));
+
+        HttpResponse<String> saved = put(writer, "/__api/v1/app/embed-hosts/video",
+                "{\"label\":\"Video\",\"source\":\"https://video.example/\",\"directives\":[\"frame-src\"]}");
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).contains("\"id\":\"video\"", "\"source\":\"https://video.example\"",
+                "\"directives\":[\"frame-src\"]");
+        assertThat(activity.tail(50)).anyMatch(line -> line.contains(EmbedHostOperations.SAVED)
+                && line.contains("api:" + issued.record().id()));
+
+        HttpResponse<String> list = get(token("embed-reader", Set.of("READ_SETTINGS")), "/__api/v1/app/embed-hosts");
+        assertThat(list.statusCode()).isEqualTo(200);
+        assertThat(list.body()).contains("\"id\":\"video\"", "\"sites\":[]");
+
+        HttpResponse<String> duplicate = put(writer, "/__api/v1/app/embed-hosts/video2",
+                "{\"label\":\"Again\",\"source\":\"https://video.example\",\"directives\":[\"frame-src\"]}");
+        assertThat(duplicate.statusCode()).isEqualTo(409);
+        assertThat(duplicate.body()).contains("embed-host.duplicate");
+
+        HttpResponse<String> invalid = put(writer, "/__api/v1/app/embed-hosts/bad",
+                "{\"label\":\"Bad\",\"source\":\"http://insecure.example\",\"directives\":[\"frame-src\"]}");
+        assertThat(invalid.statusCode()).isEqualTo(400);
+        assertThat(invalid.body()).contains("embed-host.invalid", "\"field\":\"source\"");
+
+        HttpResponse<String> scriptSrc = put(writer, "/__api/v1/app/embed-hosts/scripts",
+                "{\"label\":\"S\",\"source\":\"https://s.example\",\"directives\":[\"script-src\"]}");
+        assertThat(scriptSrc.statusCode()).isEqualTo(400);
+        assertThat(scriptSrc.body()).contains("\"field\":\"directives\"");
+
+        assertThat(delete(writer, "/__api/v1/app/embed-hosts/video").statusCode()).isEqualTo(200);
+        assertThat(platform.get().embedHosts()).noneMatch(host -> host.id().equals("video"));
+        HttpResponse<String> gone = delete(writer, "/__api/v1/app/embed-hosts/video");
+        assertThat(gone.statusCode()).isEqualTo(404);
+        assertThat(gone.body()).contains("embed-host.not-found");
+    }
+
+    // ---- log levels ----------------------------------------------------------------------------------------
+
+    @Test
+    void logLevelsAreSetAtOnceAndKept() throws Exception {
+        ApiTokenService.Issued issued = issue("levels-writer", Set.of("CONFIGURE_PLATFORM"));
+        String writer = issued.token();
+        HttpResponse<String> dry = put(writer, "/__api/v1/app/log-levels/mx.quest.apitest?dryRun=true",
+                "{\"level\":\"debug\"}");
+        assertThat(dry.statusCode()).isEqualTo(200);
+        assertThat(dry.body()).contains("\"chosen\":\"DEBUG\"");
+        assertThat(platform.get().logLevels()).doesNotContainKey("mx.quest.apitest");
+
+        HttpResponse<String> set = put(writer, "/__api/v1/app/log-levels/mx.quest.apitest", "{\"level\":\"debug\"}");
+        assertThat(set.statusCode()).isEqualTo(200);
+        assertThat(set.body()).contains("\"logger\":\"mx.quest.apitest\"", "\"effective\":\"DEBUG\"",
+                "\"chosen\":\"DEBUG\"");
+        assertThat(platform.get().logLevels()).containsEntry("mx.quest.apitest", "DEBUG");
+        assertThat(activity.tail(50)).anyMatch(line -> line.contains(LogLevelOperations.CHANGED)
+                && line.contains("mx.quest.apitest DEBUG") && line.contains("api:" + issued.record().id()));
+
+        assertThat(get(token("levels-reader", Set.of("READ_SETTINGS")), "/__api/v1/app/log-levels?limit=500").body())
+                .contains("\"logger\":\"mx.quest.apitest\"");
+
+        assertThat(put(writer, "/__api/v1/app/log-levels/mx.quest.apitest", "{\"level\":null}").statusCode())
+                .isEqualTo(200);
+        assertThat(platform.get().logLevels()).doesNotContainKey("mx.quest.apitest");
+
+        HttpResponse<String> badLevel = put(writer, "/__api/v1/app/log-levels/mx.quest.apitest",
+                "{\"level\":\"loud\"}");
+        assertThat(badLevel.statusCode()).isEqualTo(400);
+        assertThat(badLevel.body()).contains("log-level.invalid", "\"field\":\"level\"", "TRACE");
+
+        HttpResponse<String> locked = put(writer, "/__api/v1/app/log-levels/mx.quest.hostset",
+                "{\"level\":\"TRACE\"}");
+        assertThat(locked.statusCode()).isEqualTo(409);
+        assertThat(locked.body()).contains("log-level.locked-by-host");
+    }
+
+    // ---- activity and bandwidth ----------------------------------------------------------------------------
+
+    @Test
+    void theActivityLogIsReadByPageAndAsCsv() throws Exception {
+        ApiTokenService.Issued writer = issue("activity-maker", Set.of("CONFIGURE_PLATFORM"));
+        put(writer.token(), "/__api/v1/app/log-levels/mx.quest.activitytest", "{\"level\":\"INFO\"}");
+        put(writer.token(), "/__api/v1/app/log-levels/mx.quest.activitytest", "{\"level\":null}");
+
+        String auditor = token("auditor", Set.of("VIEW_AUDIT"));
+        String actor = "api:" + writer.record().id();
+        HttpResponse<String> page = get(auditor, "/__api/v1/app/activity?actor=" + actor + "&limit=1");
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(page.body()).contains("\"actor\":\"" + actor + "\"", "\"action\":\"platform.log-level-changed\"",
+                "\"next\":\"1\"", "\"truncated\":false");
+        HttpResponse<String> second = get(auditor, "/__api/v1/app/activity?actor=" + actor + "&limit=1&cursor=1");
+        assertThat(second.body()).contains("mx.quest.activitytest INFO");
+
+        HttpResponse<String> csv = get(auditor, "/__api/v1/app/activity.csv?action=log-level");
+        assertThat(csv.statusCode()).isEqualTo(200);
+        assertThat(csv.headers().firstValue("Content-Type").orElse("")).startsWith("text/csv");
+        assertThat(csv.body()).startsWith("time,actor,action,detail\r\n").contains(actor);
+        assertThat(csv.headers().firstValue("X-Runway-Audit-Incomplete")).as("every match is in the file").isEmpty();
+
+        HttpResponse<String> badDate = get(auditor, "/__api/v1/app/activity?from=yesterday");
+        assertThat(badDate.statusCode()).isEqualTo(400);
+        assertThat(badDate.body()).contains("activity.invalid-filter", "\"field\":\"from\"");
+        HttpResponse<String> backwards = get(auditor, "/__api/v1/app/activity?from=2026-12-02&to=2026-12-01");
+        assertThat(backwards.statusCode()).isEqualTo(400);
+
+        assertThat(get(token("activity-blind", Set.of("READ_SETTINGS")), "/__api/v1/app/activity").statusCode())
+                .isEqualTo(403);
+    }
+
+    @Test
+    void csvCellsCannotRunAsFormulas() {
+        assertThat(ApiPlatformActivityController.cell("=SUM(A1)")).isEqualTo("'=SUM(A1)");
+        assertThat(ApiPlatformActivityController.cell("-1")).isEqualTo("'-1");
+        assertThat(ApiPlatformActivityController.cell("a,b")).isEqualTo("\"a,b\"");
+        assertThat(ApiPlatformActivityController.cell("say \"hi\"")).isEqualTo("\"say \"\"hi\"\"\"");
+        assertThat(ApiPlatformActivityController.cell(null)).isEmpty();
+    }
+
+    @Test
+    void bandwidthNeedsItsKey() throws Exception {
+        HttpResponse<String> page = get(token("bw", Set.of("VIEW_BANDWIDTH")), "/__api/v1/app/bandwidth");
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(page.body()).contains("\"items\":[");
+        assertThat(get(token("bw-blind", Set.of("VIEW_AUDIT")), "/__api/v1/app/bandwidth").statusCode())
+                .isEqualTo(403);
+    }
+
+    // ---- who -------------------------------------------------------------------------------------------------
+
+    @Test
+    void anOperatorPersonMayNotChangeAndTheOperationsRefuseASiteCaller() {
+        RunwayUserDetails operator = new RunwayUserDetails(appUsers.findByPrincipalId("app-op").orElseThrow());
+        Caller op = Caller.person(operator, null);
+        for (Runnable call : List.<Runnable>of(
+                () -> kernel.update(op, java.util.Map.of("runway.csp.mode", "off"), Mode.APPLY),
+                () -> kernel.adopt(op, "runway.csp.strict-dynamic", Mode.APPLY),
+                () -> embeds.save(op, "x", "X", "https://x.example", List.of("frame-src"), Mode.APPLY),
+                () -> embeds.remove(op, "x", Mode.APPLY),
+                () -> levels.set(op, "mx.quest.x", "DEBUG", Mode.APPLY))) {
+            assertThatThrownBy(call::run).isInstanceOf(OperationException.class)
+                    .hasFieldOrPropertyWithValue("code", "auth.forbidden");
+        }
+    }
+
+    // --- helpers ---
+
+    private ApiTokenService.Issued issue(String name, Set<String> keys) {
+        RunwayUserDetails master = new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow());
+        return tokens.issue(master, new ApiTokenService.IssueRequest(name, Realm.APPLICATION, null, keys, 30,
+                List.of()));
+    }
+
+    private String token(String name, Set<String> keys) {
+        return issue(name, keys).token();
+    }
+
+    private HttpResponse<String> get(String token, String path) throws Exception {
+        return send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token).GET());
+    }
+
+    private HttpResponse<String> post(String token, String path) throws Exception {
+        return send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token)
+                .POST(HttpRequest.BodyPublishers.noBody()));
+    }
+
+    private HttpResponse<String> delete(String token, String path) throws Exception {
+        return send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token).DELETE());
+    }
+
+    private HttpResponse<String> patch(String token, String path, String json) throws Exception {
+        return send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString(json)));
+    }
+
+    private HttpResponse<String> put(String token, String path, String json) throws Exception {
+        return send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token)
+                .header("Content-Type", "application/json").PUT(HttpRequest.BodyPublishers.ofString(json)));
+    }
+
+    private HttpResponse<String> send(HttpRequest.Builder builder) throws Exception {
+        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private URI uri(String path) {
+        return URI.create("http://127.0.0.1:" + listener.boundPort() + path);
+    }
+}

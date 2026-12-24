@@ -252,19 +252,27 @@ public class SitePermissionOperations {
         return permission;
     }
 
-    /** Applies one change through the bounded-grant service and audits it; a dry run stops after the checks. */
+    /**
+     * Applies one change through the bounded-grant service and audits it. A dry run runs the same change with its
+     * writes skipped ({@link mx.quest.runway.authz.AuthorizationAdminService#dryRun}), so it refuses what the change
+     * would refuse, and writes no line.
+     */
     private void change(Caller caller, String siteId, Mode mode, Runnable action, String auditAction, String detail) {
-        if (!mode.applies()) {
-            return;
-        }
         try {
-            action.run();
+            if (mode.applies()) {
+                action.run();
+            } else {
+                admin.dryRun(action);
+            }
         } catch (AccessDeniedException refused) {
             throw new OperationException(Kind.FORBIDDEN, "permissions.not-allowed", refused.getMessage() + ".");
         } catch (IllegalArgumentException invalid) {
             throw new OperationException(Kind.UNPROCESSABLE, "permissions.invalid", invalid.getMessage() + ".");
         } catch (IllegalStateException conflict) {
             throw new OperationException(Kind.CONFLICT, "permissions.conflict", conflict.getMessage() + ".");
+        }
+        if (!mode.applies()) {
+            return;
         }
         siteLog.auditNow(siteId, caller.auditActor(), auditAction, caller.withAuditDetail(detail));
     }

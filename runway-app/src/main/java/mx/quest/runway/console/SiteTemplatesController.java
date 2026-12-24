@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.sites.SiteOperations;
@@ -135,7 +136,7 @@ public class SiteTemplatesController {
                           RedirectAttributes redirect) {
         try {
             operations.updateDetails(ConsoleCallers.platform(authentication), templateId,
-                    SiteOperations.Patch.of(name), SiteOperations.Patch.of(description), Mode.APPLY);
+                    Patch.of(name), Patch.of(description), Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.sitetpl.flash.renamed",
                     "Saved the name and description.", templateId));
         } catch (OperationException invalid) {

@@ -193,6 +193,23 @@ public class BackupOperations {
      *                site's restore always keeps routing, suspension and maintenance)
      */
     public RestoreOptions checkRestore(Caller caller, String siteId, Source source, String users, String routing) {
+        return checkRestore(caller, siteId, source, users, routing, null);
+    }
+
+    /**
+     * {@link #checkRestore(Caller, String, Source, String, String)} with the search-engines choice.
+     *
+     * @param searchEngines {@code from-backup} (the default when {@code null} or blank: the archive's setting) or
+     *                      {@code keep} (the site's own setting stays)
+     */
+    public RestoreOptions checkRestore(Caller caller, String siteId, Source source, String users, String routing,
+                                       String searchEngines) {
+        RestoreOptions.SearchEnginesChoice engines = searchEnginesChoice(searchEngines);
+        return checkRestoreOptions(caller, siteId, source, users, routing).withSearchEngines(engines);
+    }
+
+    private RestoreOptions checkRestoreOptions(Caller caller, String siteId, Source source, String users,
+                                               String routing) {
         String site = requireSite(caller, siteId);
         requireAny(caller, new Permission[] {Permissions.RESTORE_SITES}, Permissions.RESTORE_SITE);
         if (source.storedName() != null) {
@@ -216,7 +233,16 @@ public class BackupOperations {
      */
     public RestoreReport restore(Caller caller, String siteId, Source source, String users, String routing,
                                  Mode mode) {
-        RestoreOptions options = checkRestore(caller, siteId, source, users, routing);
+        return restore(caller, siteId, source, users, routing, null, mode);
+    }
+
+    /**
+     * {@link #restore(Caller, String, Source, String, String, Mode)} with the search-engines choice:
+     * {@code from-backup} (the default) or {@code keep}.
+     */
+    public RestoreReport restore(Caller caller, String siteId, Source source, String users, String routing,
+                                 String searchEngines, Mode mode) {
+        RestoreOptions options = checkRestore(caller, siteId, source, users, routing, searchEngines);
         try {
             RestoreReport report;
             if (source.storedName() != null) {
@@ -230,7 +256,7 @@ public class BackupOperations {
             }
             if (mode.applies()) {
                 String from = source.storedName() != null ? source.storedName() : "(upload)";
-                String choices = "users=" + lower(options.users()) + " routing=" + lower(options.routing());
+                String choices = describe(options);
                 // The console's shapes: "<site>/<backup> …" or "<site> (upload) …" on the platform, "<backup> …" or
                 // "(upload) …" on the site.
                 String platformDetail = source.storedName() != null ? siteId + "/" + from : siteId + " " + from;
@@ -290,17 +316,19 @@ public class BackupOperations {
      * Written to the activity log as {@code site.created-from-backup}.
      */
     public RestoreReport createFromBackup(Caller caller, String newId, String name, List<String> hosts, Path upload,
-                                          String users, Mode mode) {
+                                          String users, String searchEngines, Mode mode) {
         RestoreOptions.Users accounts = checkCreateFromBackup(caller, newId, hosts, users);
+        RestoreOptions.SearchEnginesChoice engines = newSiteSearchEnginesChoice(searchEngines);
         String id = newId.trim();
         try (InputStream in = Files.newInputStream(upload)) {
             if (!mode.applies()) {
-                return backups.inspectCreate(id, hosts == null ? List.of() : hosts, in, accounts);
+                return backups.inspectCreate(id, hosts == null ? List.of() : hosts, in, accounts, engines);
             }
             RestoreReport report = backups.createFromBackup(id, name, hosts == null ? List.of() : hosts, in,
-                    accounts);
+                    accounts, engines);
             activity.record(caller.auditActor(), "site.created-from-backup",
-                    caller.withAuditDetail(id + " users=" + lower(accounts)));
+                    caller.withAuditDetail(id + " users=" + lower(accounts) + " searchEngines="
+                            + report.searchEngines().result()));
             return report;
         } catch (IllegalStateException exists) {
             throw new OperationException(Kind.CONFLICT, "site.exists", "A site '" + id + "' already exists.",
@@ -390,6 +418,42 @@ public class BackupOperations {
         } catch (IllegalArgumentException unknown) {
             throw invalidOption(field, allowed);
         }
+    }
+
+    /**
+     * The choices as the {@code site.restored} line records them, for the console and the API alike:
+     * {@code users=… routing=… searchEngines=…}.
+     */
+    public static String describe(RestoreOptions options) {
+        return "users=" + lower(options.users()) + " routing=" + lower(options.routing()) + " searchEngines="
+                + options.searchEngines().key();
+    }
+
+    /** A restore's search-engines choice: blank is {@code from-backup}, anything but it or {@code keep} is refused. */
+    public static RestoreOptions.SearchEnginesChoice searchEnginesChoice(String value) {
+        return searchEnginesChoice(value, RestoreOptions.SearchEnginesChoice.KEEP);
+    }
+
+    /**
+     * A new site's search-engines choice (create from a backup): blank is {@code from-backup}, anything but it or
+     * {@code hidden} is refused ({@code keep} has nothing to keep for a site that does not exist yet).
+     */
+    public static RestoreOptions.SearchEnginesChoice newSiteSearchEnginesChoice(String value) {
+        return searchEnginesChoice(value, RestoreOptions.SearchEnginesChoice.HIDDEN);
+    }
+
+    private static RestoreOptions.SearchEnginesChoice searchEnginesChoice(String value,
+                                                                          RestoreOptions.SearchEnginesChoice other) {
+        if (value == null || value.isBlank()) {
+            return RestoreOptions.SearchEnginesChoice.FROM_BACKUP;
+        }
+        String allowed = "from-backup or " + other.key();
+        RestoreOptions.SearchEnginesChoice choice = RestoreOptions.SearchEnginesChoice.parse(value)
+                .orElseThrow(() -> invalidOption("searchEngines", allowed));
+        if (choice != RestoreOptions.SearchEnginesChoice.FROM_BACKUP && choice != other) {
+            throw invalidOption("searchEngines", allowed);
+        }
+        return choice;
     }
 
     private static OperationException invalidOption(String field, String allowed) {

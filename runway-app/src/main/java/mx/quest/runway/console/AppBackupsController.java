@@ -159,6 +159,7 @@ public class AppBackupsController {
     public String restoreUpload(@PathVariable String siteId, @RequestParam("file") MultipartFile file,
                                 @RequestParam(defaultValue = "replace") String users,
                                 @RequestParam(defaultValue = "archive") String routing,
+                                @RequestParam(defaultValue = "from-backup") String searchEngines,
                                 Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         if (file == null || file.isEmpty()) {
@@ -170,10 +171,11 @@ public class AppBackupsController {
             return "redirect:/__app/backups";
         }
         try (InputStream in = file.getInputStream()) {
-            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing));
-            backups.restore(siteId, in, options);
+            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing))
+                    .withSearchEngines(mx.quest.runway.ops.backups.BackupOperations.searchEnginesChoice(searchEngines));
+            var report = backups.restore(siteId, in, options);
             activity.record(authentication.getName(), "site.restored", siteId + " (upload) " + describe(options));
-            redirect.addFlashAttribute("flash", message("op.appbackups.restored", "Site restored."));
+            redirect.addFlashAttribute("flash", restoredMessage(report));
             redirect.addFlashAttribute(REVIEW_HOSTS, siteId);
             redirect.addFlashAttribute(REVIEW_KEPT, options.routing() == RestoreOptions.Routing.KEEP);
         } catch (UnsupportedBackupFormatException e) {
@@ -192,13 +194,15 @@ public class AppBackupsController {
     public String restoreStored(@PathVariable String siteId, @PathVariable String name,
                                 @RequestParam(defaultValue = "replace") String users,
                                 @RequestParam(defaultValue = "archive") String routing,
+                                @RequestParam(defaultValue = "from-backup") String searchEngines,
                                 Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         try {
-            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing));
-            backups.restoreStored(siteId, name, options);
+            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing))
+                    .withSearchEngines(mx.quest.runway.ops.backups.BackupOperations.searchEnginesChoice(searchEngines));
+            var report = backups.restoreStored(siteId, name, options);
             activity.record(authentication.getName(), "site.restored", siteId + "/" + name + " " + describe(options));
-            redirect.addFlashAttribute("flash", message("op.appbackups.restored", "Site restored."));
+            redirect.addFlashAttribute("flash", restoredMessage(report));
             redirect.addFlashAttribute(REVIEW_HOSTS, siteId);
             redirect.addFlashAttribute(REVIEW_KEPT, options.routing() == RestoreOptions.Routing.KEEP);
         } catch (UnsupportedBackupFormatException e) {
@@ -227,8 +231,16 @@ public class AppBackupsController {
     public String createSite(@RequestParam String newId, @RequestParam(required = false) String name,
                              @RequestParam(required = false) String hosts, @RequestParam("file") MultipartFile file,
                              @RequestParam(defaultValue = "replace") String users,
+                             @RequestParam(defaultValue = "from-backup") String searchEngines,
                              Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
+        RestoreOptions.SearchEnginesChoice engines;
+        try {
+            engines = mx.quest.runway.ops.backups.BackupOperations.newSiteSearchEnginesChoice(searchEngines);
+        } catch (mx.quest.runway.ops.OperationException badChoice) {
+            redirect.addFlashAttribute("error", message("op.appbackups.createFailed", "Could not create the site."));
+            return "redirect:/__app/backups";
+        }
         if (file == null || file.isEmpty()) {
             redirect.addFlashAttribute("error", message("op.appbackups.noFile", "Choose a backup file."));
             return "redirect:/__app/backups";
@@ -248,10 +260,12 @@ public class AppBackupsController {
         }
         try (InputStream in = file.getInputStream()) {
             RestoreOptions.Users accounts = usersChoice(users);
-            backups.createFromBackup(newId.strip(), name, splitHosts(hosts), in, accounts);
+            var report = backups.createFromBackup(newId.strip(), name, splitHosts(hosts), in, accounts, engines);
             activity.record(authentication.getName(), "site.created-from-backup", newId.strip() + " users="
-                    + accounts.name().toLowerCase(java.util.Locale.ROOT));
-            redirect.addFlashAttribute("flash", message("op.appbackups.created", "Site created from backup."));
+                    + accounts.name().toLowerCase(java.util.Locale.ROOT) + " searchEngines="
+                    + report.searchEngines().result());
+            redirect.addFlashAttribute("flash", message("op.appbackups.created", "Site created from backup.")
+                    + hiddenNote(report));
             redirect.addFlashAttribute(REVIEW_HOSTS, newId.strip());
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
@@ -281,10 +295,24 @@ public class AppBackupsController {
                 : value.strip().toUpperCase(java.util.Locale.ROOT));
     }
 
-    /** The choices as an activity line records them. */
+    /** The choices as an activity line records them: the same words the admin API's restore writes. */
     static String describe(RestoreOptions options) {
-        return "users=" + options.users().name().toLowerCase(java.util.Locale.ROOT) + " routing="
-                + options.routing().name().toLowerCase(java.util.Locale.ROOT);
+        return mx.quest.runway.ops.backups.BackupOperations.describe(options);
+    }
+
+    /** "Site restored.", and when the restored site is hidden from search engines, a sentence saying so. */
+    private String restoredMessage(mx.quest.runway.backup.RestoreReport report) {
+        return message("op.appbackups.restored", "Site restored.") + hiddenNote(report);
+    }
+
+    /**
+     * A sentence for a restore or create whose site ends up hidden from search engines (empty otherwise): a site
+     * hidden by its archive is easy to miss, and the opposite case shows on the dashboard.
+     */
+    String hiddenNote(mx.quest.runway.backup.RestoreReport report) {
+        return report != null && report.searchEngines() != null && "hidden".equals(report.searchEngines().result())
+                ? " " + message("op.restore.searchEngines.hiddenNote",
+                        "The site is hidden from search engines.") : "";
     }
 
     /** The refusal of another site's archive, in the operator's language. */

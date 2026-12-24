@@ -10,7 +10,7 @@ import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
-import mx.quest.runway.ops.sites.SiteOperations.Patch;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.site.SeedTemplateStore;
 import org.springframework.stereotype.Service;
 

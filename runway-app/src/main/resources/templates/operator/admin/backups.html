@@ -72,6 +72,11 @@
                                 <option id="bk-users-keep" value="keep">Keep this site's accounts</option>
                                 <option id="bk-users-disable" value="disable">Bring the backup's accounts, disabled</option>
                         </select>
+                        <label class="form-label" id="bk-l-search" for="bk-search">Search engines</label>
+                        <select class="form-select mb-2" id="bk-search" name="searchEngines">
+                                <option id="bk-search-from-backup" value="from-backup" selected>As in the backup</option>
+                                <option id="bk-search-keep" value="keep">Keep this site's setting</option>
+                        </select>
                         <button type="submit" class="btn btn-danger" id="bk-upload-restore">Upload &amp; restore</button>
                     </form>
                 </div>
@@ -111,6 +116,11 @@
                                 <option class="o-replace" value="replace" selected>Replace accounts with the backup's</option>
                                 <option class="o-keep" value="keep">Keep this site's accounts</option>
                                 <option class="o-disable" value="disable">Bring the backup's accounts, disabled</option>
+                            </select>
+                            <select class="bk-restore-search form-select form-select-sm d-inline-block" name="searchEngines"
+                                    aria-label="Search engines" style="width:auto">
+                            <option class="o-from-backup" value="from-backup" selected>Search engines: as in the backup</option>
+                            <option class="o-keep" value="keep">Search engines: keep this site's setting</option>
                             </select>
                             <button type="submit" class="btn btn-sm btn-danger bk-restore">Restore</button>
                         </form>

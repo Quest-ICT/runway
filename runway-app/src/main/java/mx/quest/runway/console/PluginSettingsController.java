@@ -12,6 +12,7 @@ import mx.quest.runway.plugin.PluginAdminService;
 import mx.quest.runway.plugin.PluginDescriptor;
 import mx.quest.runway.plugin.PluginSettingDef;
 import mx.quest.runway.plugin.PluginSettingsService;
+import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.plugin.SettingValidationException;
 import mx.quest.runway.plugin.SitePluginConfigService;
 import mx.quest.runway.site.SiteStore;
@@ -54,13 +55,16 @@ public class PluginSettingsController {
     private final AuthorizationService authorization;
     private final SiteStore sites;
     private final SitePluginConfigService sitePluginConfig;
+    private final mx.quest.runway.ops.plugins.PluginOperations pluginOps;
 
     public PluginSettingsController(PluginAdminService plugins, PluginSettingsService settings,
+                                    mx.quest.runway.ops.plugins.PluginOperations pluginOps,
                                     PlatformAuthority platformAuthority, Environment environment,
                                     AppActivityLog activity, PermissionCatalog catalog,
                                     AuthorizationService authorization, SiteStore sites,
                                     SitePluginConfigService sitePluginConfig, SettingRefusals refusals) {
         this.refusals = refusals;
+        this.pluginOps = pluginOps;
         this.sites = sites;
         this.sitePluginConfig = sitePluginConfig;
         this.catalog = catalog;
@@ -130,16 +134,16 @@ public class PluginSettingsController {
         PluginDescriptor descriptor = descriptorOrThrow(id);
         List<PluginSettingDef> schema = descriptor.settings();
         try {
-            List<String> dropped = settings.save(id, schema, submittedValues(request, schema));
-            activity.record(authentication.getName(), "plugin.settings-changed",
-                    dropped.isEmpty() ? id : id + " (cleared " + String.join(", ", dropped) + ")");
+            List<String> dropped = pluginOps.saveSettingsForm(ConsoleCallers.platform(authentication), id,
+                    submittedValues(request, schema)).dropped();
             redirect.addFlashAttribute("flash", "Settings saved for '" + id + "' — restart to apply.");
             if (!dropped.isEmpty()) {
                 // A secret removed because a setting it is bound to changed (PluginSettingDef.secretBoundTo).
                 redirect.addFlashAttribute("secretsDropped", String.join(", ", dropped));
             }
-        } catch (SettingValidationException invalid) {
-            redirect.addFlashAttribute("error", refusals.describe(invalid));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getCause() instanceof SettingValidationException invalid
+                    ? refusals.describe(invalid) : refused.getMessage());
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
         }

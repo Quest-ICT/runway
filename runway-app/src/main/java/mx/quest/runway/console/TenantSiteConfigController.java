@@ -48,6 +48,9 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  *       editor and the live site, so a user who could otherwise only configure the site must not be able to
  *       switch review off and publish. Without that permission the choice is shown read-only and a posted value
  *       is ignored. A missing value keeps the current level (an older form cannot reset it to advisory).</li>
+ *   <li><b>search engines</b> — visible or {@linkplain mx.quest.runway.site.SearchEngines hidden}, a form of its
+ *       own ({@code POST /__admin/config/search-engines}) through the operation the admin API calls, which writes
+ *       its own audit line ({@code site.search-engines-changed}).</li>
  * </ul>
  *
  * <p><b>What stays app-controlled, and why.</b> A tenant may <em>not</em> edit its {@code hosts} (host→site
@@ -87,13 +90,16 @@ public class TenantSiteConfigController {
 
     private final mx.quest.runway.platform.EmbedHostService embedHosts;
     private final mx.quest.runway.site.SiteCspService siteCsp;
+    private final mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines;
 
     public TenantSiteConfigController(SiteResolver siteResolver, SiteLifecycleService lifecycle,
                                       SiteContactService contacts, SiteParamsService siteParams, PageStore pages,
                                       @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                       SiteLogService siteLog, AuthzExpressions authz,
                                       mx.quest.runway.platform.EmbedHostService embedHosts,
-                                      mx.quest.runway.site.SiteCspService siteCsp) {
+                                      mx.quest.runway.site.SiteCspService siteCsp,
+                                      mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines) {
+        this.searchEngines = searchEngines;
         this.embedHosts = embedHosts;
         this.siteCsp = siteCsp;
         this.siteLog = siteLog;
@@ -145,6 +151,29 @@ public class TenantSiteConfigController {
                 "site.embeds-changed", String.join(",", siteCsp.chosen(site.id())));
         redirect.addFlashAttribute("flash", messages.getMessage("op.config.embeds.saved", null,
                 "Embedded content saved.", LocaleContextHolder.getLocale()));
+        return "redirect:/__admin/config";
+    }
+
+    /**
+     * Sets whether search engines may index the site, through the operation the admin API calls too
+     * ({@link mx.quest.runway.ops.sites.SiteSearchEngineOperations#set}), which writes the
+     * {@code site.search-engines-changed} audit line. It applies on the next request.
+     */
+    @PostMapping("/__admin/config/search-engines")
+    @PreAuthorize("@authz.may('CONFIGURE_SITE')")
+    public String saveSearchEngines(@RequestParam(name = "searchEngines", required = false) String value,
+                                    Authentication authentication, RedirectAttributes redirect) {
+        Site site = boundTenancy();
+        try {
+            var result = searchEngines.set(ConsoleCallers.person(authentication, site.id()), site.id(), value,
+                    mx.quest.runway.ops.Mode.APPLY);
+            boolean hidden = "hidden".equals(result.searchEngines());
+            redirect.addFlashAttribute("flash", hidden
+                    ? message("op.config.search.savedHidden", "Saved: search engines are asked not to index this site.")
+                    : message("op.config.search.savedVisible", "Saved: search engines may index this site."));
+        } catch (mx.quest.runway.ops.OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        }
         return "redirect:/__admin/config";
     }
 

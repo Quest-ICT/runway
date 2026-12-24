@@ -13,13 +13,15 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
 
 ## Platform
 
-- **The admin API covers part of the console in `1.4.0`.** Programs can manage the server's state, sites, site
-  superadmins, site templates, backups, and each site's users, roles and permissions. Platform settings, platform
-  users and their permissions, plugins and their settings, protection and restart are planned for `1.5.0`; page and
-  site-asset work (pages, fragments, review, files, documents, icons, SEO, messages, site settings, maintenance,
-  logs, insights, among others) for `1.6.0`; plugins' own actions (blog, database, search, contact) for a later
-  release with a new plugin interface. Until then those actions need a person in the console.
-  `docs/api/console-coverage.yml` lists every console route and where it stands.
+- **The admin API covers part of the console in `1.5.0`.** Programs can manage the server's state and restart, the
+  platform settings, server settings, embed hosts, log levels, sites, site superadmins, site templates, backups,
+  platform users, roles and permissions, plugins and their settings, and each site's users, roles, permissions,
+  plugin settings, widget instances and search-engines setting; read the activity log and bandwidth; and, while the
+  protection module runs, manage protection for the platform and for each site. Page and site-asset work (pages,
+  fragments, review, files, documents, icons, SEO, messages, site settings, maintenance, logs, insights, among
+  others) is planned for `1.6.0`; plugins' own actions (blog, database, search, contact) for a later release with a
+  new plugin interface. Until then those actions need a person in the console. `docs/api/console-coverage.yml` lists
+  every kernel console route and where it stands.
 - **Admin API housekeeping is per call, not per token.** Upload sessions are capped in size per kind, and a session
   opens only when the disk has room for it, but there is no total quota per token: several large uploads opened at
   once can each pass that check. Unused uploads are removed after 24 hours (at the next upload, or at start-up).
@@ -166,6 +168,13 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
   search plugin's freshness window or the search settings' **Rebuild index** button.
 
 ## By design — not limitations
+
+- **"Hidden from search engines" asks; it does not lock.** A hidden site's pages stay reachable to anyone who has
+  the address, and a crawler that ignores `robots.txt` and `X-Robots-Tag` can still read them; keep people out with
+  maintenance mode or suspension. A crawler that obeys the `Disallow` never refetches a page, so a page indexed
+  before the site was hidden can stay listed as a bare address for a while (ADMINISTRATION §10). The kernel withholds
+  the IndexNow key file, so engines refuse any IndexNow submission for a hidden site, but the discoverability
+  plugin does not yet know the setting and still queues and sends them: the requests go out and are rejected.
 
 - **Runway's own data is on files.** The kernel is filesystem/YAML-backed on purpose; there is no SQL
   layer to configure, and the first-run wizard provisions the app superadmin and first site, never a

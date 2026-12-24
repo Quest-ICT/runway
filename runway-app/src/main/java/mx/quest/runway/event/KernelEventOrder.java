@@ -36,6 +36,9 @@ public final class KernelEventOrder {
     /** Reserved for the SPI event bridge's snapshot of an item's previous URLs, before any eviction. */
     public static final int CAPTURE = Ordered.HIGHEST_PRECEDENCE + 200;
 
+    /** The site record cache ({@code site.yml}), ahead of every store that reads a site through it. */
+    public static final int SITE_RECORD = Ordered.HIGHEST_PRECEDENCE + 400;
+
     /** Record stores and their caches: pages, users, roles, grants, per-site config, the host index. */
     public static final int STORES = Ordered.HIGHEST_PRECEDENCE + 500;
 

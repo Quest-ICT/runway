@@ -129,6 +129,26 @@ class AppBackupsScreenTest {
         assertEquals("clone", sites.find("clone").orElseThrow().id(), "site.yml rewritten to the new id");
         assertEquals("Clone", sites.find("clone").orElseThrow().name());
         assertTrue(sites.exists("acme"), "the source site is untouched");
+        assertEquals(mx.quest.runway.site.SearchEngines.VISIBLE, sites.find("clone").orElseThrow().searchEngines(),
+                "as in the backup by default");
+    }
+
+    /** The create form's "Hidden" choice starts the copy hidden although the archived site is visible. */
+    @Test
+    void aSiteCreatedHiddenFromTheFormStartsHidden() throws Exception {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        backups.backup("acme", baos);
+        MockMultipartFile file = new MockMultipartFile("file", "acme.zip", "application/zip", baos.toByteArray());
+        mvc.perform(multipart("/__app/backups/create-site").file(file).session(sessionFor("admin")).with(csrf())
+                        .param("newId", "staging").param("hosts", "staging.test").param("searchEngines", "hidden"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("flash", Matchers.containsString("hidden from search engines")));
+        assertEquals(mx.quest.runway.site.SearchEngines.HIDDEN, sites.find("staging").orElseThrow().searchEngines());
+        mvc.perform(multipart("/__app/backups/create-site").file(file).session(sessionFor("admin")).with(csrf())
+                        .param("newId", "staging2").param("searchEngines", "keep"))
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attributeExists("error"));
+        assertTrue(!sites.exists("staging2"), "a choice a new site cannot take creates nothing");
     }
 
     /**
@@ -213,6 +233,22 @@ class AppBackupsScreenTest {
                     .andExpect(flash().attributeExists("flash"));
             sites.evict("acme");
             assertEquals(List.of("acme.kept"), sites.find("acme").orElseThrow().hosts(), "routing kept");
+
+            // "keep" for search engines through the form: the visible archive does not un-hide the site.
+            sites.save(sites.find("acme").orElseThrow().withSearchEngines(mx.quest.runway.site.SearchEngines.HIDDEN));
+            mvc.perform(multipart("/__app/backups/acme/restore").file(file).session(sessionFor("admin"))
+                            .with(csrf()).param("users", "replace").param("routing", "keep")
+                            .param("searchEngines", "keep"))
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(flash().attributeExists("flash"));
+            sites.evict("acme");
+            assertEquals(mx.quest.runway.site.SearchEngines.HIDDEN, sites.find("acme").orElseThrow().searchEngines());
+            mvc.perform(multipart("/__app/backups/acme/restore").file(file).session(sessionFor("admin"))
+                            .with(csrf()).param("users", "replace").param("routing", "keep"))
+                    .andExpect(status().is3xxRedirection());
+            sites.evict("acme");
+            assertEquals(mx.quest.runway.site.SearchEngines.VISIBLE, sites.find("acme").orElseThrow().searchEngines(),
+                    "the default takes the archive's setting");
         } finally {
             sites.save(original);
         }

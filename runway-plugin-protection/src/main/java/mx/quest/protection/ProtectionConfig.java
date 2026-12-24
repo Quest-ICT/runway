@@ -192,9 +192,9 @@ public class ProtectionConfig {
      * renders on the plugin's own settings page ({@code /__app/plugins/protection/settings}); edits the app scope.
      */
     @Bean
-    public AppProtectionController appProtectionController(ProtectionConfigStore configStore,
-                                                          @Qualifier("operatorAwareMessageSource") MessageSource messages) {
-        return new AppProtectionController(configStore, messages);
+    public AppProtectionController appProtectionController(
+            ProtectionOperations operations, @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+        return new AppProtectionController(operations, messages);
     }
 
     /**
@@ -209,10 +209,29 @@ public class ProtectionConfig {
 
     /** The tenant-realm Protection screen ({@code /__admin/protection}); edits the bound site's per-site policy. */
     @Bean
-    public SiteProtectionController siteProtectionController(RequestContext requestContext,
-                                                            ProtectionConfigStore configStore,
-                                                            @Qualifier("operatorAwareMessageSource") MessageSource messages) {
-        return new SiteProtectionController(requestContext, configStore, messages);
+    public SiteProtectionController siteProtectionController(
+            RequestContext requestContext, ProtectionConfigStore configStore, ProtectionOperations operations,
+            @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+        return new SiteProtectionController(requestContext, configStore, operations, messages);
+    }
+
+    /**
+     * Login protection and the blocklist as operations, shared by the admin API and the screens: one set of rules,
+     * one set of activity lines.
+     */
+    @Bean
+    public ProtectionOperations protectionOperations(mx.quest.runway.ops.OperationGuard guard,
+                                                     ProtectionConfigStore configStore, IpBlocklist blocklist,
+                                                     TokenBucketRateLimiter limiter,
+                                                     mx.quest.runway.log.AppActivityLog activity,
+                                                     mx.quest.runway.log.SiteLogService siteLog) {
+        return new ProtectionOperations(guard, configStore, blocklist, limiter, activity, siteLog);
+    }
+
+    /** The protection group of the admin API ({@code /__api/v1/app/protection…}, {@code …/sites/{id}/protection}). */
+    @Bean
+    public ApiProtectionController apiProtectionController(ProtectionOperations operations) {
+        return new ApiProtectionController(operations);
     }
 
     /**
@@ -221,7 +240,8 @@ public class ProtectionConfig {
      */
     @Bean
     public DosController dosController(TokenBucketRateLimiter limiter, IpBlocklist blocklist,
+                                       ProtectionOperations operations,
                                        @Qualifier("operatorAwareMessageSource") MessageSource messages) {
-        return new DosController(limiter, blocklist, messages);
+        return new DosController(limiter, blocklist, operations, messages);
     }
 }

@@ -14,6 +14,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 public class RunwayApplication {
 
     public static void main(String[] args) {
+        if (mx.quest.runway.security.SuperadminPasswordReset.requested(args)) {
+            // A command-line tool, not the server: it starts no context (see the class).
+            System.exit(mx.quest.runway.security.SuperadminPasswordReset.run(args));
+        }
         try {
             SpringApplication.run(RunwayApplication.class, args);
         } catch (Throwable failure) {

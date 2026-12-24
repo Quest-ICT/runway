@@ -61,6 +61,9 @@ public class AuthorizationAdminService {
 
     // --- role definition (administrators only) ----------------------------------------------
 
+    /** Set while {@link #dryRun} runs a change on this thread: the writes are skipped, the checks are not. */
+    private static final ThreadLocal<Boolean> DRY_RUN = ThreadLocal.withInitial(() -> false);
+
     /**
      * The syntactic shape of a custom role name: 1–64 characters, upper/lower letters, digits, underscore and
      * hyphen only. Deliberately conservative — a role name is an identifier that travels into YAML files, grant
@@ -459,6 +462,10 @@ public class AuthorizationAdminService {
     }
 
     private void saveRoles(Realm realm, String tenancyId, List<Role> list) {
+        if (DRY_RUN.get()) {
+            RoleGraph.of(list); // the same check the store makes before it writes: seal, references, cycles
+            return;
+        }
         if (realm == Realm.APPLICATION) {
             roles.saveAppRoles(list);
         } else {
@@ -471,10 +478,32 @@ public class AuthorizationAdminService {
      * what was read for the checks; the checks stay valid because the caller holds the scope's lock.
      */
     private void updateGrants(Realm realm, String tenancyId, UnaryOperator<GrantFile> change) {
+        if (DRY_RUN.get()) {
+            change.apply(grantsFor(realm, tenancyId)); // computed and dropped
+            return;
+        }
         if (realm == Realm.APPLICATION) {
             grants.updateAppGrants(change);
         } else {
             grants.updateSiteGrants(tenancyId, change);
+        }
+    }
+
+    /**
+     * Runs {@code change} (one call of this service) with every check it makes and none of its writes: the role and
+     * grant files are left as they are. A dry run of an operation then refuses exactly what the change itself would
+     * refuse (an unknown role, a taken or malformed name, an inheritance cycle, a reserved role), instead of
+     * reporting success for it.
+     *
+     * @throws AccessDeniedException, IllegalArgumentException or IllegalStateException as the change would
+     */
+    public void dryRun(Runnable change) {
+        boolean outer = DRY_RUN.get();
+        DRY_RUN.set(true);
+        try {
+            change.run();
+        } finally {
+            DRY_RUN.set(outer);
         }
     }
 

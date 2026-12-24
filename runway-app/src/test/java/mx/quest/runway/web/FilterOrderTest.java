@@ -26,6 +26,7 @@ class FilterOrderTest {
                 FilterOrder.CORE_ROUTE_FORM_CAPTURE,
                 FilterOrder.CORE_FORM_CONTENT,
                 FilterOrder.CORE_SUSPENDED_SITE,
+                FilterOrder.CORE_SEARCH_ENGINES,
                 FilterOrder.CORE_QUARANTINED_SITE,
                 FilterOrder.CORE_ESSENTIAL_FLOOR,
                 FilterOrder.CORE_EDGE_MODE,
@@ -72,6 +73,15 @@ class FilterOrderTest {
         // localhost end-to-end test would still pass. Reported from a live deployment, where that proxy setting is live.
         assertTrue(FilterOrder.CORE_FORWARDED < FilterOrder.CORE_SITE_RELOAD);
         assertTrue(FilterOrder.CORE_SUSPENDED_SITE < FilterOrder.CORE_QUARANTINED_SITE);
+        // A site hidden from search engines: the pinned X-Robots-Tag must be on the maintenance and bandwidth 503s
+        // and robots.txt answered during maintenance (outer of both), and it must win over a plugin's robots.txt
+        // and sitemap routes (outer of the endpoint dispatcher). It reads the bound site (inner of site binding).
+        assertTrue(FilterOrder.CORE_SITE_CONTEXT < FilterOrder.CORE_SEARCH_ENGINES);
+        assertTrue(FilterOrder.CORE_SUSPENDED_SITE < FilterOrder.CORE_SEARCH_ENGINES);
+        assertTrue(FilterOrder.CORE_SEARCH_ENGINES < FilterOrder.CORE_MAINTENANCE);
+        assertTrue(FilterOrder.CORE_SEARCH_ENGINES < FilterOrder.CORE_BANDWIDTH_LIMIT);
+        assertTrue(FilterOrder.CORE_SEARCH_ENGINES < FilterOrder.CORE_SECURITY);
+        assertTrue(FilterOrder.CORE_SEARCH_ENGINES < FilterOrder.CORE_ENDPOINT_DISPATCH);
         assertTrue(FilterOrder.CORE_QUARANTINED_SITE < FilterOrder.CORE_SECURITY);
     }
 

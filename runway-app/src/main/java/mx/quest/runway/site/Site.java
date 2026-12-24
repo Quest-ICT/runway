@@ -27,10 +27,13 @@ import mx.quest.runway.storage.PathSafety;
  * @param editorial     how strictly page publishing is governed ({@code null} normalized to
  *                      {@link EditorialLevel#ADVISORY}, so a {@code site.yml} without the key reads exactly as it
  *                      did before the level existed)
+ * @param searchEngines whether search engines are asked to index the site ({@code null} normalized to
+ *                      {@link SearchEngines#VISIBLE}, so a {@code site.yml} without the key is indexed as before)
  */
 public record Site(String id, String name, List<String> hosts, Locale defaultLocale,
                    List<Locale> locales, String baseUrl, SiteStatus status,
-                   boolean maintenance, String maintenanceMessage, EditorialLevel editorial) {
+                   boolean maintenance, String maintenanceMessage, EditorialLevel editorial,
+                   SearchEngines searchEngines) {
 
     public Site {
         PathSafety.requireSafeId(id);
@@ -41,6 +44,19 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
         status = (status == null) ? SiteStatus.ACTIVE : status;
         maintenanceMessage = normalizeMessage(maintenance, maintenanceMessage);
         editorial = (editorial == null) ? EditorialLevel.ADVISORY : editorial;
+        searchEngines = (searchEngines == null) ? SearchEngines.VISIBLE : searchEngines;
+    }
+
+    /**
+     * The pre-search-engines ten-arg form, kept so every caller that predates the setting keeps compiling and builds
+     * a {@link SearchEngines#VISIBLE visible} site — today's behaviour. A copy of an existing site must use the
+     * {@code with…} methods instead, which carry the setting.
+     */
+    public Site(String id, String name, List<String> hosts, Locale defaultLocale,
+                List<Locale> locales, String baseUrl, SiteStatus status,
+                boolean maintenance, String maintenanceMessage, EditorialLevel editorial) {
+        this(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage, editorial,
+                null);
     }
 
     /**
@@ -114,12 +130,13 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
     /** This site with a new {@link #status} (maintenance state preserved). */
     public Site withStatus(SiteStatus newStatus) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, newStatus, maintenance, maintenanceMessage,
-                editorial);
+                editorial, searchEngines);
     }
 
     /** This site with maintenance mode toggled and an optional visitor-facing message. */
     public Site withMaintenance(boolean on, String message) {
-        return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, on, message, editorial);
+        return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, on, message, editorial,
+                searchEngines);
     }
 
     /**
@@ -137,7 +154,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withConfig(String newName, Locale newDefaultLocale, List<Locale> newLocales) {
         return new Site(id, newName, hosts, newDefaultLocale, newLocales, baseUrl, status, maintenance,
-                maintenanceMessage, editorial);
+                maintenanceMessage, editorial, searchEngines);
     }
 
     /**
@@ -152,7 +169,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withHosts(List<String> newHosts) {
         return new Site(id, name, newHosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
-                editorial);
+                editorial, searchEngines);
     }
 
     /**
@@ -161,7 +178,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withBaseUrl(String newBaseUrl) {
         return new Site(id, name, hosts, defaultLocale, locales, newBaseUrl, status, maintenance, maintenanceMessage,
-                editorial);
+                editorial, searchEngines);
     }
 
     /**
@@ -173,6 +190,24 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withEditorial(EditorialLevel level) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
-                level);
+                level, searchEngines);
+    }
+
+    /**
+     * This site with a new {@link #searchEngines} setting — every other field preserved. Set from the site console's
+     * Site settings, the platform's Sites screen or the admin API, through
+     * {@link SiteLifecycleService#updateSearchEngines}.
+     *
+     * @param value the new setting ({@code null} ⇒ {@link SearchEngines#VISIBLE})
+     * @return the site with the new setting
+     */
+    public Site withSearchEngines(SearchEngines value) {
+        return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
+                editorial, value);
+    }
+
+    /** Whether the site is hidden from search engines. */
+    public boolean hiddenFromSearchEngines() {
+        return searchEngines.hidden();
     }
 }

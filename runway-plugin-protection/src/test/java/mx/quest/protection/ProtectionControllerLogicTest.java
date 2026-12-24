@@ -15,9 +15,13 @@ import mx.quest.runway.spi.service.RequestContext;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.StaticMessageSource;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.ui.Model;
 import org.springframework.validation.support.BindingAwareModelMap;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
@@ -30,6 +34,11 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributesModelMap;
  * field preserves the stored secret, a non-blank one encrypts it; and the GET model masks the secret.
  */
 class ProtectionControllerLogicTest {
+
+    private final mx.quest.runway.log.AppActivityLog activity =
+            org.mockito.Mockito.mock(mx.quest.runway.log.AppActivityLog.class);
+    private final mx.quest.runway.log.SiteLogService siteLog =
+            org.mockito.Mockito.mock(mx.quest.runway.log.SiteLogService.class);
 
     private static SecretCipher fakeCipher() {
         return new SecretCipher() {
@@ -73,13 +82,44 @@ class ProtectionControllerLogicTest {
         return new ProtectionConfigStore(new ProtectionProperties(), layout, new YamlStore(), cipher);
     }
 
+    /** The shared operations over {@code store}, with a guard that admits every permission. */
+    private ProtectionOperations operations(ProtectionConfigStore store) {
+        mx.quest.runway.authz.AuthorizationService authorization =
+                org.mockito.Mockito.mock(mx.quest.runway.authz.AuthorizationService.class);
+        org.mockito.Mockito.when(authorization.mayAccess(org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any())).thenReturn(true);
+        return new ProtectionOperations(new mx.quest.runway.ops.OperationGuard(authorization), store,
+                org.mockito.Mockito.mock(IpBlocklist.class), org.mockito.Mockito.mock(TokenBucketRateLimiter.class),
+                activity, siteLog);
+    }
+
+    /** Signs in a person of {@code realm}, as the console's security chain would. */
+    private static void signIn(mx.quest.runway.spi.model.Realm realm, String username) {
+        mx.quest.runway.security.RunwayUserDetails user = new mx.quest.runway.security.RunwayUserDetails(
+                new mx.quest.runway.security.User(username + "-id", username, "", "Name", "", true, false, realm,
+                        java.util.Set.of(), java.util.List.of()));
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(user, "n/a", user.getAuthorities()));
+    }
+
+    @BeforeEach
+    void signInASiteManager() {
+        signIn(mx.quest.runway.spi.model.Realm.TENANT, "sm");
+    }
+
+    @AfterEach
+    void signOut() {
+        SecurityContextHolder.clearContext();
+    }
+
     // --- App screen -----------------------------------------------------------------------------------
 
     @Test
     void theAppSaveAppliesLiveAndRedirectsToThePluginSettingsPage(@TempDir Path root) {
+        signIn(mx.quest.runway.spi.model.Realm.APPLICATION, "op");
         StorageLayout layout = layout(root);
         ProtectionConfigStore store = store(layout, fakeCipher());
-        AppProtectionController controller = new AppProtectionController(store, messages());
+        AppProtectionController controller = new AppProtectionController(operations(store), messages());
         RedirectAttributes redirect = new RedirectAttributesModelMap();
 
         String view = controller.save(false, 3, 60, 120, true, "recaptcha-v3", "pub", "the-secret", 0.6, redirect);
@@ -95,6 +135,49 @@ class ProtectionControllerLogicTest {
         assertEquals("the-secret", live.captcha().secretKey());
         // Persisted with the secret encrypted at rest.
         assertTrue(redirect.getFlashAttributes().containsKey("flash"));
+        org.mockito.Mockito.verify(activity).record(org.mockito.ArgumentMatchers.eq("op"),
+                org.mockito.ArgumentMatchers.eq("protection.settings-changed"),
+                org.mockito.ArgumentMatchers.contains("maxAttempts"));
+    }
+
+    @Test
+    void theAppScreenRefusesWhatTheApiRefuses(@TempDir Path root) {
+        signIn(mx.quest.runway.spi.model.Realm.APPLICATION, "op");
+        ProtectionConfigStore store = store(layout(root), fakeCipher());
+        AppProtectionController controller = new AppProtectionController(operations(store), messages());
+
+        for (double score : new double[] {1.5, -0.2}) {
+            RedirectAttributes redirect = new RedirectAttributesModelMap();
+            controller.save(false, 3, 60, 120, true, "recaptcha-v3", "pub", "", score, redirect);
+            assertEquals("scoreThreshold is 0.0 to 1.0.", redirect.getFlashAttributes().get("error"),
+                    "a score outside 0..1 is refused, as the admin API refuses it");
+        }
+        RedirectAttributes unknown = new RedirectAttributesModelMap();
+        controller.save(false, 3, 60, 120, true, "turnstile", "pub", "", 0.5, unknown);
+        assertTrue(String.valueOf(unknown.getFlashAttributes().get("error")).contains("turnstile"),
+                "an unknown CAPTCHA mode is refused, not silently replaced");
+        assertFalse(Files.exists(layout(root).pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE)),
+                "nothing was saved");
+        assertTrue(store.appSettings().honeypotEnabled(), "the settings in force are untouched");
+        org.mockito.Mockito.verifyNoInteractions(activity);
+    }
+
+    @Test
+    void aConsoleSaveThatChangesNothingWritesNoActivityLine(@TempDir Path root) {
+        signIn(mx.quest.runway.spi.model.Realm.APPLICATION, "op");
+        ProtectionConfigStore store = store(layout(root), fakeCipher());
+        ProtectionSettings d = store.appSettings();
+        new AppProtectionController(operations(store), messages()).save(d.honeypotEnabled(), d.maxAttempts(),
+                d.windowSeconds(), d.lockoutSeconds(), d.captcha().enabled(), d.captcha().provider(),
+                d.captcha().siteKey(), "", d.captcha().scoreThreshold(), new RedirectAttributesModelMap());
+        org.mockito.Mockito.verifyNoInteractions(activity);
+
+        signIn(mx.quest.runway.spi.model.Realm.TENANT, "sm");
+        ProtectionSettings s = store.perSiteSettings("acme");
+        new SiteProtectionController(boundTo("acme"), store, operations(store), messages()).save(s.honeypotEnabled(),
+                s.captcha().enabled(), s.captcha().provider(), s.captcha().siteKey(), "",
+                s.captcha().scoreThreshold(), new RedirectAttributesModelMap());
+        org.mockito.Mockito.verifyNoInteractions(siteLog);
     }
 
     // --- Per-site screen + isolation ------------------------------------------------------------------
@@ -103,7 +186,8 @@ class ProtectionControllerLogicTest {
     void thePerSiteSaveWritesOnlyTheBoundSitesFile(@TempDir Path root) throws IOException {
         StorageLayout layout = layout(root);
         ProtectionConfigStore store = store(layout, fakeCipher());
-        SiteProtectionController controller = new SiteProtectionController(boundTo("alpha"), store, messages());
+        SiteProtectionController controller =
+                new SiteProtectionController(boundTo("alpha"), store, operations(store), messages());
 
         controller.save(true, true, "recaptcha-v2", "site-a", "alpha-secret", 0.5,
                 new RedirectAttributesModelMap());
@@ -129,9 +213,9 @@ class ProtectionControllerLogicTest {
         StorageLayout layout = layout(root);
         ProtectionConfigStore store = store(layout, fakeCipher());
 
-        new SiteProtectionController(boundTo("alpha"), store, messages())
+        new SiteProtectionController(boundTo("alpha"), store, operations(store), messages())
                 .save(true, false, "recaptcha-v2", "alpha-site", "", 0.5, new RedirectAttributesModelMap());
-        new SiteProtectionController(boundTo("bravo"), store, messages())
+        new SiteProtectionController(boundTo("bravo"), store, operations(store), messages())
                 .save(false, false, "recaptcha-v2", "bravo-site", "", 0.5, new RedirectAttributesModelMap());
 
         // Each site reads back exactly its own per-site config (honeypot + captcha) — neither leaks into the other.
@@ -139,6 +223,11 @@ class ProtectionControllerLogicTest {
         assertEquals("alpha-site", store.perSiteSettings("alpha").captcha().siteKey());
         assertFalse(store.perSiteSettings("bravo").honeypotEnabled());
         assertEquals("bravo-site", store.perSiteSettings("bravo").captcha().siteKey());
+        // And each save is written to its own site's audit log, naming the fields that changed there.
+        // (The honeypot is on by default, so only bravo's save changed it.)
+        org.mockito.Mockito.verify(siteLog).auditNow("alpha", "sm", "protection.settings-changed", "siteKey");
+        org.mockito.Mockito.verify(siteLog).auditNow("bravo", "sm", "protection.settings-changed",
+                "honeypot, siteKey");
     }
 
     @Test
@@ -163,7 +252,8 @@ class ProtectionControllerLogicTest {
     void aBlankSecretOnPostPreservesTheStoredSecret(@TempDir Path root) {
         StorageLayout layout = layout(root);
         ProtectionConfigStore store = store(layout, fakeCipher());
-        SiteProtectionController controller = new SiteProtectionController(boundTo("acme"), store, messages());
+        SiteProtectionController controller =
+                new SiteProtectionController(boundTo("acme"), store, operations(store), messages());
 
         // 1) Save WITH a secret.
         controller.save(true, true, "recaptcha-v2","site-k", "original-secret", 0.5,
@@ -187,7 +277,8 @@ class ProtectionControllerLogicTest {
     void thePerSiteGetMasksTheSecret(@TempDir Path root) {
         StorageLayout layout = layout(root);
         ProtectionConfigStore store = store(layout, fakeCipher());
-        SiteProtectionController controller = new SiteProtectionController(boundTo("acme"), store, messages());
+        SiteProtectionController controller =
+                new SiteProtectionController(boundTo("acme"), store, operations(store), messages());
         controller.save(true, true, "recaptcha-v2","site-k", "hidden-secret", 0.5,
                 new RedirectAttributesModelMap());
 

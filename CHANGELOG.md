@@ -2,6 +2,230 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.0] — 2026-12-23
+
+_A minor release that completes the admin API's coverage of the platform console: platform settings, kernel
+settings, embed hosts, log levels, the activity log and bandwidth, platform users, roles and permissions, plugins and
+their settings, each site's plugin and widget settings, and (while the protection module runs) login protection and
+the blocklist, all through `/__api/v1`. A site can be hidden from search engines, and restores and new sites from a
+backup choose what becomes of that setting. A lost superadmin password can be reset on the server. The plugin
+contract is unchanged (SPI `1.2.0`): every plugin that runs on 1.4.1 loads unchanged._
+
+**Admin API:** additive. New groups: Platform settings, Kernel settings, Embed hosts, Log levels, Platform activity,
+Platform users, Platform roles and permissions, Plugins, Site plugins and widgets, Site search engines, and (served by
+the protection module) Protection; `POST /__api/v1/app/restart` joins System. New fields: `searchEngines` on a site,
+on a site's dashboard and on `PATCH /__api/v1/app/sites/{siteId}`; `hiddenFromSearchEngines` on the platform
+dashboard; `searchEngines` in the body and report of a restore and of a create from a backup. The description's
+corrections are under Fixed; the wire format of `1.4.0`'s operations is unchanged.
+
+### Upgrading — read this first
+
+**From `1.4.1`: a kernel upgrade, no flag.** From `1.4.0` or earlier, read `1.4.1`'s *Upgrading* first, then install
+this release directly. Paths are the installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**Nothing to change by hand.** Every addition is off or empty until used: no site is hidden from search engines, and
+no setting moves. Three things behave differently from the first start:
+- **The pinned superadmin's password and recovery email** change only on its own **Account** page (or through a
+  recovery link); *Reset password* for it on **Platform users** is refused, whoever asks. If you relied on another
+  administrator resetting it, give it a recovery email now; a lost one is reset on the server with
+  `--reset-superadmin-password` (**Administration §9**).
+- **A value saved before that the new checks refuse** (a `;` in a CSP source list, a line break in a one-line
+  setting) stays in force, but its screen refuses to save until it is corrected.
+- **Programs restoring a production backup onto a hidden copy** must send `"searchEngines": "keep"`: the default,
+  `from-backup`, takes the archive's setting, so a staging copy restored from production becomes visible.
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.5.0.bin
+sudo ./runway-1.5.0.bin -y
+```
+
+The essential plugin moves with the kernel to `1.5.0` (new rules for its console screens and its admin API, and two
+changed message files), so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+plugin 'protection': i18n/messages.properties updated (unchanged since it was installed — no backup needed)
+plugin 'protection': i18n/messages_es.properties updated (unchanged since it was installed — no backup needed)
+keeping the bundled plugins in the release: /opt/runway-1.5.0/seed/ (the repair copy — Administration §12)
+```
+
+A message file you edited is backed up and named instead of *updated*.
+
+**3. Check.**
+- **About Runway** shows `1.5.0`.
+- On **Plugins**, every row is *Loaded* and none *Blocked*; protection shows `1.5.0`.
+- The console home shows no **Hidden from search engines** card (no site is hidden yet).
+- With an API token: `GET /__api/v1/app/about` answers `1.5.0`, and `GET /__api/v1/app/openapi.json` lists the new
+  groups (Platform settings, Plugins, Protection, …).
+
+**4. Rollback**, if needed: `sudo bash runway-1.4.1.bin -y` puts 1.4.1 back, its protection files included. 1.4.1
+reads everything this release saves, ignoring what it does not know: **a site hidden from search engines is served
+as visible again** under 1.4.1, and the new log-level and block limits no longer apply.
+
+### Added
+
+- **Admin API: restart.** `POST /__api/v1/app/restart` restarts the node that serves the call, to apply plugin
+  changes and pending kernel settings, as the console's restart button does. It is a job on the platform lane, so
+  running site jobs finish first; the job ends as soon as the restart is asked for, and a client polls
+  `GET /__api/v1/app/about` until `startedAt` changes. It needs the `RESTART` capability, is written to the platform
+  activity log as `platform.restart` like the console's, and takes `dryRun=true` and an `Idempotency-Key`.
+- **Admin API: platform settings.** Everything on the console's Platform settings, Server settings and their policy
+  cards, Embed hosts, Log levels and Activity → Logs, and the platform Bandwidth screen:
+  - `GET`/`PATCH /__api/v1/app/settings` (default site, password strength, node name, compression, platform mail) and
+    `POST …/settings/test-email`. Secrets are never returned, only whether one is set; a stored mail secret follows
+    its server, as on the console, and a dropped one is listed in `cleared`. A compression switch the server itself
+    sets is refused (`settings.locked-by-host`).
+  - `GET`/`PATCH /__api/v1/app/kernel-settings` by full property name, one atomic change checked in full first, and
+    `POST …/kernel-settings/{key}/adopt`. Every key comes with its type, default, range, English label and help,
+    current value, where the server sets it, and whether it waits for a restart.
+  - `GET /__api/v1/app/embed-hosts`, `PUT`/`DELETE …/embed-hosts/{id}`; `GET /__api/v1/app/log-levels`,
+    `PUT …/log-levels/{logger}`.
+  - `GET /__api/v1/app/activity` (filters and pages) and `…/activity.csv`; `GET /__api/v1/app/bandwidth`.
+
+  Reads need `READ_SETTINGS` or `CONFIGURE_PLATFORM` (the activity log `VIEW_AUDIT`, bandwidth `VIEW_BANDWIDTH`);
+  changes need `CONFIGURE_PLATFORM`. Every change takes `dryRun=true` and writes the same activity line as the
+  console.
+- **Admin API: platform users, roles and permissions.** `GET`/`POST /__api/v1/app/users`, `GET`/`PATCH`/`DELETE
+  …/users/{id}`, `POST …/users/{id}/suspend|resume|reset-password`; `GET /__api/v1/app/permissions`, `PUT`/`DELETE
+  …/users/{userId}/roles/{role}` and `…/users/{userId}/permissions/{key}`, `POST /__api/v1/app/roles`, `DELETE
+  …/roles/{role}`, `PUT`/`DELETE …/roles/{role}/permissions/{key}` and `…/roles/{role}/inherits/{parent}`. Everything
+  needs the `MANAGE_APP_USERS` capability; creating a user, setting a password and changing a recovery address also
+  need `SET_CREDENTIALS`. A token reaches only users who hold nothing it does not hold, never the pinned superadmin,
+  and hands out a tier, role or permission only when it holds every key involved. The pinned superadmin is never
+  deleted, suspended or re-tiered, and the tiers are `SYSTEMADMIN` and `SYSTEMOPERATOR` only. The console's App users
+  screen now goes through the same operations, so its activity lines and refusals are the API's.
+- **Admin API: plugins, plugin settings and widgets.** `GET /__api/v1/app/plugins` (any platform token) and
+  `…/plugins/{id}`; `POST /__api/v1/app/plugins` installs or upgrades from a `plugin` upload as a platform-lane job,
+  with a dry run that checks the archive as an install does; `POST …/plugins/{id}/enable|disable|retry` and `DELETE
+  …/plugins/{id}`, all needing `MANAGE_PLUGINS` and applying after the next restart. `GET`/`PATCH
+  …/plugins/{id}/settings` for app-level settings (the plugin's `<id>|settings` permission, else
+  `CONFIGURE_PLATFORM`; reading also `READ_SETTINGS`). For a site: `GET`/`PATCH
+  /__api/v1/sites/{siteId}/plugins/{pluginId}/settings` (the plugin's `<id>|settings`, else the site's administrator
+  power, which a token carries as `MANAGE_ROLES`; reading also `READ_SITE_SETTINGS`), `GET …/widgets` and
+  `GET`/`PATCH …/widgets/{type}/{instance}` (`CONFIGURE_SITE`; reading also `READ_SITE_SETTINGS`). Settings changes
+  name only the keys they set; a secret is never returned and a dropped bound secret is listed.
+- **Admin API: protection.** Served by the protection module: `GET`/`PATCH /__api/v1/app/protection` (the operator
+  sign-in's honeypot, per-IP lockout and CAPTCHA), `GET /__api/v1/app/protection/blocks` (offenders, blocks in force,
+  recently ended), `POST …/protection/blocks` and `DELETE …/protection/blocks?ip=…`, needing `protection|settings` or
+  `MANAGE_PROTECTION` (reading also `READ_SETTINGS`); `GET`/`PATCH /__api/v1/sites/{siteId}/protection` (honeypot
+  and CAPTCHA; `CONFIGURE_SITE`, reading also `READ_SITE_SETTINGS`). The CAPTCHA secret is never returned. Changes
+  are written as `protection.settings-changed`, `protection.ip-blocked` and `protection.ip-unblocked`, from the API
+  and from the console alike (see Changed). This group is served by the protection module, so it is in the
+  description the API serves while the module runs, not in the shipped `docs/api/openapi.json`.
+- **Hide a site from search engines.** A new per-site setting, `searchEngines: hidden` in `site.yml` (absent is
+  `visible`, so every existing site keeps being indexed). A hidden site sends its responses with
+  `X-Robots-Tag: noindex, nofollow` (set over any value a page, a file or a plugin route sets, error and maintenance
+  pages included; the administration manual lists the few answers without it), answers `/robots.txt` with
+  `User-agent: *` / `Disallow: /` ahead of the discoverability plugin, and answers `404` for `/sitemap*.xml`,
+  `/llms.txt` and `/indexnow-key.txt`. It is meant for staging and development copies of a public site. It asks search
+  engines not to index the site and does not restrict access; a page already indexed can stay listed for a while (see
+  the administration manual). It is set on the site console's Site config (`Configure site`), on the platform's Sites
+  → Edit, and through the API (`searchEngines` on `PATCH /__api/v1/app/sites/{siteId}`;
+  `GET /__api/v1/sites/{siteId}/search-engines` for any token of the site, `PUT` with `CONFIGURE_SITE`). A hidden site
+  shows a badge in its console's top bar and in the platform's Sites list, and a card on both consoles' home pages;
+  the API's dashboards carry it too (`hiddenFromSearchEngines` on the platform's, `searchEngines` on a site's).
+  Changes are written as `site.search-engines-changed`.
+- **Restores choose what happens to the search-engines setting.** Every restore (both consoles and the API) takes
+  `searchEngines`: `from-backup` (the default: as the archive records it, `visible` for an archive taken before 1.5.0)
+  or `keep` (the site's setting stays, whatever the archive says). Use `keep` when copying a site between servers,
+  such as a production backup restored onto a hidden staging copy. The restore report, dry run included, has a
+  `searchEngines` part with the archive's value and the outcome. A site created from a backup starts as the archive
+  records it, unless the create asks for `hidden` (`searchEngines: "from-backup" | "hidden"` in the API body, a
+  *Search engines* choice on the console's form): then it starts hidden whatever the archive says, so a staging copy
+  of a public site is never indexable, not even for a moment.
+
+- **Reset a lost superadmin password on the server.** `java -jar bin/runway-app-<version>-exec.jar
+  --reset-superadmin-password`, run from the installation folder as the service's user with Runway stopped, sets the
+  application superadmin's password (asked twice, without echo, and hashed with the server's strength) and writes
+  `appuser.password-reset` with actor `cli` to the activity log. It starts no server and deletes no log history, and
+  it refuses while Runway answers on its port or its admin API listener, or when run as a user who does not own
+  `app-users.yml`.
+
+### Changed
+
+- **Only the application superadmin changes its own password and recovery address.** A wildcard administrator could
+  set them from Platform users (an API token never could). Now they change only on that account's Account screen,
+  which asks for the current password, or through a recovery link; a lost password is reset on the server with
+  `--reset-superadmin-password` (see Added).
+- **Tighter limits on a few settings.** Log levels: `runway.access` can no longer be set quieter than `INFO` and
+  `runway.protect` quieter than `WARN` (the levels they write at), directly or through a parent; the root logger can
+  no longer be turned `OFF`; and at most 50 loggers keep a level of their own. A Content-Security-Policy
+  source list may not contain `;`, and a one-line setting may not contain a line break. Platform mail goes to one
+  recipient: a list or a group of addresses is refused. Turning TLS off on the mail account drops its stored password, as a
+  change of server does. An uploaded plugin archive may unpack to at most eight times the per-entry cap and hold at
+  most 10,000 entries.
+- **Protection: the console and the API apply the same rules.** The console's protection screens now go through the
+  same checks as the API, so a CAPTCHA score outside 0.0 to 1.0 or an unknown CAPTCHA mode is refused there too, and
+  a save that changes nothing writes no activity line. A block is refused when, with the blocks in force, it would
+  cover every address; a range wider than /8 (IPv4) or /16 (IPv6), or ranges that together would cover more than a
+  sixteenth of an address family (sixteen /8s of IPv4), need `MANAGE_PROTECTION`; at most 10,000 manual blocks
+  (1,000 of them ranges) can be in force (the rate limiter's automatic blocks do not count), and a reason is at most
+  500 characters. The Spanish protection screens
+  address the reader formally.
+- **A platform settings change that changes nothing writes no activity line**, and `"compression": null` returns all
+  three compression switches to the server's default.
+
+- **Restore lines record the search-engines choice.** `site.restored` now reads `users=… routing=…
+  searchEngines=from-backup|keep`, and `site.created-from-backup` ends with `searchEngines=visible|hidden`, from both
+  consoles and the API alike. The restore's log line also gives the outcome.
+
+- **The protection screens write to the activity logs.** Saving the platform's login protection, blocking and
+  unblocking an address on the DoS screen, and saving a site's protection wrote nothing before. They now write
+  `protection.settings-changed` (naming the fields that changed, never their values), `protection.ip-blocked`
+  (the address and how long) and `protection.ip-unblocked` to the platform's activity log, or to the site's audit
+  log for a site, as the admin API does. Unblocking an address that was not blocked writes nothing.
+- **Saving a widget instance's settings is now written to the site's audit log** as `widget.settings-changed`, from
+  the console as from the API; it wrote nothing before.
+- **Kernel settings changes name their keys in the activity log.** `platform.kernel-settings-changed` now reads
+  `server: runway.csp.mode, …` (the screen, then the keys that changed) instead of the screen alone, for console saves
+  as well. A save that changed nothing still writes the screen alone.
+- **The installer says when it closes the data folder.** The permission step added in `1.4.1` ran silently; it now
+  prints `closing the data dir to other accounts: /opt/runway-data (0750, nothing for others below it)`.
+
+### Fixed
+
+- **A cluster node sees another node's change to a site at once.** A node kept its own copy of each site's record and
+  never dropped it on a change made on another node, so suspending a site, hiding it from search engines or changing
+  its hosts took effect on the other nodes only after they restarted. Each node now drops it on every site event,
+  the ones relayed from other nodes included.
+- **Two edits of one site at the same moment no longer undo each other.** A rename and a suspension (or a change of
+  hosts, maintenance, or the editorial level) made together each wrote the other's field back as it was before; now
+  they apply one after the other.
+- **Admin API: a retried restore or create from a backup repeats its first answer.** Retried with the same
+  `Idempotency-Key` once its job had ended, it answered `404 upload.not-found`, because the job deletes the upload.
+- **Admin API: a dry run of a permissions change refuses what the change would refuse** (an unknown role, a taken or
+  malformed role name, an inheritance cycle) instead of answering success, on a site as on the platform.
+- **Nobody deletes their own platform account.** Suspending it was already refused; deleting it is now refused too,
+  so an administrator cannot lock the platform out of their own account by mistake.
+
+- **The API description shows the right shape everywhere.** In `docs/api/openapi.json` (and the copy the API serves),
+  every paged list said its items were site users, five different create calls (sites, a site from a backup, site
+  templates, site superadmins, site users) shared the site user's request body, and the two profile changes (a site
+  superadmin's and a site user's) shared one schema. Twenty-two answers declared no type at all. The calls themselves
+  always behaved as documented elsewhere; only the description was wrong, so a client generated from it got the wrong
+  types. Each type now has its own schema (paged lists are `ApiPageSiteView`, `ApiPageAppUserView` and so on; the
+  create bodies are `SiteCreateBody`, `AppUserCreateBody` and so on), every success answer that is not a file names
+  its type, and a build test refuses both mistakes from now on. Schema names are not
+  part of the API's contract (`docs/API-STABILITY.md`), but a generated client's type names change.
+- **The DoS screen refuses a block that would hurt.** Block an address accepted any text and any range, so a typo such
+  as `0.0.0.0/0` blocked every visitor not on the allowlist. It now refuses a malformed address and a range covering
+  every address, as the admin API does.
+- **Let's Encrypt issuance through the built-in HTTP listener works as documented.** The administration manual says
+  to point the ACME client's webroot mode (`certbot --webroot -w <dir>`, `acme.sh --webroot <dir>`) at
+  `runway.tls.redirect-http.acme-challenges-dir`. Those clients write the token to
+  `<dir>/.well-known/acme-challenge/<token>`, but Runway looked only for `<dir>/<token>`, so the challenge answered
+  `404` and no certificate was issued. Runway now looks in both places, the flat one first, so a set-up that writes
+  tokens straight into the folder keeps working. The same checks apply to both: token shape, no symbolic links
+  (neither the file nor the two folders), regular files only, 64 KiB at most. This only concerns a server that
+  terminates TLS itself with `runway.tls.redirect-http.enabled: true`; behind a reverse proxy nothing changes.
+
 ## [1.4.1] — 2026-12-18
 
 _A patch release: Runway's data folder is closed to other local accounts. Until now the service ran with the system's

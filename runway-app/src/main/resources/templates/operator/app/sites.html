@@ -67,7 +67,7 @@
                             <td class="s-name">name</td>
                             <td><span class="s-hosts text-secondary">—</span><div class="small text-secondary s-base">base</div></td>
                             <td class="s-masters text-secondary">—</td>
-                            <td><span class="badge s-badge">status</span><div class="small text-secondary mt-1 s-quota">cap</div><div class="small text-secondary s-storage">storage</div></td>
+                            <td><span class="badge s-badge">status</span><span class="badge bg-warning-lt ms-1 s-hidden">hidden from search engines</span><div class="small text-secondary mt-1 s-quota">cap</div><div class="small text-secondary s-storage">storage</div></td>
                             <td>
                                 <form class="s-suspend d-inline m-0" method="post">
                                     <input class="s-csrf" type="hidden" name="_csrf" value="">
@@ -110,6 +110,13 @@
                                                     <label class="form-label w-100 mt-3 mb-0"><span class="s-edit-l-storage">Storage limit</span>
                                                         <input class="form-control mt-1 s-edit-storage" name="storage" autocomplete="off" spellcheck="false" placeholder="5GB"></label>
                                                     <small class="form-hint s-edit-storage-hint">The most this site's static files and documents may take.</small>
+                                                    <label class="form-label w-100 mt-3 mb-0"><span class="s-edit-l-search">Search engines</span>
+                                                        <select class="form-select mt-1 s-edit-search" name="searchEngines">
+                                                            <option value="visible" class="s-edit-search-visible">Visible</option>
+                                                            <option value="hidden" class="s-edit-search-hidden">Hidden</option>
+                                                        </select></label>
+                                                    <input type="hidden" class="s-edit-search-was" name="searchEnginesWas" value="visible">
+                                                    <small class="form-hint s-edit-search-hint">Hidden asks search engines not to index the site.</small>
                                                 </div>
                                                 <div class="modal-footer">
                                                     <button type="button" class="btn btn-link link-secondary s-edit-cancel" data-bs-dismiss="modal">Cancel</button>

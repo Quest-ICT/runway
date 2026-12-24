@@ -43,6 +43,8 @@
           th:text="${#strings.isEmpty(mastersBySite.get(site.id()))} ? #{op.sites.noMasters} : ${mastersBySite.get(site.id())}"/>
     <attr sel="#si-row//.s-badge" th:text="${site.status().name()}"
           th:classappend="${site.active() ? 'bg-green-lt' : 'bg-secondary-lt'}"/>
+    <attr sel="#si-row//.s-hidden" th:if="${site.hiddenFromSearchEngines()}" th:text="#{op.search.hiddenBadge}"
+          th:title="#{op.search.hiddenBadge.title}"/>
     <!-- The monthly bandwidth cap: shown when the site has one, or when its own setting is "no cap". -->
     <attr sel="#si-row//.s-quota" th:if="${q.limited() or q.source().name() != 'DEFAULT'}"
           th:text="#{${'op.sites.quota.row.' + (q.limited() ? q.source().name().toLowerCase() : 'unlimited')}(${q.human()})}"/>
@@ -90,6 +92,11 @@
     <attr sel="#si-row//.s-edit-l-storage" th:text="#{op.sites.storage.label}"/>
     <attr sel="#si-row//.s-edit-storage" th:attr="value=${ceilingInputBySite.get(site.id())}"/>
     <attr sel="#si-row//.s-edit-storage-hint" th:text="#{op.sites.storage.hint(${defaultCeilingText})}"/>
+    <attr sel="#si-row//.s-edit-l-search" th:text="#{op.sites.searchEngines}"/>
+    <attr sel="#si-row//.s-edit-search-visible" th:text="#{op.home.search.visible}" th:selected="${!site.hiddenFromSearchEngines()}"/>
+    <attr sel="#si-row//.s-edit-search-hidden" th:text="#{op.home.search.hidden}" th:selected="${site.hiddenFromSearchEngines()}"/>
+    <attr sel="#si-row//.s-edit-search-was" th:value="${site.searchEngines().key()}"/>
+    <attr sel="#si-row//.s-edit-search-hint" th:text="#{op.sites.searchEngines.help}"/>
     <attr sel="#si-row//.s-edit-cancel" th:text="#{op.sites.hosts.cancel}"/>
     <attr sel="#si-row//.s-edit-save" th:text="#{op.sites.edit.save}"/>
 

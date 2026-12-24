@@ -93,6 +93,13 @@ class IdempotencyServiceTest {
         })).isInstanceOf(IllegalStateException.class);
         ResponseEntity<?> again = run("key-00000006", Map.of(), () -> ResponseEntity.ok(Map.of("ran", true)));
         assertThat(again.getStatusCode().value()).as("a fault does not stick to the key").isEqualTo(200);
+
+        // A refusal about state that changes (an upload not complete yet) is answered but not kept.
+        assertThatThrownBy(() -> run("key-00000007", Map.of(), () -> IdempotencyService.notStored(() -> {
+            throw new ApiException(HttpStatus.CONFLICT, "upload.not-complete", "Not yet.");
+        }))).isInstanceOf(ApiException.class).hasMessageContaining("Not yet");
+        ResponseEntity<?> later = run("key-00000007", Map.of(), () -> ResponseEntity.ok(Map.of("ran", true)));
+        assertThat(later.getStatusCode().value()).as("the retry runs once the upload is complete").isEqualTo(200);
     }
 
     @Test

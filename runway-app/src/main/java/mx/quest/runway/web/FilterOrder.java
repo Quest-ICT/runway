@@ -167,6 +167,17 @@ public final class FilterOrder {
 
     public static final int CORE_SUSPENDED_SITE = 60;
 
+    /**
+     * {@code SearchEnginesFilter} — for a site hidden from search engines: pins {@code X-Robots-Tag: noindex, nofollow}
+     * on every response, answers {@code robots.txt} with a disallow-all and {@code 404}s the sitemap, {@code llms.txt}
+     * and the IndexNow key. Inner of {@link #CORE_SITE_CONTEXT} (it reads the bound site) and of
+     * {@link #CORE_SUSPENDED_SITE} (a suspended site's {@code 503} answers everything); outer of
+     * {@link #CORE_MAINTENANCE} and {@link #CORE_BANDWIDTH_LIMIT}, so their {@code 503}s carry the header and
+     * {@code robots.txt} is answered during maintenance; far outer of {@link #CORE_ENDPOINT_DISPATCH}, where a plugin
+     * serves {@code robots.txt} and the sitemap.
+     */
+    public static final int CORE_SEARCH_ENGINES = 62;
+
     /** {@code QuarantinedSiteFilter} — inner of suspended, outer of security; 503s a quarantined admin surface. */
     public static final int CORE_QUARANTINED_SITE = 65;
 

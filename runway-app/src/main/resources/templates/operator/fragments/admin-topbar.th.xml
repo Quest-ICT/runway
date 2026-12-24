@@ -5,6 +5,9 @@
 <thlogic>
     <!-- The brand logo is a versioned /__assets reference like every other (AssetVersion). -->
     <attr sel="#tb-brand/img" th:src="'/__assets/runway.svg?v=' + ${assetVersion}"/>
+    <attr sel="#tb-search-hidden" th:if="${tenantSearchHidden == true}" th:text="#{op.search.hiddenBadge}"
+          th:title="#{op.search.hiddenBadge.title}"
+          th:attr="href=${nav == null or nav['config'] ? '/__admin/config#search-engines' : null}"/>
     <attr sel="#tb-realm-badge"
           th:text="${tenantSiteId != null} ? #{op.realm.tenant.site(${tenantSiteId})} : #{op.realm.tenant}"/>
     <attr sel="#tb-user" th:text="${principalName}"/>

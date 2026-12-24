@@ -234,6 +234,7 @@ public class KernelSettingsService {
         if (value.contains(PLACEHOLDER)) {
             throw new PlaceholderRefused(def.key());
         }
+        requireOneDirective(def, value);
         SettingType type = SettingType.of(def.type());
         Map<String, String> next = new LinkedHashMap<>(stored);
         if (value.isBlank()) {
@@ -282,10 +283,54 @@ public class KernelSettingsService {
      * @throws SettingValidationException naming the first invalid key; nothing is written then
      */
     public synchronized void save(String screen, Map<String, String> submitted) {
-        PlatformSettings saved = platform.update(current -> current.withSettings(
-                merged(screen, submitted, current.settings())));
-        log.info("saved {} console-managed kernel setting(s) of '{}' (applies on restart)", saved.settings().size(),
-                screen);
+        change(Map.of(screen, submitted == null ? Map.of() : submitted), true);
+    }
+
+    /**
+     * Validates and, when {@code apply}, saves the submitted values of several screens as <b>one</b> atomic change of
+     * {@code platform.yml}, each screen read as {@link #save} reads it (a key of a screen left out of its map restores
+     * the default, a blank secret keeps the stored one). Every value is checked before anything is written, so a
+     * refusal on one screen leaves every screen as it was. With {@code apply} false nothing is written: the answer is
+     * what would change.
+     *
+     * @param byScreen the submitted values, by screen
+     * @return the keys whose stored value changed, or would change, in descriptor order; a new secret counts, a kept
+     *         one does not
+     * @throws SettingValidationException naming the first invalid key; nothing is written then
+     */
+    public synchronized List<String> change(Map<String, Map<String, String>> byScreen, boolean apply) {
+        if (!apply) {
+            Map<String, String> stored = platform.get().settings();
+            return changedKeys(stored, mergedAll(byScreen, stored));
+        }
+        List<String> changed = new ArrayList<>();
+        PlatformSettings saved = platform.update(current -> {
+            Map<String, String> next = mergedAll(byScreen, current.settings());
+            changed.clear();
+            changed.addAll(changedKeys(current.settings(), next));
+            return current.withSettings(next);
+        });
+        log.info("saved {} console-managed kernel setting(s) of {} (applies on restart)", saved.settings().size(),
+                byScreen.keySet());
+        return List.copyOf(changed);
+    }
+
+    private Map<String, String> mergedAll(Map<String, Map<String, String>> byScreen, Map<String, String> stored) {
+        Map<String, String> next = stored;
+        for (Map.Entry<String, Map<String, String>> screen : byScreen.entrySet()) {
+            next = merged(screen.getKey(), screen.getValue(), next);
+        }
+        return next;
+    }
+
+    private static List<String> changedKeys(Map<String, String> before, Map<String, String> after) {
+        List<String> out = new ArrayList<>();
+        for (String key : KernelSettings.all().keySet()) {
+            if (!Objects.equals(before.get(key), after.get(key))) {
+                out.add(key);
+            }
+        }
+        return out;
     }
 
     /** {@code stored} with the submitted values of {@code screen} applied, all checked; throws before any change. */
@@ -299,6 +344,7 @@ public class KernelSettingsService {
             if (raw != null && raw.contains(PLACEHOLDER)) {
                 throw new PlaceholderRefused(def.key());
             }
+            requireOneDirective(def, raw);
             apply(def, SettingType.of(def.type()), raw, next);
         }
         crossCheck(next, null);
@@ -339,6 +385,17 @@ public class KernelSettingsService {
 
     /** The start of a Spring placeholder, which a console value may not contain. */
     static final String PLACEHOLDER = "${";
+
+    /**
+     * A Content-Security-Policy source list ({@code runway.csp.*}) is the value of one directive: a {@code ;} would end
+     * it and start another, so a value written for {@code img-src} could add or weaken any directive of the policy.
+     */
+    private static void requireOneDirective(PluginSettingDef def, String value) {
+        if (value != null && def.key().startsWith("runway.csp.") && value.indexOf(';') >= 0) {
+            throw new SettingValidationException(def.key(), "a source list may not contain ';', which would start "
+                    + "another directive", "op.config.invalid.semicolon", value);
+        }
+    }
 
     /**
      * A submitted value contained <code>${</code>. Its own type so the form can say why in the operator's language; the

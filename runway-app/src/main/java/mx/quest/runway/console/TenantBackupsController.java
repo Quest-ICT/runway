@@ -237,16 +237,19 @@ public class TenantBackupsController {
     /** Restore the site from a stored backup (destructive — master only). */
     @PostMapping("/__admin/backups/{name}/restore")
     public String restoreStored(@PathVariable String name, @RequestParam(defaultValue = "replace") String users,
+                                @RequestParam(defaultValue = "from-backup") String searchEngines,
                                 Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
         tenantAuthority.require(authentication, site.id());
         try {
             // A site manager never changes how the site is reached, nor its suspension or maintenance state.
-            RestoreOptions options = RestoreOptions.site(AppBackupsController.usersChoice(users));
-            backups.restoreStored(site.id(), name, options);
+            RestoreOptions options = RestoreOptions.site(AppBackupsController.usersChoice(users))
+                    .withSearchEngines(mx.quest.runway.ops.backups.BackupOperations.searchEnginesChoice(searchEngines));
+            var report = backups.restoreStored(site.id(), name, options);
             siteLog.auditNow(site.id(), actor(authentication), "site.restored", name + " "
                     + AppBackupsController.describe(options));
-            redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup."));
+            redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup.")
+                    + hiddenNote(report));
             redirect.addFlashAttribute(AppBackupsController.REVIEW_HOSTS, Boolean.TRUE);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
@@ -262,8 +265,9 @@ public class TenantBackupsController {
     /** Restore the site from an uploaded backup file (destructive — master only). */
     @PostMapping("/__admin/backups/restore")
     public String restoreUpload(@RequestParam("file") MultipartFile file,
-                                @RequestParam(defaultValue = "replace") String users, Authentication authentication,
-                                RedirectAttributes redirect) {
+                                @RequestParam(defaultValue = "replace") String users,
+                                @RequestParam(defaultValue = "from-backup") String searchEngines,
+                                Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
         tenantAuthority.require(authentication, site.id());
         if (file == null || file.isEmpty()) {
@@ -275,11 +279,13 @@ public class TenantBackupsController {
             return "redirect:/__admin/backups";
         }
         try (InputStream in = file.getInputStream()) {
-            RestoreOptions options = RestoreOptions.site(AppBackupsController.usersChoice(users));
-            backups.restore(site.id(), in, options);   // routing, suspension and maintenance stay as they are
+            RestoreOptions options = RestoreOptions.site(AppBackupsController.usersChoice(users))
+                    .withSearchEngines(mx.quest.runway.ops.backups.BackupOperations.searchEnginesChoice(searchEngines));
+            var report = backups.restore(site.id(), in, options);   // routing, suspension, maintenance stay
             siteLog.auditNow(site.id(), actor(authentication), "site.restored", "(upload) "
                     + AppBackupsController.describe(options));
-            redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup."));
+            redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup.")
+                    + hiddenNote(report));
             redirect.addFlashAttribute(AppBackupsController.REVIEW_HOSTS, Boolean.TRUE);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
@@ -290,6 +296,13 @@ public class TenantBackupsController {
             redirect.addFlashAttribute("error", message("op.backups.restoreFailed", "Restore failed."));
         }
         return "redirect:/__admin/backups";
+    }
+
+    /** A sentence when the restored site is hidden from search engines; empty otherwise. */
+    private String hiddenNote(mx.quest.runway.backup.RestoreReport report) {
+        return report != null && report.searchEngines() != null && "hidden".equals(report.searchEngines().result())
+                ? " " + message("op.restore.searchEngines.hiddenNote", "The site is hidden from search engines.")
+                : "";
     }
 
     /** Whether a {@code Range} header (or none) asks for the file from its first byte. */

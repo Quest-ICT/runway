@@ -224,14 +224,16 @@ class TenantBackupsScreenTest {
 
         mvc.perform(post("/__admin/backups/" + name + "/restore").session(admin).with(csrf()))
                 .andExpect(flash().attributeExists("flash"));
-        verify(siteLog).auditNow("acme", "admin", "site.restored", name + " users=replace routing=keep");
+        verify(siteLog).auditNow("acme", "admin", "site.restored",
+                name + " users=replace routing=keep searchEngines=from-backup");
         byte[] zip = mvc.perform(get("/__admin/backups/download").session(admin)).andReturn()
                 .getResponse().getContentAsByteArray();
         mvc.perform(multipart("/__admin/backups/restore")
                         .file(new MockMultipartFile("file", "acme.zip", "application/zip", zip))
                         .session(admin).with(csrf()))
                 .andExpect(flash().attributeExists("flash"));
-        verify(siteLog).auditNow("acme", "admin", "site.restored", "(upload) users=replace routing=keep");
+        verify(siteLog).auditNow("acme", "admin", "site.restored",
+                "(upload) users=replace routing=keep searchEngines=from-backup");
 
         mvc.perform(post("/__admin/backups/" + name + "/delete").session(admin).with(csrf()))
                 .andExpect(status().is3xxRedirection());

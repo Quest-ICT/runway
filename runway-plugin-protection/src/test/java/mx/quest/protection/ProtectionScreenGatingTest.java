@@ -2,7 +2,9 @@ package mx.quest.protection;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -62,6 +64,10 @@ class ProtectionScreenGatingTest {
     private WebApplicationContext context;
     @Autowired
     private AuthorizationService authorization;
+    @Autowired
+    private mx.quest.runway.log.AppActivityLog activity;
+    @Autowired
+    private mx.quest.runway.log.SiteLogService siteLog;
 
     private MockMvc mvc;
 
@@ -108,11 +114,15 @@ class ProtectionScreenGatingTest {
     void theAppScreenAdmitsAPrincipalWithTheControlPoint() throws Exception {
         signIn(Realm.APPLICATION);
         when(authorization.mayAccess(any(), eq(APP_SETTINGS), any())).thenReturn(true);
+        clearInvocations(activity);
         // A POST that passes the gate reaches the controller and redirects (no template render on POST).
         mvc.perform(post("/__app/protection")
-                        .param("honeypotEnabled", "true").param("maxAttempts", "5")
+                        .param("honeypotEnabled", "true").param("maxAttempts", "7")
                         .param("windowSeconds", "300").param("lockoutSeconds", "900"))
                 .andExpect(status().is3xxRedirection());
+        // The save writes the line the admin API writes, naming the operator and the fields that changed.
+        verify(activity).record(eq("op"), eq("protection.settings-changed"),
+                eq("maxAttempts"));
     }
 
     @Test
@@ -127,9 +137,12 @@ class ProtectionScreenGatingTest {
         signIn(Realm.TENANT);
         when(authorization.mayAccess(any(), eq(CONFIGURE_SITE), any())).thenReturn(true);
         // The per-site form is honeypot + CAPTCHA (no lockout — that's app-scope); a passing gate reaches the save.
+        clearInvocations(siteLog);
         mvc.perform(post("/__admin/protection")
-                        .param("honeypotEnabled", "true").param("captchaEnabled", "false"))
+                        .param("honeypotEnabled", "false").param("captchaEnabled", "false"))
                 .andExpect(status().is3xxRedirection());
+        // Written to the site's audit log, as the admin API's change is.
+        verify(siteLog).auditNow(eq("acme"), eq("op"), eq("protection.settings-changed"), eq("honeypot"));
     }
 
     /**
@@ -187,19 +200,36 @@ class ProtectionScreenGatingTest {
         }
 
         @Bean
-        AppProtectionController appController(ProtectionConfigStore store,
-                @org.springframework.beans.factory.annotation.Qualifier("operatorAwareMessageSource")
-                org.springframework.context.MessageSource messages) {
-            return new AppProtectionController(store, messages);
+        ProtectionOperations operations(AuthorizationService authorization, ProtectionConfigStore store,
+                mx.quest.runway.log.AppActivityLog activity, mx.quest.runway.log.SiteLogService siteLog) {
+            return new ProtectionOperations(new mx.quest.runway.ops.OperationGuard(authorization), store,
+                    mock(IpBlocklist.class), mock(TokenBucketRateLimiter.class), activity, siteLog);
         }
 
         @Bean
-        SiteProtectionController siteController(ProtectionConfigStore store,
+        AppProtectionController appController(ProtectionOperations operations,
+                @org.springframework.beans.factory.annotation.Qualifier("operatorAwareMessageSource")
+                org.springframework.context.MessageSource messages) {
+            return new AppProtectionController(operations, messages);
+        }
+
+        @Bean
+        SiteProtectionController siteController(ProtectionConfigStore store, ProtectionOperations operations,
                 @org.springframework.beans.factory.annotation.Qualifier("operatorAwareMessageSource")
                 org.springframework.context.MessageSource messages) {
             return new SiteProtectionController(
                     () -> Optional.of(new mx.quest.runway.spi.model.SiteView("acme", "Acme",
-                            java.util.Locale.ENGLISH, java.util.List.of(), null)), store, messages);
+                            java.util.Locale.ENGLISH, java.util.List.of(), null)), store, operations, messages);
+        }
+
+        @Bean
+        mx.quest.runway.log.AppActivityLog activity() {
+            return mock(mx.quest.runway.log.AppActivityLog.class);
+        }
+
+        @Bean
+        mx.quest.runway.log.SiteLogService siteLog() {
+            return mock(mx.quest.runway.log.SiteLogService.class);
         }
 
         @Bean("operatorAwareMessageSource")

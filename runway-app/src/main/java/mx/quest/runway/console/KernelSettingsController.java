@@ -5,7 +5,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.platform.KernelSettingsOperations;
 import mx.quest.runway.log.SiteLogConfigService;
 import mx.quest.runway.platform.KernelSettings;
 import mx.quest.runway.platform.KernelSettingsService;
@@ -32,26 +34,28 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * of Backups, Bandwidth, Activity → Logs and Plugins. The same settings form as a plugin's (sections, help, Advanced,
  * show-when), over {@link KernelSettings}; a field the server itself sets is shown locked with where it is set.
  * A platform operation: gated to the master and wildcard admins ({@link PlatformAuthority}), like Platform settings.
+ * Saving and adopting go through {@link KernelSettingsOperations}, which the admin API calls too.
  */
 @Controller
 public class KernelSettingsController {
 
     private final KernelSettingsService settings;
+    private final KernelSettingsOperations operations;
     private final PlatformAuthority platformAuthority;
-    private final AppActivityLog activity;
     private final SiteStore sites;
     private final SiteLogConfigService siteLogs;
     private final MessageSource messages;
 
-    public KernelSettingsController(KernelSettingsService settings, PlatformAuthority platformAuthority,
-                                    AppActivityLog activity, SiteStore sites, SiteLogConfigService siteLogs,
+    public KernelSettingsController(KernelSettingsService settings, KernelSettingsOperations operations,
+                                    PlatformAuthority platformAuthority, SiteStore sites,
+                                    SiteLogConfigService siteLogs,
                                     @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.messages = messages;
         this.sites = sites;
         this.siteLogs = siteLogs;
         this.settings = settings;
         this.platformAuthority = platformAuthority;
-        this.activity = activity;
+        this.operations = operations;
     }
 
     @GetMapping("/__app/config/{screen}")
@@ -98,18 +102,12 @@ public class KernelSettingsController {
             submitted.put(def.key(), value);
         }
         try {
-            settings.save(screen, submitted);
-            activity.record(authentication.getName(), "platform.kernel-settings-changed", screen);
+            operations.saveScreen(ConsoleCallers.platform(authentication), screen, submitted);
             redirect.addFlashAttribute("flash", messages.getMessage("op.config.kernel.saved", null,
                     "Saved. The changes apply after the next restart.", LocaleContextHolder.getLocale())
                     + sitesAboveLogCeiling());
-        } catch (KernelSettingsService.PlaceholderRefused refused) {
-            var locale = LocaleContextHolder.getLocale();
-            String label = messages.getMessage("op.ks." + refused.key(), null, refused.key(), locale);
-            redirect.addFlashAttribute("error", messages.getMessage("op.config.error.placeholder",
-                    new Object[] {label}, label + ": " + refused.getMessage(), locale));
-        } catch (SettingValidationException invalid) {
-            redirect.addFlashAttribute("error", refusal(invalid));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refusal(refused));
         }
         return "redirect:/__app/config/" + screen;
     }
@@ -132,17 +130,13 @@ public class KernelSettingsController {
         String label = messages.getMessage("op.ks." + key, null, key, locale);
         String origin = settings.locks(screen).getOrDefault(key, "");
         try {
-            KernelSettingsService.Adopted adopted = settings.adopt(key);
-            activity.record(authentication.getName(), "platform.kernel-setting-adopted", key);
-            String code = adopted == KernelSettingsService.Adopted.STORED ? "op.config.adopt.stored"
-                    : "op.config.adopt.default";
+            KernelSettingsOperations.Adopted adopted = operations.adopt(ConsoleCallers.platform(authentication), key,
+                    Mode.APPLY);
+            String code = adopted.stored() ? "op.config.adopt.stored" : "op.config.adopt.default";
             redirect.addFlashAttribute("flash", messages.getMessage(code, new Object[] {label, origin},
                     label + ": copied.", locale));
-        } catch (KernelSettingsService.PlaceholderRefused refused) {
-            redirect.addFlashAttribute("error", messages.getMessage("op.config.error.placeholder",
-                    new Object[] {label}, label + ": " + refused.getMessage(), locale));
-        } catch (SettingValidationException invalid) {
-            redirect.addFlashAttribute("error", refusal(invalid));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refusal(refused));
         }
         return "redirect:/__app/config/" + screen;
     }
@@ -152,6 +146,19 @@ public class KernelSettingsController {
      * message code ({@code op.config.invalid.*}). A refusal without a code, or a code with no message, shows its
      * English text, so the operator always learns which field and why.
      */
+    private String refusal(OperationException refused) {
+        if (refused.getCause() instanceof KernelSettingsService.PlaceholderRefused placeholder) {
+            var locale = LocaleContextHolder.getLocale();
+            String label = messages.getMessage("op.ks." + placeholder.key(), null, placeholder.key(), locale);
+            return messages.getMessage("op.config.error.placeholder", new Object[] {label},
+                    label + ": " + placeholder.getMessage(), locale);
+        }
+        if (refused.getCause() instanceof SettingValidationException invalid) {
+            return refusal(invalid);
+        }
+        return refused.getMessage();
+    }
+
     private String refusal(SettingValidationException invalid) {
         var locale = LocaleContextHolder.getLocale();
         String label = messages.getMessage("op.ks." + invalid.key(), null, invalid.key(), locale);

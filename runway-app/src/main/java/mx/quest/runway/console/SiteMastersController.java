@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.sites.SiteOperations;
@@ -77,7 +78,7 @@ public class SiteMastersController {
                        @RequestParam(required = false) String email, Authentication authentication,
                        RedirectAttributes redirect) {
         return run(authentication, redirect, caller -> operations.edit(caller, principalId,
-                SiteOperations.Patch.of(displayName), SiteOperations.Patch.of(email), Mode.APPLY),
+                Patch.of(displayName), Patch.of(email), Mode.APPLY),
                 "Saved the superadmin's details.");
     }
 

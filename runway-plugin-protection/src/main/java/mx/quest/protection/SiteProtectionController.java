@@ -1,6 +1,9 @@
 package mx.quest.protection;
 
-import java.io.IOException;
+import mx.quest.runway.console.ConsoleCallers;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.spi.service.ConsoleScreen;
 import mx.quest.runway.spi.service.RequestContext;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -32,7 +35,9 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * the SEO / Icons tenant screens); the plugin's app-scope config is untouched from here.
  *
  * <p>Secret masking, blank-preserves-the-secret and immediate apply are the same as the app screen (shared
- * {@link ProtectionForm} logic). It renders inside {@code op-layout} as a {@link ConsoleScreen}.
+ * {@link ProtectionForm} logic). The save goes through {@link ProtectionOperations#updateSite}, so it applies the
+ * admin API's validation and atomic merge and writes the same {@code protection.settings-changed} line to the site's
+ * audit log, only when a field changed. It renders inside {@code op-layout} as a {@link ConsoleScreen}.
  */
 @Controller
 @ConsoleScreen
@@ -40,12 +45,15 @@ public class SiteProtectionController {
 
     private final RequestContext requestContext;
     private final ProtectionConfigStore store;
+    private final ProtectionOperations operations;
     private final MessageSource messages;
 
     public SiteProtectionController(RequestContext requestContext, ProtectionConfigStore store,
+                                    ProtectionOperations operations,
                                     @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.requestContext = requestContext;
         this.store = store;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -68,21 +76,16 @@ public class SiteProtectionController {
                        @RequestParam(defaultValue = "0.5") double scoreThreshold,
                        RedirectAttributes redirect) {
         String siteId = currentSiteId();
-        ProtectionSettings current = store.perSiteSettings(siteId);
+        // The per-IP lockout is app-scope (not editable per-site), so the change leaves it out; the form names every
+        // other field, and a blank secret keeps the stored one.
+        ProtectionOperations.Change change = new ProtectionOperations.Change(Patch.of(honeypotEnabled), Patch.keep(),
+                Patch.keep(), Patch.keep(), Patch.of(captchaEnabled), Patch.of(provider), Patch.of(siteKey),
+                Patch.of(secretKey), Patch.of(scoreThreshold));
         try {
-            // The per-IP lockout is app-scope (not editable per-site): its thresholds are passed as 0 — the canonical
-            // constructor defaults them and savePerSite drops them from the site file. Only honeypot + captcha persist.
-            ProtectionSettings updated = ProtectionForm.merge(current, honeypotEnabled, 0, 0, 0,
-                    captchaEnabled, provider, siteKey, secretKey, scoreThreshold);
-            store.savePerSite(siteId, updated);
+            operations.updateSite(ProtectionOperations.consoleCaller(siteId), siteId, change, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("protection.screen.saved", "Protection settings saved."));
-        } catch (IllegalStateException noKey) {
-            redirect.addFlashAttribute("error",
-                    message("protection.screen.noCipher", "Cannot store the captcha secret: no encryption key is "
-                            + "configured (runway.security.secret-key)."));
-        } catch (IOException e) {
-            redirect.addFlashAttribute("error",
-                    message("protection.screen.failed", "Could not save protection settings."));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         }
         return "redirect:/__admin/protection";
     }

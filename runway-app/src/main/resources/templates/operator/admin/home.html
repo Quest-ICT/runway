@@ -12,7 +12,7 @@
         </div>
     </div>
     <div class="row row-cards">
-        <div class="col-sm-6">
+        <div class="col-sm-6 col-lg-4">
             <a href="/__admin/pages" class="card card-link">
                 <div class="card-body">
                     <div class="subheader" id="home-lbl-pages">Pages</div>
@@ -20,11 +20,21 @@
                 </div>
             </a>
         </div>
-        <div class="col-sm-6">
+        <div class="col-sm-6 col-lg-4">
             <a href="/__admin/users" class="card card-link">
                 <div class="card-body">
                     <div class="subheader" id="home-lbl-users">Users</div>
                     <div class="h1 mb-0" id="home-count-users">0</div>
+                </div>
+            </a>
+        </div>
+        <!-- Whether search engines may index the site: hidden is easy to forget on a copy that went live. -->
+        <div class="col-sm-6 col-lg-4">
+            <a href="/__admin/config#search-engines" class="card card-link" id="home-link-search">
+                <div class="card-body">
+                    <div class="subheader" id="home-lbl-search">Search engines</div>
+                    <div class="h1 mb-0" id="home-search-state">Visible</div>
+                    <div class="small text-secondary" id="home-search-note">Search engines may index this site.</div>
                 </div>
             </a>
         </div>

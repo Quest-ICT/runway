@@ -100,6 +100,23 @@ public class AppActivityLog {
     }
 
     /**
+     * Appends one line to today's file of the activity log under {@code external}, in the format {@link #record}
+     * writes, and nothing else: no pruning (a command-line tool does not know the server's retention, and must never
+     * delete history). For a tool that runs without the server, such as {@code --reset-superadmin-password}.
+     *
+     * @throws IOException when the line cannot be written
+     */
+    public static void appendOffline(Path external, String actor, String action, String detail) throws IOException {
+        Instant now = Instant.now();
+        String line = AuditJournal.formatTime(now, ZONE) + SEP + clean(actor) + SEP + clean(action) + SEP + clean(detail)
+                + '\n';
+        Path dir = external.resolve(DIR);
+        Files.createDirectories(dir);
+        Files.writeString(dir.resolve(PREFIX + "-" + DAY.format(now.atZone(ZONE)) + ".log"), line,
+                StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+    }
+
+    /**
      * The matching activity entries in the window {@code [offset, offset + limit)}, newest first, across the whole
      * retention window and within {@link AuditJournal.Limits#DEFAULT} (the result says when the scan was cut
      * short). Never throws for the viewer.

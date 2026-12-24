@@ -1,5 +1,6 @@
 package mx.quest.runway.api.sites;
 
+import mx.quest.runway.api.JsonPatch;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -78,7 +79,7 @@ public class ApiSiteSuperadminsController {
     }
 
     /** A new superadmin. */
-    @Schema(description = "A new site superadmin.")
+    @Schema(name = "SuperadminCreateBody", description = "A new site superadmin.")
     public record CreateBody(
             @Schema(description = "The login name; free among superadmins and the site's users.") String username,
             @Schema(description = "The password; stored only as a hash and never returned.",
@@ -96,7 +97,8 @@ public class ApiSiteSuperadminsController {
     @Operation(summary = "Create a site superadmin", description = "Creates a superadmin assigned to one site. Needs "
             + "`MANAGE_TENANT_MASTERS` and `SET_CREDENTIALS`. Written to the activity log as `master.created` and to "
             + "the site's audit log as `master.assigned`.")
-    @ApiResponse(responseCode = "201", description = "Created.")
+    @ApiResponse(responseCode = "201", description = "Created.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SuperadminView.class)))
     @ApiResponse(responseCode = "400", description = "`user.invalid-username`, `user.invalid-password`, "
             + "`user.invalid-email`, `user.display-name-too-long`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
@@ -117,7 +119,8 @@ public class ApiSiteSuperadminsController {
     }
 
     /** The documented shape of a profile change. */
-    @Schema(description = "A change to a superadmin's profile. An absent field keeps its value.")
+    @Schema(name = "SuperadminEditDoc",
+            description = "A change to a superadmin's profile. An absent field keeps its value.")
     public record EditDoc(@Schema(description = "The name shown in the console; empty for the username.")
                           String displayName,
                           @Schema(description = "The recovery address; empty for none.") String email) {
@@ -146,7 +149,8 @@ public class ApiSiteSuperadminsController {
     @Operation(summary = "Assign a site to a superadmin", description = "Gives the superadmin every power on another "
             + "site. Needs `MANAGE_TENANT_MASTERS` and `SET_CREDENTIALS`. Written to the activity log and to the "
             + "site's audit log as `master.assigned`.")
-    @ApiResponse(responseCode = "200", description = "The superadmin as changed.")
+    @ApiResponse(responseCode = "200", description = "The superadmin as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SuperadminView.class)))
     @ApiResponse(responseCode = "409", description = "`user.username-taken`: a user of that site has the same "
             + "username.", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> assign(@Parameter(description = ID) @PathVariable String id, @RequestBody SiteBody body,
@@ -164,7 +168,8 @@ public class ApiSiteSuperadminsController {
     @Operation(summary = "Take a site from a superadmin", description = "Refused while they are the site's only "
             + "superadmin. Needs `MANAGE_TENANT_MASTERS`. Written to the activity log and to the site's audit log "
             + "as `master.unassigned`.")
-    @ApiResponse(responseCode = "200", description = "The superadmin as changed.")
+    @ApiResponse(responseCode = "200", description = "The superadmin as changed.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SuperadminView.class)))
     @ApiResponse(responseCode = "409", description = "`superadmin.sole`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> unassign(@Parameter(description = ID) @PathVariable String id,
@@ -216,7 +221,8 @@ public class ApiSiteSuperadminsController {
             + "issued are suspended until reactivated, as after any password change. Needs `MANAGE_TENANT_MASTERS` "
             + "and `SET_CREDENTIALS`. Written to the activity log and to each of their sites' audit logs as "
             + "`master.password-reset`.")
-    @ApiResponse(responseCode = "200", description = "Set.")
+    @ApiResponse(responseCode = "200", description = "Set.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SuperadminView.class)))
     public ResponseEntity<?> resetPassword(@Parameter(description = ID) @PathVariable String id,
                                            @RequestBody PasswordBody body,
                                            @Parameter(description = DRY_RUN) @RequestParam(required = false)

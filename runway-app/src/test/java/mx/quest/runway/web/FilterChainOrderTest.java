@@ -56,6 +56,8 @@ class FilterChainOrderTest {
         assertTrue(orderOf("siteHealthFilterRegistration") < orderOf("suspendedSiteFilterRegistration"));
         assertEquals(FilterOrder.CORE_SUSPENDED_SITE, orderOf("suspendedSiteFilterRegistration"));
         assertEquals(FilterOrder.CORE_QUARANTINED_SITE, orderOf("quarantinedSiteFilterRegistration"));
+        assertEquals(FilterOrder.CORE_SEARCH_ENGINES, orderOf("siteSearchEnginesFilterRegistration"));
+        assertTrue(orderOf("siteSearchEnginesFilterRegistration") < orderOf("maintenanceSiteFilterRegistration"));
     }
 
     @Test

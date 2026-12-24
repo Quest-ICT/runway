@@ -13,6 +13,13 @@ import mx.quest.runway.api.ApiAccess;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.api.ApiProblem;
 import mx.quest.runway.api.idempotency.IdempotencyService;
+import mx.quest.runway.api.job.ApiJob;
+import mx.quest.runway.api.job.ApiJobScheduler;
+import mx.quest.runway.api.job.JobView;
+import mx.quest.runway.authz.Permissions;
+import org.springframework.http.HttpHeaders;
+import tools.jackson.databind.json.JsonMapper;
+import org.springframework.http.HttpStatus;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.system.SystemOperations;
@@ -30,8 +37,8 @@ import org.springframework.web.bind.annotation.RestController;
  * checks the caller itself. Every answer describes the node that served the call.
  */
 @RestController
-@Tag(name = "System", description = "What is running and how it is, the platform dashboard, and the template "
-        + "cache. Every answer describes the node that served the call.")
+@Tag(name = "System", description = "What is running and how it is, the platform dashboard, the template cache, "
+        + "and the restart. Every answer describes the node that served the call.")
 public class ApiSystemController {
 
     private static final String FORBIDDEN = "`auth.forbidden`: the token, or its issuer at the moment of the call, "
@@ -39,10 +46,12 @@ public class ApiSystemController {
 
     private final SystemOperations system;
     private final IdempotencyService idempotency;
+    private final ApiJobScheduler jobs;
 
-    public ApiSystemController(SystemOperations system, IdempotencyService idempotency) {
+    public ApiSystemController(SystemOperations system, IdempotencyService idempotency, ApiJobScheduler jobs) {
         this.system = system;
         this.idempotency = idempotency;
+        this.jobs = jobs;
     }
 
     @GetMapping(ApiPaths.APP + "/about")
@@ -83,7 +92,9 @@ public class ApiSystemController {
             + "cluster each node has its own cache, and this clears only one. Needs `CONFIGURE_PLATFORM`. Written to "
             + "the platform activity log as `platform.template-cache-cleared`. With `dryRun=true` it checks the "
             + "permission and clears nothing.")
-    @ApiResponse(responseCode = "200", description = "Cleared, or for a dry run, would be cleared.")
+    @ApiResponse(responseCode = "200", description = "Cleared, or for a dry run, would be cleared.", content = @Content(
+            mediaType = "application/json", schema = @Schema(
+                    implementation = SystemOperations.TemplateCacheCleared.class)))
     @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(
             mediaType = ApiProblem.MEDIA_TYPE, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> clearTemplateCache(
@@ -99,5 +110,54 @@ public class ApiSystemController {
         echo.put("dryRun", mode == Mode.DRY_RUN);
         return idempotency.run(caller.principal().tokenId(), "POST", RequestPaths.normalized(request),
                 idempotencyKey, echo, () -> ResponseEntity.ok(system.clearTemplateCache(caller, mode)));
+    }
+
+    @PostMapping(ApiPaths.APP + "/restart")
+    @Operation(summary = "Restart the node", description = "Restarts the node that serves the call, to apply what "
+            + "only a start reads: plugin installs, upgrades and removals, and kernel settings saved as pending "
+            + "(`GET /__api/v1/app/about` lists them under `restart`). Runs as a job on the platform lane, so it waits "
+            + "for running site jobs and they finish first. The job ends `succeeded` as soon as the restart is asked "
+            + "for; the process then closes gracefully and the service manager starts it again (without a supervisor "
+            + "it only stops). While it is down every call fails to connect: poll `GET /__api/v1/app/about` until "
+            + "`startedAt` differs from the value in the job's report. On a cluster it restarts this node only. Needs "
+            + "`RESTART`. Written to the platform activity log as `platform.restart`. With `dryRun=true` it checks "
+            + "the permission, answers `200` and restarts nothing.")
+    @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is the node, its current "
+            + "`startedAt`, and `restarting: true`.", content = @Content(mediaType = "application/json",
+            schema = @Schema(implementation = JobView.class)))
+    @ApiResponse(responseCode = "200", description = "Dry run: the restart would be asked for.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = SystemOperations.RestartRequested.class)))
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(
+            mediaType = ApiProblem.MEDIA_TYPE, schema = @Schema(implementation = ApiProblem.class)))
+    public ResponseEntity<?> restart(
+            @Parameter(description = "`true` to check without restarting.") @RequestParam(required = false)
+            Boolean dryRun,
+            @Parameter(description = "Optional. A client-chosen key of 8 to 128 letters, digits, `.`, `_`, `:` or `-`; a retry with the same "
+                    + "key replays the first answer instead of acting twice.")
+            @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            Authentication authentication, HttpServletRequest request) {
+        Caller.Token caller = ApiAccess.operationCaller(authentication);
+        Mode mode = Mode.of(dryRun);
+        if (mode == Mode.DRY_RUN) {
+            return ResponseEntity.ok(system.restart(caller, mode));
+        }
+        system.checkRestart(caller);
+        Map<String, Object> echo = new LinkedHashMap<>();
+        echo.put("dryRun", false);
+        return idempotency.run(caller.principal().tokenId(), "POST", RequestPaths.normalized(request),
+                idempotencyKey, echo, () -> {
+                    ApiJob job = jobs.submit("platform.restart", "platform", null, caller.principal().tokenId(),
+                            Permissions.RESTART.key(), ApiJobScheduler.Lane.PLATFORM,
+                            id -> map(system.restart(caller, Mode.APPLY)));
+                    return ResponseEntity.status(HttpStatus.ACCEPTED)
+                            .header(HttpHeaders.LOCATION, IdempotencyService.jobLocation(job)).body(JobView.of(job));
+                });
+    }
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> map(Object report) {
+        return JSON.convertValue(report, Map.class);
     }
 }

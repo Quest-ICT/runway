@@ -76,6 +76,17 @@
 
     <attr sel="#cfg-save" th:text="#{op.config.save}"/>
 
+    <!-- Search engines: visible or hidden (SiteSearchEngineOperations). -->
+    <attr sel="#cfg-search-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#cfg-l-search" th:text="#{op.config.search}"/>
+    <attr sel="#cfg-search-intro" th:text="#{op.config.search.intro}"/>
+    <attr sel="#cfg-search-visible" th:checked="${!site.hiddenFromSearchEngines()}"/>
+    <attr sel="#cfg-search-visible-label" th:text="#{op.config.search.visible}"/>
+    <attr sel="#cfg-search-hidden" th:checked="${site.hiddenFromSearchEngines()}"/>
+    <attr sel="#cfg-search-hidden-label" th:text="#{op.config.search.hidden}"/>
+    <attr sel="#cfg-search-help" th:text="#{op.config.search.help}"/>
+    <attr sel="#cfg-search-save" th:text="#{op.config.search.save}"/>
     <!-- Embedded content: the operator's approved hosts, each switched on or off for this site's public pages. -->
     <attr sel="#cfg-embeds-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>

@@ -56,6 +56,10 @@ public class PluginAdminService {
     /** Per-entry decompression cap for an uploaded plugin archive — bounds a zip bomb while comfortably fitting a
      *  bundled library jar (default 128 MiB). Operator-gated, so the default is generous; override if needed. */
     private final long maxEntryBytes;
+    /** The most entries an uploaded plugin archive may hold: a plugin is a jar, its descriptor and a few files. */
+    static final int MAX_ARCHIVE_ENTRIES = 10_000;
+    /** The archive's whole unpacked size may be at most this many times the per-entry cap (default 1 GiB). */
+    static final int TOTAL_ENTRY_MULTIPLE = 8;
 
     /** This boot's contained failures and refused contributions per plugin; {@code null} outside a context. */
     private final ContributionGuard guard;
@@ -291,21 +295,8 @@ public class PluginAdminService {
         Path staging = createTempDir("runway-plugin-install");
         try {
             extractZip(zip, staging);
-            Path descriptorFile = findDescriptor(staging);
-            if (descriptorFile == null) {
-                throw new IllegalArgumentException("uploaded archive contains no " + DESCRIPTOR);
-            }
+            Path descriptorFile = checkedDescriptor(staging);
             PluginDescriptor descriptor = parse(descriptorFile);
-            descriptor.validate(); // throws with a precise reason on a bad id/version/requirement/realm
-            if (EssentialAllowlist.contains(descriptor.id())) {
-                // The essential exemptions (no linkage scan, no surface checks, cannot be disabled or uninstalled,
-                // fail-closed 503 when it fails) are claimed by id alone; an upload must never acquire them.
-                throw new IllegalArgumentException("plugin '" + descriptor.id() + "' is Runway's essential "
-                        + "security-floor plugin; it is delivered with each Runway release by the installer, never "
-                        + "uploaded from the console. To repair or replace it, copy seed/plugins/" + descriptor.id()
-                        + "/ from the Runway home over external/plugins/" + descriptor.id() + "/ (or re-run the "
-                        + "release's installer) and restart");
-            }
             Path contentRoot = descriptorFile.getParent();
             Path target = layout.pluginDir(descriptor.id()); // traversal-safe; id already validated safe
             mkdirs(target.getParent());
@@ -326,6 +317,43 @@ public class PluginAdminService {
         } finally {
             deleteRecursively(staging);
         }
+    }
+
+    /**
+     * The descriptor {@link #install} would install from {@code zip}, with every check {@code install} makes (a
+     * {@code plugin.yml}, a valid descriptor, not an essential plugin's id, no entry escaping the extraction root),
+     * changing nothing: the archive is extracted to a temporary folder that is deleted before this returns.
+     *
+     * @throws IllegalArgumentException as {@link #install}
+     */
+    public PluginDescriptor inspect(InputStream zip) {
+        Path staging = createTempDir("runway-plugin-inspect");
+        try {
+            extractZip(zip, staging);
+            return parse(checkedDescriptor(staging));
+        } finally {
+            deleteRecursively(staging);
+        }
+    }
+
+    /** The extracted archive's {@code plugin.yml}, checked as an install checks it. */
+    private Path checkedDescriptor(Path staging) {
+        Path descriptorFile = findDescriptor(staging);
+        if (descriptorFile == null) {
+            throw new IllegalArgumentException("uploaded archive contains no " + DESCRIPTOR);
+        }
+        PluginDescriptor descriptor = parse(descriptorFile);
+        descriptor.validate(); // throws with a precise reason on a bad id/version/requirement/realm
+        if (EssentialAllowlist.contains(descriptor.id())) {
+            // The essential exemptions (no linkage scan, no surface checks, cannot be disabled or uninstalled,
+            // fail-closed 503 when it fails) are claimed by id alone; an upload must never acquire them.
+            throw new IllegalArgumentException("plugin '" + descriptor.id() + "' is Runway's essential "
+                    + "security-floor plugin; it is delivered with each Runway release by the installer, never "
+                    + "uploaded from the console. To repair or replace it, copy seed/plugins/" + descriptor.id()
+                    + "/ from the Runway home over external/plugins/" + descriptor.id() + "/ (or re-run the "
+                    + "release's installer) and restart");
+        }
+        return descriptorFile;
     }
 
     /**
@@ -490,11 +518,23 @@ public class PluginAdminService {
 
     // ---- filesystem helpers (zip-slip-safe) -------------------------------------------------------------
 
+    /**
+     * Unpacks an uploaded archive under {@code destRoot}, refusing an entry that escapes it and bounding what the
+     * unpacking may write: each entry to {@code maxEntryBytes}, the whole archive to {@value #TOTAL_ENTRY_MULTIPLE}
+     * times that, and the count to {@value #MAX_ARCHIVE_ENTRIES} entries. A small upload of many highly compressed
+     * entries would otherwise fill the temporary folder, each entry staying under its own cap.
+     */
     private void extractZip(InputStream zip, Path destRoot) {
         Path normalizedRoot = destRoot.toAbsolutePath().normalize();
+        long budget = maxEntryBytes * TOTAL_ENTRY_MULTIPLE;
+        int entries = 0;
         try (ZipInputStream zin = new ZipInputStream(zip, StandardCharsets.UTF_8)) {
             ZipEntry entry;
             while ((entry = zin.getNextEntry()) != null) {
+                if (++entries > MAX_ARCHIVE_ENTRIES) {
+                    throw new IllegalArgumentException("the archive holds more than " + MAX_ARCHIVE_ENTRIES
+                            + " entries");
+                }
                 Path resolved = normalizedRoot.resolve(entry.getName()).normalize();
                 if (!resolved.startsWith(normalizedRoot)) {
                     throw new IllegalArgumentException("archive entry escapes the extraction root: " + entry.getName());
@@ -505,7 +545,18 @@ public class PluginAdminService {
                     Files.createDirectories(resolved.getParent());
                     // Bounded per-entry copy — a plain Files.copy would let a decompression bomb fill the disk.
                     try (OutputStream out = Files.newOutputStream(resolved)) {
-                        Zips.copyBounded(zin, out, maxEntryBytes);
+                        long cap = Math.min(maxEntryBytes, budget);
+                        try {
+                            budget -= Zips.copyBounded(zin, out, cap);
+                        } catch (IOException over) {
+                            // Only the cap's own refusal is the budget running out; a corrupt entry or a full disk
+                            // stays what it is.
+                            if (cap < maxEntryBytes && String.valueOf(over.getMessage()).contains("exceeds the")) {
+                                throw new IllegalArgumentException("the archive unpacks to more than "
+                                        + maxEntryBytes * TOTAL_ENTRY_MULTIPLE + " bytes");
+                            }
+                            throw over;
+                        }
                     }
                 }
                 zin.closeEntry();

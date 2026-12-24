@@ -39,7 +39,7 @@ public enum SettingType {
             return null;
         }
         return switch (this) {
-            case STRING, ENUM -> coerceScalar(def, value.trim());
+            case STRING, ENUM -> coerceScalar(def, requireOneLine(def, value.trim()));
             case TEXT -> value;
             case INT -> coerceInt(def, value.trim());
             case DECIMAL -> coerceDecimal(def, value.trim());
@@ -47,6 +47,20 @@ public enum SettingType {
             case LIST -> coerceList(value);
             case SECRET -> value; // the caller encrypts; coerce never stores a raw secret
         };
+    }
+
+    /**
+     * A one-line value holds no control character: a line break in a value that ends up in a header (a CSP source
+     * list, a host) or a log line would split it. A multi-line value is a {@link #TEXT}.
+     */
+    private static String requireOneLine(PluginSettingDef def, String value) {
+        for (int i = 0; i < value.length(); i++) {
+            if (Character.isISOControl(value.charAt(i))) {
+                throw new SettingValidationException(def.key(), "a one-line value may not contain a line break or "
+                        + "another control character", "op.config.invalid.controlChar", value);
+            }
+        }
+        return value;
     }
 
     private Object coerceScalar(PluginSettingDef def, String value) {

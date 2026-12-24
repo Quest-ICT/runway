@@ -138,7 +138,7 @@ public class ApiSitePermissionsController {
     }
 
     /** A new custom role. */
-    @Schema(description = "A new custom role.")
+    @Schema(name = "SiteRoleBody", description = "A new custom role.")
     public record RoleBody(
             @Schema(description = "1 to 64 letters, digits, `_` or `-`; not a reserved or existing role's name.")
             String name,
@@ -149,7 +149,8 @@ public class ApiSitePermissionsController {
     @PostMapping(BASE + "/roles")
     @Operation(summary = "Create a custom role", description = "Creates a role that carries no permission of its own "
             + "yet. Needs `MANAGE_ROLES`. Written to the site's audit log as `permissions.role-created`.")
-    @ApiResponse(responseCode = "201", description = "Created; the matrix after the change.")
+    @ApiResponse(responseCode = "201", description = "Created; the matrix after the change.", content = @Content(
+            mediaType = "application/json", schema = @Schema(implementation = PermissionsView.class)))
     @ApiResponse(responseCode = "422", description = "`permissions.invalid`: a malformed or taken name, or an unknown "
             + "role inherited.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))

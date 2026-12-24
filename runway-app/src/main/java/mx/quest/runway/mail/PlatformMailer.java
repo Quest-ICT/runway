@@ -99,7 +99,13 @@ public class PlatformMailer {
     MimeMessage build(PlatformSettings.Smtp smtp, String to, String subject, String body) throws MessagingException {
         MimeMessage msg = new MimeMessage(session(smtp));
         msg.setFrom(new InternetAddress(smtp.from()));
-        msg.setRecipients(Message.RecipientType.TO, InternetAddress.parse(to, false));
+        // One recipient: every mail the platform sends goes to one person, so a list ("a@x, b@y") or a group
+        // ("team: a@x, b@y;", one address that expands to several) is refused rather than sent to everyone on it.
+        InternetAddress[] recipients = InternetAddress.parse(to, false);
+        if (recipients.length != 1 || recipients[0].isGroup()) {
+            throw new jakarta.mail.internet.AddressException("one recipient address, not a list or a group", to);
+        }
+        msg.setRecipients(Message.RecipientType.TO, recipients);
         msg.setSubject(subject, StandardCharsets.UTF_8.name());
         msg.setText(body, StandardCharsets.UTF_8.name());
         return msg;

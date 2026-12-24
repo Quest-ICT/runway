@@ -10,7 +10,8 @@ import org.springframework.context.annotation.Configuration;
  * ({@link FilterOrder}): {@link FilterOrder#CORE_SITE_CONTEXT} resolves and binds the site first, then
  * {@link FilterOrder#CORE_SUSPENDED_SITE} short-circuits a suspended tenant, and
  * {@link FilterOrder#CORE_MAINTENANCE} short-circuits a tenant that put its own public site into maintenance
- * (while exempting the tenant admin realm) — all resolve-then-check, so the site is bound before it is read.
+ * (while exempting the tenant admin realm), with {@link FilterOrder#CORE_SEARCH_ENGINES} between the two keeping a site
+ * hidden from search engines out of their indexes — all resolve-then-check, so the site is bound before it is read.
  * All stay outer of the security chain ({@link FilterOrder#CORE_SECURITY}) so every realm/tenant-scoped
  * decision downstream sees a bound {@code SiteResolver.current()}.
  */
@@ -34,6 +35,16 @@ public class SiteWebConfig {
         registration.setOrder(FilterOrder.CORE_SUSPENDED_SITE);
         registration.addUrlPatterns("/*");
         registration.setName("suspendedSiteFilter");
+        return registration;
+    }
+
+    @Bean
+    public FilterRegistrationBean<SearchEnginesFilter> siteSearchEnginesFilterRegistration(SiteResolver resolver) {
+        FilterRegistrationBean<SearchEnginesFilter> registration =
+                new FilterRegistrationBean<>(new SearchEnginesFilter(resolver));
+        registration.setOrder(FilterOrder.CORE_SEARCH_ENGINES);
+        registration.addUrlPatterns("/*");
+        registration.setName("siteSearchEnginesFilter");
         return registration;
     }
 
