@@ -6,23 +6,33 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.Optional;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 import mx.quest.runway.api.ApiException;
 import mx.quest.runway.api.job.ApiJob;
 import mx.quest.runway.api.job.ApiJobStore;
 import mx.quest.runway.api.job.JobView;
+import mx.quest.runway.storage.AtomicFiles;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.Yaml;
 import mx.quest.runway.storage.YamlStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -46,9 +56,14 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li><b>In flight:</b> a retry while a synchronous call with the key is still running is
  *       {@code 409 idempotency.in-flight}; retry it after a moment.</li>
  *   <li><b>Server faults are not kept:</b> when the operation fails with a {@code 5xx}, the reservation is released,
- *       so a retry with the same key runs again. Refusals ({@code 4xx}) are kept like successes.</li>
- *   <li>Records live in {@code external/api-idempotency/} for {@link #RETENTION}, pruned at most once an hour when a
- *       key is used (the kernel schedules nothing by default).</li>
+ *       so a retry with the same key runs again. Refusals ({@code 4xx}) are kept like successes, except two kinds
+ *       that a retry may get past: a forbidden call ({@code auth.*}), and a refusal about an upload
+ *       ({@link #notStored}).</li>
+ *   <li><b>A token holds at most {@link #MAX_PER_TOKEN} records.</b> Past that, a new key is
+ *       {@code 429 idempotency.too-many-keys} with {@code Retry-After}; keys it already used still replay, and calls
+ *       without a key are not limited.</li>
+ *   <li>Records live in {@code external/api-idempotency/} for {@link #RETENTION}. A key's use starts a sweep of the
+ *       expired ones at most once an hour, on a thread of its own (the kernel schedules nothing by default).</li>
  * </ul>
  */
 @Component
@@ -59,6 +74,9 @@ public class IdempotencyService {
 
     /** How long a record is kept. */
     public static final Duration RETENTION = Duration.ofDays(7);
+
+    /** The most records one token may hold: over 6,000 keyed calls a day, every day. */
+    public static final int MAX_PER_TOKEN = 50_000;
 
     /** The allowed shape of a key. */
     public static final Pattern KEY = Pattern.compile("[A-Za-z0-9._:-]{8,128}");
@@ -76,12 +94,25 @@ public class IdempotencyService {
     private final Path directory;
     private final YamlStore yaml;
     private final ApiJobStore jobs;
-    private volatile long lastPrune = System.nanoTime() - java.util.concurrent.TimeUnit.HOURS.toNanos(2);
+    private final IdempotencyTally tally;
+    private final Executor background;
+    private final AtomicLong lastPrune = new AtomicLong(System.nanoTime() - TimeUnit.HOURS.toNanos(2));
+    private final AtomicBoolean pruning = new AtomicBoolean();
 
+    @Autowired
     public IdempotencyService(StorageLayout layout, YamlStore yaml, ApiJobStore jobs) {
+        this(layout, yaml, jobs, MAX_PER_TOKEN, Clock.systemUTC(),
+                sweep -> Thread.ofVirtual().name("idempotency-sweep").start(sweep));
+    }
+
+    /** For tests: another cap, clock, and thread for the sweep. */
+    IdempotencyService(StorageLayout layout, YamlStore yaml, ApiJobStore jobs, int maxPerToken, Clock clock,
+                       Executor background) {
         this.directory = layout.external().resolve("api-idempotency");
         this.yaml = yaml;
         this.jobs = jobs;
+        this.tally = new IdempotencyTally(directory.resolve("tally"), maxPerToken, clock);
+        this.background = background;
     }
 
     /**
@@ -104,12 +135,10 @@ public class IdempotencyService {
                     "An Idempotency-Key is 8 to 128 letters, digits, '.', '_', ':' or '-'; a random UUID is ideal.",
                     HEADER, java.util.Map.of());
         }
-        if (System.nanoTime() - lastPrune > java.util.concurrent.TimeUnit.HOURS.toNanos(1)) {
-            prune();
-        }
+        pruneIfDue();
         Path file = directory.resolve(sha256(tokenId + "|" + method + "|" + path + "|" + key) + ".yml");
         String requestHash = sha256(JSON.writeValueAsString(withoutSecrets(JSON.valueToTree(request))));
-        Optional<Entry> existing = reserve(file, requestHash);
+        Optional<Entry> existing = reserve(file, requestHash, tokenId);
         if (existing.isPresent()) {
             return replay(existing.get(), requestHash);
         }
@@ -122,11 +151,12 @@ public class IdempotencyService {
             }
         } catch (NotStored passing) {
             release(file); // a refusal about a state that changes (an upload not complete yet): retry can succeed
-            throw passing.refusal();
+            throw passing;
         } catch (ApiException refused) {
-            if (refused.status().is5xxServerError()) {
-                release(file);
+            if (refused.status().is5xxServerError() || refused.code().startsWith("auth.")) {
+                release(file); // a fault, or a caller without the permission: nothing ran, so nothing to replay
             } else {
+                tally.add(tokenId);
                 write(file, new Entry(requestHash, now(), Entry.DONE, refused.status().value(),
                         JSON.writeValueAsString(refused.toProblem(path)), null));
             }
@@ -135,6 +165,7 @@ public class IdempotencyService {
             release(file);
             throw fault;
         }
+        tally.add(tokenId);
         String jobId = answer.getBody() instanceof JobView job ? job.id() : null;
         write(file, new Entry(requestHash, now(), Entry.DONE, answer.getStatusCode().value(),
                 jobId == null ? JSON.writeValueAsString(answer.getBody()) : null, jobId));
@@ -144,7 +175,9 @@ public class IdempotencyService {
     /**
      * Marks a refusal raised inside {@link #run}'s operation as one about state that can change before a retry (an
      * upload not found or not complete yet): it is answered, but not kept under the key, so the same key retried once
-     * the state has changed runs the operation instead of replaying the refusal.
+     * the state has changed runs the operation instead of replaying the refusal. What is thrown is an
+     * {@link ApiException} with the refusal's own status, code and detail, so it is answered the same with a key,
+     * without one, and outside {@link #run}.
      */
     public static RuntimeException notStored(ApiException refusal) {
         return new NotStored(refusal);
@@ -159,20 +192,26 @@ public class IdempotencyService {
         }
     }
 
-    private static final class NotStored extends RuntimeException {
-        private final ApiException refusal;
+    private static final class NotStored extends ApiException {
 
         NotStored(ApiException refusal) {
-            super(refusal.getMessage(), refusal, false, false);
-            this.refusal = refusal;
-        }
-
-        ApiException refusal() {
-            return refusal;
+            super(refusal.status(), refusal.code(), refusal.getMessage(), refusal.field(), refusal.extra());
+            if (refusal.retryAfterSeconds() > 0) {
+                withRetryAfter(Duration.ofSeconds(refusal.retryAfterSeconds()));
+            }
+            initCause(refusal);
         }
     }
 
-    private Optional<Entry> reserve(Path file, String requestHash) {
+    private Optional<Entry> reserve(Path file, String requestHash, String tokenId) {
+        if (!Files.exists(file)) {
+            tally.full(tokenId).ifPresent(wait -> {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "idempotency.too-many-keys", "This token has used "
+                        + "as many Idempotency-Keys as the server keeps for one token (each is kept for "
+                        + RETENTION.toDays() + " days). Wait for the oldest to expire (Retry-After), or send the "
+                        + "call without a key.", HEADER, java.util.Map.of()).withRetryAfter(wait);
+            });
+        }
         try {
             Files.createDirectories(directory);
             Files.createFile(file);
@@ -213,23 +252,40 @@ public class IdempotencyService {
                 : mx.quest.runway.api.ApiPaths.APP) + "/jobs/" + job.id();
     }
 
-    /** Deletes records older than {@link #RETENTION}. Run at most once an hour, from {@link #run}. */
+    /** Starts {@link #prune} off this thread when the last one was over an hour ago; one caller wins. */
+    private void pruneIfDue() {
+        long last = lastPrune.get();
+        long now = System.nanoTime();
+        if (now - last > TimeUnit.HOURS.toNanos(1) && lastPrune.compareAndSet(last, now)) {
+            background.execute(this::prune);
+        }
+    }
+
+    /**
+     * Deletes records older than {@link #RETENTION}, by the time their file was last written, so none is opened. One
+     * sweep at a time on this node; another node sweeping the same folder does no harm (a file already gone is
+     * skipped). Also removes what a write cut short by a crash left behind.
+     */
     public void prune() {
-        lastPrune = System.nanoTime();
-        if (!Files.isDirectory(directory)) {
+        if (!Files.isDirectory(directory) || !pruning.compareAndSet(false, true)) {
             return;
         }
-        OffsetDateTime cutoff = OffsetDateTime.now().minus(RETENTION);
-        try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory, "*.yml")) {
+        Instant cutoff = Instant.now().minus(RETENTION);
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(directory, "*.{yml,tmp}")) {
             for (Path file : stream) {
-                Optional<Entry> entry = read(file);
-                if (entry.isEmpty() || entry.get().createdAt() == null
-                        || OffsetDateTime.parse(entry.get().createdAt()).isBefore(cutoff)) {
-                    Files.deleteIfExists(file);
+                try {
+                    if (Files.getLastModifiedTime(file).toInstant().isBefore(cutoff)) {
+                        Files.deleteIfExists(file);
+                    }
+                } catch (NoSuchFileException gone) {
+                    log.debug("already gone: {}", file);
                 }
             }
+            tally.prune();
         } catch (IOException | RuntimeException e) {
             log.warn("cannot prune idempotency records: {}", e.toString());
+        } finally {
+            pruning.set(false);
         }
     }
 
@@ -241,9 +297,10 @@ public class IdempotencyService {
         }
     }
 
+    /** Only the call that reserved {@code file} writes it, so it needs no per-file lock (and leaves none behind). */
     private void write(Path file, Entry entry) {
         try {
-            yaml.write(file, entry);
+            AtomicFiles.write(file, out -> Yaml.write(out, entry));
         } catch (IOException e) {
             throw new UncheckedIOException("cannot write an idempotency record", e);
         }
@@ -261,7 +318,7 @@ public class IdempotencyService {
         return OffsetDateTime.now().toString();
     }
 
-    private static String sha256(String value) {
+    static String sha256(String value) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(value.getBytes(StandardCharsets.UTF_8)));

@@ -63,6 +63,14 @@ class KernelEventOrderTest {
         assertEquals(List.of(), violations);
     }
 
+    /** The scan above sees only annotated methods, so it cannot notice this one losing its annotation. */
+    @Test
+    void theSiteRecordIsDroppedByAListenerAheadOfTheStores() throws Exception {
+        Method listener = mx.quest.runway.site.SiteStore.class.getMethod("onSiteChanged", SiteChangedEvent.class);
+        assertTrue(listener.isAnnotationPresent(EventListener.class));
+        assertEquals(KernelEventOrder.SITE_RECORD, listener.getAnnotation(Order.class).value());
+    }
+
     @Test
     void theBandsRunInnermostFirstAndPluginDispatchIsLast() {
         assertTrue(KernelEventOrder.SEED < KernelEventOrder.CAPTURE);

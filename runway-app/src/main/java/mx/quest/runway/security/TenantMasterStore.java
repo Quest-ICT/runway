@@ -58,7 +58,22 @@ public class TenantMasterStore {
     }
 
     /**
-     * Upserts a tenant-master identity.
+     * Changes the stored superadmin with {@code principalId} ({@link UserStore#update}: {@code change} sees the record
+     * as it is now, and nothing is written when it is gone), with {@link #save}'s login-name checks.
+     *
+     * @return the record now stored, or empty when no superadmin has this id
+     * @throws UsernameTakenException as {@link #save}
+     */
+    public Optional<User> update(String principalId, java.util.function.UnaryOperator<User> change) {
+        return users.update(file(), principalId, stored -> {
+            User next = change.apply(stored);
+            requireFreeOnItsSites(Optional.of(stored), next);
+            return next;
+        });
+    }
+
+    /**
+     * Stores a new tenant-master identity; to change one, use {@link #update}.
      *
      * <p>Login names are unique among the tenant superadmins ({@link UserStore#save}) and must not collide with a
      * user of any site the superadmin signs in to — both sign in on that site's one login form. So when the save
@@ -72,7 +87,12 @@ public class TenantMasterStore {
      */
     public void save(User master) {
         Objects.requireNonNull(master, "master");
-        Optional<User> previous = findByPrincipalId(master.principalId());
+        requireFreeOnItsSites(findByPrincipalId(master.principalId()), master);
+        users.save(file(), master);
+    }
+
+    /** Refuses a login name a user of a site {@code master} newly signs in to already has. */
+    private void requireFreeOnItsSites(Optional<User> previous, User master) {
         Set<String> toCheck = coveredSites(master);
         if (!UserStore.claimsNewName(previous, master)) {
             previous.map(this::coveredSites).ifPresent(toCheck::removeAll);
@@ -82,7 +102,6 @@ public class TenantMasterStore {
                 throw new UsernameTakenException(master.username());
             }
         }
-        users.save(file(), master);
     }
 
     /** The site ids {@code master} signs in to: its listed sites, or every site folder for {@code "*"}. */
@@ -114,6 +133,11 @@ public class TenantMasterStore {
     /** Removes a tenant-master identity. */
     public boolean delete(String principalId) {
         return users.delete(file(), principalId);
+    }
+
+    /** {@link #delete(String)}, provided {@code check} accepts the record as stored now (it refuses by throwing). */
+    public boolean delete(String principalId, java.util.function.Consumer<User> check) {
+        return users.delete(file(), principalId, check);
     }
 
     private Path file() {

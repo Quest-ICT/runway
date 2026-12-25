@@ -3,16 +3,18 @@ package mx.quest.runway.recovery;
 import jakarta.mail.MessagingException;
 import java.time.Duration;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.console.OperatorMessageSource;
 import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.log.SiteLogService;
 import mx.quest.runway.mail.PlatformMailer;
+import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.security.AppUserStore;
+import mx.quest.runway.security.RunwaySecurityProperties;
 import mx.quest.runway.security.SiteUserStore;
 import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.User;
@@ -70,19 +72,24 @@ public class PasswordRecoveryService {
     private final OperatorMessageSource messages;
     private final AppActivityLog activity; // nullable — the bare test form records nothing
     private final SiteLogService siteLog;  // nullable
+    private final PlatformSettingsStore platform; // nullable
+    private final RunwaySecurityProperties security; // nullable
 
     /** Bare form (unit tests): no audit sinks. */
     public PasswordRecoveryService(AppUserStore appUsers, SiteUserStore siteUsers, TenantMasterStore tenantMasters,
                                    RecoveryTokenStore tokens, PlatformMailer mailer, PasswordEncoder encoder,
                                    OperatorMessageSource messages) {
-        this(appUsers, siteUsers, tenantMasters, tokens, mailer, encoder, messages, null, null);
+        this(appUsers, siteUsers, tenantMasters, tokens, mailer, encoder, messages, null, null, null, null);
     }
 
     @Autowired
     public PasswordRecoveryService(AppUserStore appUsers, SiteUserStore siteUsers, TenantMasterStore tenantMasters,
                                    RecoveryTokenStore tokens, PlatformMailer mailer, PasswordEncoder encoder,
                                    OperatorMessageSource messages, AppActivityLog activity,
-                                   SiteLogService siteLog) {
+                                   SiteLogService siteLog, PlatformSettingsStore platform,
+                                   RunwaySecurityProperties security) {
+        this.platform = platform;
+        this.security = security;
         this.activity = activity;
         this.siteLog = siteLog;
         this.appUsers = appUsers;
@@ -157,8 +164,17 @@ public class PasswordRecoveryService {
         if (!user.enabled()) {
             return; // never send a link to a disabled account
         }
+        if (withheld(realm, user)) {
+            return;
+        }
         String token = tokens.issue(realm, siteId, user.principalId(), user.username(), TOKEN_TTL,
                 System.currentTimeMillis());
+        // Asked again once the grant exists: a change of the mail account marks itself first and then revokes every
+        // grant, so a link issued around that moment is either withheld here or revoked there.
+        if (withheld(realm, user)) {
+            tokens.consume(token, System.currentTimeMillis());
+            return;
+        }
         String link = linkFor.apply(token);
         long hours = TOKEN_TTL.toHours();
         String subject = messages.getMessage("recovery.email.subject", new Object[]{brand},
@@ -177,6 +193,29 @@ public class PasswordRecoveryService {
             log.warn("password-recovery link send failed for account '{}': {}", user.username(), e.toString());
             audit(realm, siteId, user.username(), "recovery.requested", "link not sent: mail failed");
         }
+    }
+
+    /**
+     * Whether this account gets no link by mail now: the application superadmin's, while the platform mail account was
+     * last changed by someone else and they have not confirmed it. Otherwise whoever may point platform mail at a
+     * server of theirs could have the platform's top account mailed to them. The way back meanwhile is
+     * {@code --reset-superadmin-password} on the server.
+     */
+    private boolean withheld(Realm realm, User user) {
+        if (realm != Realm.APPLICATION || platform == null || security == null
+                || !user.principalId().equals(security.getAppMasterId())) {
+            return false;
+        }
+        String changedBy = platform.get().mailChangedBy();
+        if (changedBy == null || changedBy.isBlank()) {
+            return false;
+        }
+        log.warn("no password-recovery link was sent to the application superadmin: '{}' changed the platform mail "
+                + "account and the superadmin has not confirmed it on Settings > Platform settings. Run Runway with "
+                + "--reset-superadmin-password on the server to set the password", changedBy);
+        audit(realm, null, user.username(), "recovery.requested",
+                "link not sent: the mail account awaits the superadmin's confirmation");
+        return true;
     }
 
     /** Records a recovery event to the realm's journal (app activity log / the site's audit log); best-effort. */
@@ -231,28 +270,25 @@ public class PasswordRecoveryService {
 
     private ResetOutcome apply(RecoveryToken grant, String newPassword) {
         String hash = encoder.encode(newPassword);
+        // Applied to the account as stored now, so one suspended or deleted since stays so.
+        UnaryOperator<User> change = user -> user.enabled() ? user.withPasswordHash(hash) : user;
         if (grant.realm() == Realm.APPLICATION) {
-            Optional<User> user = appUsers.findByPrincipalId(grant.principalId()).filter(User::enabled);
-            if (user.isEmpty()) {
+            if (!changed(appUsers.update(grant.principalId(), change), hash)) {
                 return ResetOutcome.ACCOUNT_UNAVAILABLE;
             }
-            appUsers.save(user.get().withPasswordHash(hash));
             log.info("password reset via recovery for APPLICATION account '{}'", grant.username());
             audit(Realm.APPLICATION, null, grant.username(), "recovery.completed", "password reset by email link");
             return ResetOutcome.OK;
         }
         // TENANT: a site sub-user first, else a tenant-superadmin assigned to the site.
         String siteId = grant.siteId();
-        Optional<User> subUser = byPrincipalId(siteUsers.list(siteId), grant.principalId());
-        if (subUser.isPresent()) {
-            siteUsers.save(siteId, subUser.get().withPasswordHash(hash));
+        if (changed(siteUsers.update(siteId, grant.principalId(), change), hash)) {
             log.info("password reset via recovery for TENANT sub-user '{}' of site '{}'", grant.username(), siteId);
             audit(Realm.TENANT, siteId, grant.username(), "recovery.completed", "password reset by email link");
             return ResetOutcome.OK;
         }
-        Optional<User> master = byPrincipalId(tenantMasters.assignedTo(siteId), grant.principalId());
-        if (master.isPresent()) {
-            tenantMasters.save(master.get().withPasswordHash(hash));
+        if (changed(tenantMasters.update(grant.principalId(),
+                user -> user.assignedTo(siteId) ? change.apply(user) : user), hash)) {
             log.info("password reset via recovery for tenant-superadmin '{}' (via site '{}')", grant.username(), siteId);
             audit(Realm.TENANT, siteId, grant.username(), "recovery.completed", "password reset by email link");
             return ResetOutcome.OK;
@@ -260,8 +296,9 @@ public class PasswordRecoveryService {
         return ResetOutcome.ACCOUNT_UNAVAILABLE;
     }
 
-    private static Optional<User> byPrincipalId(List<User> users, String principalId) {
-        return users.stream().filter(u -> u.principalId().equals(principalId) && u.enabled()).findFirst();
+    /** Whether the update stored {@code hash}: not for an unknown account, nor for one the change left as it was. */
+    private static boolean changed(Optional<User> stored, String hash) {
+        return stored.filter(user -> hash.equals(user.passwordHash())).isPresent();
     }
 
     private static boolean inScope(RecoveryToken token, Realm realm, String siteId) {

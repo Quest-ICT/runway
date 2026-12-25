@@ -687,9 +687,10 @@ other changes saved since the start, but they change nothing until the line is r
 
 Two keys do not follow this rule. **Password strength** (`runway.security.password-strength`): the value chosen
 on Settings → Platform settings wins over `application.yml`, environment variables and command-line arguments,
-and that field is never locked (§8.1). **The protection plugin's settings**: what its settings screen saves in
-`external/plugin-settings/protection.yml` wins over `external/application.yml`, and the form shows no lock; an
-environment variable or a command-line argument still wins over both.
+and that field is never locked (§8.1). **Plugin settings**, the protection plugin's among them: what
+their screen saves in `external/plugin-settings/<id>.yml` wins over `external/application.yml`, so a field whose value
+comes from that file is not locked; it says so. An environment variable or a command-line argument still wins over
+both, and locks the field (§11, *Application-level plugin settings*).
 
 **Keys.** The tables below list the most-used keys; anything not listed is left at its default. The
 complete `runway.*` inventory, with types and defaults, is in
@@ -752,7 +753,7 @@ from the configuration metadata shipped in the jar.
 | `management.endpoints.web.exposure.include` | `health, prometheus` | The only actuator endpoints served. Do not add others: everything under `/actuator/` is open to the superadmin and System admins without the console's CSRF protection, and an endpoint such as `heapdump` would hand out what the server holds in memory, secrets included. |
 | `management.endpoint.health.probes.enabled` | `true` | Adds `/actuator/health/liveness` and `/actuator/health/readiness` for a supervisor or load balancer. |
 | `management.endpoint.health.show-details` | `when-authorized` | The public health answer is only `UP`/`DOWN`; a signed-in operator also sees each check (e.g. the data folder's path). |
-| `logging.level.<logger>` | Boot's (`INFO`) | Raise one logger for diagnosis, e.g. `logging.level.mx.quest.runway.head: DEBUG`. Runway's own loggers are `runway.access` (one line per public request), `runway.protect` (edge rejections) and the `mx.quest.runway.*` packages. Set here, it applies after a restart (or set it for one run with `RUNWAY_OPTS=--logging.level.mx.quest.runway=DEBUG`). Easier: **Activity → Logs → Log levels** (`/__app/logs/levels`) changes a level at once and keeps it across restarts (in `platform.yml`); a level set here wins and shows locked there. **Default** on that screen puts a logger back to the level set here, or else its parent's; `ROOT` goes back to `logging.level.root`, or else `INFO`. Turn it back down afterwards: `DEBUG` on a busy server writes a lot, and on a library logger (`org.eclipse.jetty`, `org.springframework.web`) it can write request headers, a sign-in cookie or an API token included, to the server log. The screen (and the API) keeps `runway.access` at `INFO` or louder and `runway.protect` at `WARN` or louder (the levels they write at), also through a parent such as `runway`; `ROOT` cannot be turned `OFF`, and a `ROOT` quieter than `INFO` quiets the access log unless `runway.access` has a level of its own. At most 50 loggers keep a level. |
+| `logging.level.<logger>` | Boot's (`INFO`) | Raise one logger for diagnosis, e.g. `logging.level.mx.quest.runway.head: DEBUG`. Runway's own loggers are `runway.access` (one line per public request), `runway.protect` (edge rejections) and the `mx.quest.runway.*` packages. Set here, it applies after a restart (or set it for one run with `RUNWAY_OPTS=--logging.level.mx.quest.runway=DEBUG`). Easier: **Activity → Logs → Log levels** (`/__app/logs/levels`) changes a level at once and keeps it across restarts (in `platform.yml`); a level set here wins and shows locked there. **Default** on that screen puts a logger back to the level set here, or else its parent's; `ROOT` goes back to `logging.level.root`, or else `INFO`. Turn it back down afterwards: `DEBUG` on a busy server writes a lot, and on a library logger (`org.eclipse.jetty`, `org.springframework.web`) it can write request headers, a sign-in cookie or an API token included, to the server log, and what a request sends in its body. The admin API leaves the secrets of its own requests out of what `org.springframework.web` writes; a plugin's requests, and what other libraries log, may show them. The screen (and the API) keeps `runway.access` at `INFO` or louder and `runway.protect` at `WARN` or louder (the levels they write at), also through a parent such as `runway`; `ROOT` cannot be turned `OFF`, and a `ROOT` quieter than `INFO` quiets the access log unless `runway.access` has a level of its own. A quieter level already in `platform.yml` (kept from an earlier release, or written by hand) is not applied: at start the server uses the quietest level allowed, warns in the log, and the screen and the API show both, until the logger is set again or returned to **Default**. At most 50 loggers keep a level. |
 | `logging.file.name` / `logging.file.path` | _(unset)_ | Unset, everything goes to the console stream (journald under systemd). Setting either also writes a log file, rotated by Spring Boot; see Operations §3. |
 
 Plugin settings are **not** placed in `application.yml`: app-level plugin settings live in their own
@@ -818,7 +819,8 @@ it never travels in a per-site backup:
     server (host and port) and the scope stay the same, because the secret goes to the endpoint and the token minted
     from it goes to the mail server; an OAuth2 account where one of them changes is not saved until the secret is
     entered again. This way someone who may edit this screen, but does not know the secret, cannot have Runway send
-    it, or a token made from it, to a server of their choosing. The activity log's `platform.settings-changed` line names the settings each save
+    it, or a token made from it, to a server of their choosing. Moving the account also cancels the reset links already
+    sent and, unless the application superadmin does it, waits for their confirmation (§8.3). The activity log's `platform.settings-changed` line names the settings each save
     changed (never their values) and any secret it cleared.
   - **Otherwise the password cannot be removed from this form:** with the same server, a blank field keeps the
     stored one. To remove it, delete the `smtp:` block (or its `password:` line) from `external/platform.yml` and
@@ -1004,8 +1006,34 @@ link to that host would hand the sender the token. The address comes from what R
 **Who decides the console's link.** Without `runway.console.hosts`, whoever sets the default site's hosts or base URL
 decides where the platform accounts' reset links go. So only a platform administrator (the application master or a
 wildcard administrator) can edit the default site's hosts, even where `MANAGE_SITE_HOSTS` is delegated, and a
-restore made from the site's own console keeps the site's hosts and base URL (§10). Setting `runway.console.hosts`
+restore made from the site's own console keeps the site's hosts and base URL (§10). Choosing **which** site is the
+default decides it just as much, so an API token needs `MANAGE_TENANCIES` as well for that (since 1.5.1), whether through
+the platform settings, the default-site call or a demo installed as the default. Setting `runway.console.hosts`
 takes the default site out of it altogether.
+
+**Who decides a site's links.** A site's reset mails link to its base URL or, without one, its first host, so whoever
+sets those can receive the reset tokens of its superadmins and users. Since 1.5.1 only a platform administrator can
+change them, for any site: someone who holds only `MANAGE_SITE_HOSTS` still adds, removes and reorders the site's other
+hosts (§10). An API token that restores a site needs `MANAGE_TENANCIES` too to take a different base URL or first host
+from the backup, and a site created from a backup takes the backup's base URL only then.
+
+**Who decides where platform mail goes.** Every reset link travels through the platform mail account (§8.1), so
+whoever points it at a server of theirs can read them all. Since 1.5.1, a change of the account other than of its
+password or client secret (host, port, username, From address, TLS, sign-in method, OAuth2 endpoint, client ID or
+scope):
+
+- needs `SET_CREDENTIALS` as well as `CONFIGURE_PLATFORM` when an API token makes it;
+- cancels every reset link already sent;
+- made by anyone but the application superadmin in person, **stops reset links for the superadmin's own account**
+  until they confirm the account. **Settings → Platform settings** then shows a *Mail account to confirm* card that
+  names who changed it, with a **Confirm the account** button that only the superadmin sees: check the host, the
+  username and the From address, then press it. If the account changed again after the page was opened, nothing is
+  confirmed and the page says so. A token of the superadmin's counts as someone else. Everyone else's
+  links keep working meanwhile. If the superadmin cannot sign in to confirm, the way back is
+  `--reset-superadmin-password` on the server (§9).
+
+The activity log records the change (`platform.settings-changed`), the confirmation (`platform.mail-confirmed`) and a
+link held back (`recovery.requested`, *link not sent: the mail account awaits the superadmin's confirmation*).
 
 The address a link points at is logged at INFO when one is requested (`a link, if mailed, points at …`), and a
 request that finds no address is logged at WARN with the reason.
@@ -1227,6 +1255,9 @@ wildcard admin.
   release that changes a default is not pinned to the old one.
 - **A value that would stop the server is refused**: an invalid schedule (cron), duration, size, address range
   or language code, fewer request threads than the minimum, and every out-of-range number.
+- **Only what you change is checked.** A value stored by an older release that a newer check refuses (a `;` in a
+  Content-Security-Policy source list, say) stays in force until you change it, and does not stop you from saving
+  the rest of the page.
 - **Tokens** (health detail, metrics, reload) are stored encrypted and need `runway.security.secret-key`.
   A blank token field keeps the stored token: **blank-and-save does not remove a token.** To revoke a token,
   type a new one and save; the old one stops working after the restart. To remove it and go back to "no token",
@@ -1449,9 +1480,9 @@ System operator holds only what you grant to it (or to a custom role it has) on 
 
 | Permission | Opens |
 |---|---|
-| **View application dashboard** (`VIEW_APP_DASHBOARD`) | The dashboard's content at `/__app` — the site, user and plugin counts and the plugins' dashboard cards. Without it, signing in lands on a short page that points to the menu instead (never a "forbidden" page, since `/__app` is where sign-in goes). |
+| **View application dashboard** (`VIEW_APP_DASHBOARD`) | The dashboard's content at `/__app` — the site, user and plugin counts, how many sites are hidden from search engines, and the plugins' dashboard cards. Which sites are hidden is shown only to someone who may also list sites (`VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`). Without it, signing in lands on a short page that points to the menu instead (never a "forbidden" page, since `/__app` is where sign-in goes). |
 | **View tenancies** (`VIEW_TENANCIES`) | **Sites → Manage sites**, read-only: the sites, their hosts, superadmins and status — no create, edit, suspend, resume, delete, demo install or CAPTCHA rescue (those stay with the superadmin and System admins). |
-| **Manage site hosts** (`MANAGE_SITE_HOSTS`) | Editing a site's hosts (**§10**); it also opens the Sites list, where that editor lives. |
+| **Manage site hosts** (`MANAGE_SITE_HOSTS`) | Editing a site's hosts (**§10**), except where its own links point: its base URL or, without one, its first host. It also opens the Sites list, where that editor lives. |
 | **Manage site templates** (`MANAGE_STYLES`) | **Sites → Templates** (**§10.1**). |
 | **View bandwidth** (`VIEW_BANDWIDTH`) | **Activity → Bandwidth**. |
 | **View audit log** (`VIEW_AUDIT`) | **Activity → Logs** — the activity log (**§14**). |
@@ -1595,12 +1626,13 @@ the platform does not. Every API call needs a token, so nothing indexable comes 
 answers `404` for `/sitemap*.xml`, `/llms.txt` and `/indexnow-key.txt`. A search engine then refuses any IndexNow
 submission made for the site, because it cannot fetch the key. Use it for a staging or development copy of a public
 site, and for a site that is not ready to be found. The Sites list shows a **hidden from search engines** badge on
-such a site; the console's home has a **Hidden from search engines** card listing them, and the site's own console
-shows the badge on every screen and a card on its home. The change is written to the activity log as
-`site.search-engines-changed` (`<id> (hidden)`), or to the site's journal when its manager makes it. Through the
+such a site; the console's home has a **Hidden from search engines** card with how many there are and, for
+someone who may list sites, which ones; and the site's own console shows the badge on every screen and a card on its
+home. The change is written to the activity log as `site.search-engines-changed` (`<id> (hidden)`), or to the site's journal when its manager makes it. Through the
 admin API: `searchEngines` on `PATCH /__api/v1/app/sites/{siteId}`, or `PUT /__api/v1/sites/{siteId}/search-engines`
-with a site token holding `CONFIGURE_SITE`; the field is also in `GET …/sites/{siteId}`, the platform dashboard
-(`hiddenFromSearchEngines`) and the site's dashboard.
+with a site token holding `CONFIGURE_SITE`; the field is also in `GET …/sites/{siteId}`, the site's dashboard,
+and the platform dashboard gives the number (`hiddenFromSearchEnginesCount`) and, to a token that also holds
+`VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`, the ids (`hiddenFromSearchEngines`).
 
 It asks; it does not lock. The pages stay reachable to anyone who has the address. And under RFC 9309 a crawler
 that obeys the `Disallow` never fetches a page again, so it never reads the `noindex`: a page already indexed, or
@@ -1677,11 +1709,16 @@ accounts, disabled* (each one stays disabled until you enable it). Keeping the h
 safe choice for a backup taken on another server, such as a development one: the restored site then answers only
 where it did, and no account from elsewhere can sign in before you have looked at it. Since 1.5.0 it also asks about
 **Search engines**: *As in the backup* (preselected: the site comes back visible or hidden as the archive records it;
-an archive taken before 1.5.0 records nothing and brings it back visible) or *Keep this site's setting*. **Choose
+an archive taken before 1.5.0 records nothing and brings it back visible) or *Keep this site's setting* (preselected
+when the site is hidden now, since 1.5.1). **Choose
 *Keep* when you copy a site between servers**: a production backup restored onto a hidden staging copy would
 otherwise make the copy visible, and a staging backup restored onto production would hide production. The API's
 restore takes the same choice as `searchEngines: "from-backup" | "keep"` (absent is `from-backup`), and its dry run
-reports what the archive records and what the site will be (`searchEngines.archive`, `searchEngines.result`). A site
+reports what the site is, what the archive records and what the site will be (`searchEngines.before`, `.archive`,
+`.result`). A restore that makes a hidden site visible again says so, on the screen and in the report's `warnings`.
+What a restore keeps (hosts, suspension and maintenance, the search-engines setting) is the site's state at the moment
+the restored files replace the old ones, so a change made while a large backup was being unpacked is kept too. A backup
+whose `site.yml` is not a readable site record is refused, in the dry run as well, and changes nothing. A site
 created from a backup starts as the archive records it, unless you choose *Hidden from search engines* on the create
 form (`searchEngines: "hidden"` in the API body; `"from-backup"` or absent is the archive's): then it starts hidden,
 in the same write that creates it, so a staging copy of a public site is never indexable. **Create a site from a backup**
@@ -1699,9 +1736,10 @@ makes the site reachable only as the catch-all **default** (below). The change t
 request — no restart. Unlike the create/suspend/delete lifecycle actions (which are master-only), host
 editing is gated by the **grantable** `MANAGE_SITE_HOSTS` permission, so you can **delegate** it to an
 operator role or user on the **Permissions** screen (**§9.1**) without granting the full tenancy
-lifecycle. The application superadmin always has it. The **default site** is the exception: its hosts and base
-URL can be edited only by a platform administrator (the application master or a wildcard administrator), because
-without `runway.console.hosts` the console's password-reset links go to its address (§8.3).
+lifecycle. The application superadmin always has it. Two things stay with a platform administrator (the application
+master or a wildcard administrator), because password-reset links go there (§8.3): **where a site's links point**, that
+is its base URL or, without one, its first host; and everything about the **default site**'s hosts. The activity line
+(`site.hosts-updated`) records the hosts and the base URL the site has after the change.
 
 **The site's base URL.** The same dialog has a **Base URL** field (`baseUrl` in the site's `site.yml`): the origin
 every absolute link of the site is built on — canonical and alternate-language links, the sitemap, structured data
@@ -1902,6 +1940,15 @@ entry exceeds the per-entry limit of N bytes"* and nothing is installed. Raise i
 ships a file that big. In `application.yml`, `0` or a negative value refuses every package that holds a non-empty
 file.
 
+An upgrade replaces the plugin's folder whole and keeps its app-level settings and every site's data. The plugin
+stays **enabled or disabled as you had it**, whatever the package says: for a disabled one the message says so, and
+*Enable* plus a restart runs the new version. On a first install the package decides. If a change fails, the version
+that was installed stays; if the server stops in the middle of one, the next start puts that version back. While a change is being made, the plugins folder holds a `.installing/` folder; it is Runway's own, leave it
+alone. A row named `<id>.installing` with the badge **Malformed** is what an install left that was cut under release
+1.5.0 or earlier; Runway deletes it at the next start once the plugin itself is whole, and *Uninstall* removes it
+otherwise. If the server cannot write the plugins folder (a full disk, a folder owned by another user), the screen says
+which file and the installed version stays.
+
 A package whose `plugin.yml` says `id: protection` is
 **refused** (*"… essential security-floor plugin; it is delivered with each Runway release by the installer"*):
 the essential plugin is exempt from the plugin checks and cannot be disabled or removed from the console, and that
@@ -1917,7 +1964,14 @@ plugin, and a failure the plugin does not handle shows up on its row as **Failur
 
 **Enable / disable / uninstall.** Use the row actions. *Disable* parks a plugin (it stays on disk but
 won't load); *Enable* un-parks it; *Uninstall* removes its folder entirely. Each shows an
-"— restart to apply" message and needs a restart to take effect.
+"— restart to apply" message and needs a restart to take effect. *Disable* and *Uninstall* ask first and name the
+plugins that **require** this one: Runway does not refuse, but those are **Blocked** from the next restart.
+
+**Over the admin API** (§17) the same actions apply. Read `requiredBy` before a disable or an uninstall, for example
+with `dryRun=true`: it is the list the console's question shows. An install runs as a job that can wait for site jobs;
+until it ends, enabling, disabling, retrying or uninstalling that plugin, there or on the console, is refused
+(`409 plugin.install-pending`), and so is uploading it on the console, since the install would undo it. A plugin that
+was uninstalled and runs until the restart reads `present: false`, and uninstalling it again answers the same without doing anything.
 
 **The drift banner and status badges.** Because changes apply on restart, the screen shows a
 **restart-required** banner whenever the on-disk state differs from what is currently running. Each
@@ -1976,8 +2030,10 @@ plugin, Runway:
 
 The platform is therefore down only for the length of one failed start plus the relaunch. To try the plugin
 again, use **Retry** on its row (platform authority; journaled as `plugin.retried`) and restart: if it breaks
-the startup again it is quarantined again and the platform comes back without it. Installing a different build
-clears the quarantine by itself (the marker no longer matches the jars). A startup failure that cannot be pinned
+the startup again it is quarantined again and the platform comes back without it. A quarantined plugin that is also
+disabled keeps the *Disabled* badge and offers **Retry** too: without it, enabling the plugin would leave it Blocked.
+Installing a different build clears the quarantine by itself (another version, or other jars); installing the same
+build again does not. A startup failure that cannot be pinned
 on one plugin is an ordinary failed start (exit code 1, no marker) — a kernel fault is never hidden behind a
 plugin — and the essential plugin is never quarantined: it fails closed instead (below).
 
@@ -2001,7 +2057,18 @@ browser and CDN after the restart instead of being revalidated away as `304`. `s
 form tells you so. (Per-*site* plugin settings are a separate, tenant-realm concern, edited in the
 site console.)
 
-**What the settings file may hold.** A save writes every setting the plugin declares and nothing else, so a key
+**Plugin settings the server sets itself.** A key under `runway.plugin.<id>.` in `external/application.yml` applies
+while nothing is saved for it on the form. The form shows that value and where it is set, and saving the rest of the
+form leaves it there; change the field and what you save replaces it from the next restart. A key set by an
+environment variable or a command-line argument wins over the form: its field is locked. The API's read says the same
+in `source` and `overridden`, and `pendingRestart` lists only what a restart would change.
+
+**A stored value that a newer check refuses** (a tab in a one-line setting saved by an older release, say) stays in
+force and does not get in the way: a save checks only what it changes, so you can save the rest of the form, and a
+program can change another setting. The value is checked when you change it. The same holds for the site forms, the
+content widgets and Runway's own settings (§8.5).
+
+**What the settings file may hold.** A save writes the settings the plugin declares and nothing else, so a key
 you added to the file by hand that the plugin does not declare is **gone after the next save** of that form. When
 the server starts it reads only files named for an installed plugin (`<plugin id>.yml`), and from each only the keys
 under `runway.plugin.<id>.`; any other key is ignored with a `WARN` naming it. (These files rank above
@@ -2013,7 +2080,11 @@ A blank secret field keeps the stored secret, **except** when the plugin binds t
 other settings (`secretBoundTo`, e.g. an SMTP password to host, port and username) and one of them changed in
 the same save: then the stored secret is removed, the form asks for it again, and the log line and activity
 entry name the cleared key (never its value). This stops anyone who may edit a form but not read the secret
-from redirecting it to a server they control; it applies to per-site forms the same way.
+from redirecting it to a server they control; it applies to per-site forms and to the content widgets the same way.
+A secret the server itself sets (`application.yml`, an environment variable, a command-line argument) cannot be
+removed by a save, so while that secret is the one in use, a change of a setting it is bound to is **refused** (over
+the API, `409 settings.secret-on-server`): change the setting where the secret is set, or, for one in
+`application.yml`, enter a new secret in the same save.
 
 A plugin may lay its forms out in sections with a help line under each field, collapse rarely needed
 fields under **Advanced**, and hide fields until the switch they depend on is on (their values are kept).
@@ -2321,6 +2392,23 @@ policy for the whole server. A refill of 0 is refused (it would never let an add
 panel's values apply and the log says so at startup if those properties are still set. Who can open these:
 the master, a wildcard admin, or an operator granted **Configure protection** (`protection|settings`).
 
+**"At once" on a cluster** means on the node that takes the change. The other nodes look at the stored file every few
+seconds and take the change over then, with no restart: that holds for the Login protection panel, for manual blocks
+and for unblocking one, from the console or the admin API. A change always starts from the stored file, so a node
+never writes an old copy over another node's change. Automatic blocks, the rate limit's buckets, the lockout's counts
+and the list of ended blocks are each node's own.
+
+**One client, one address.** The protections compare addresses in one form, so it does not matter how an address is
+written: `2001:db8::7`, `2001:DB8:0::7` and `[2001:db8:0:0:0:0:0:7]` are the same, and so are `203.0.113.7` and
+`::ffff:203.0.113.7`. The lists, the answers and the activity log show the short form. For the rate limit, the
+auto-block and the login lockout an IPv6 client is its whole **`/64` network**, the smallest one a customer is given:
+otherwise a client could take a new address for every request. Several people behind one `/64` therefore share a
+bucket, as people behind one IPv4 address do. (Loopback, link-local and `64:ff9b` translated addresses are counted one
+by one. If a translator in front of the server maps IPv4 visitors into another IPv6 prefix, they would all share a few
+`/64`s: have it send `X-Forwarded-For` as a trusted proxy, §7.) A manual block of one IPv6 address blocks that
+address only; block its `/64` to block the customer. Lifting the block of one IPv6 address that has none of its own
+lifts the automatic block of its `/64`.
+
 **Rate limit and auto-block, in detail.** Each field's range and default is in
 [SETTINGS-REFERENCE.md](SETTINGS-REFERENCE.md) (essential protection plugin); this is how they work together. Every
 client address gets a bucket that holds `rate-limit.capacity` requests (default 120) and refills at
@@ -2330,7 +2418,9 @@ keep up 2 a second for as long as it likes. While `rate-limit.auto-block.enabled
 `429` is also counted: an address that collects `auto-block.breach-threshold` of them (default 60) within
 `auto-block.window-seconds` (default 60) is blocked for `auto-block.block-seconds` (default 900), and gets `429` with
 the remaining time in `Retry-After` until the block ends. Turned off, an address over the limit only ever gets `429`s
-and is never blocked automatically. Auto-blocks live in memory: they end on their own, and a restart clears them.
+and is never blocked automatically. Auto-blocks live in memory: they end on their own, and a restart clears them. At
+most 10,000 are in force at once; past that, a new one ends the one that would have ended soonest (that address is
+still rate-limited, and earns its block again if it goes on).
 
 These keys (all under `runway.plugin.protection.`) are read at startup, so a change applies after a restart; the form
 marks a saved value as pending until then. The form refuses a value outside its range. A value written into
@@ -2355,24 +2445,51 @@ save of the form removes it. Block an address on **DoS activity** instead.
 blocks it until you unblock it, at most a year). It refuses your own address (as the server sees it), a range that
 holds it, and any address on loopback or on the allowlist; a loopback or allowlisted address is never blocked, even
 inside a blocked range. Since 1.5.0 it also refuses a malformed address, a range that would cover every address alone
-or with the blocks in force, and a reason over 500 characters; at most 10,000 manual blocks (1,000 of them ranges)
-are in force at once (automatic blocks do not count, so an attack never leaves you unable to block its range). Without the `MANAGE_PROTECTION` permission (holding only the protection plugin's settings permission),
-a range wider than `/8` (IPv4) or `/16` (IPv6) is refused, and so is one that would bring the ranges in force to more
-than a sixteenth of an address family (sixteen `/8`s of IPv4). The admin API applies the same rules. A manual block applies at once and answers `403` with no
-`Retry-After`: there is no honest time to offer. **Unblock** on its row lifts it. Manual blocks are kept in
-`external/blocklist.yml` and survive a restart:
+or with the manual blocks in force, and a reason over 500 characters; at most 10,000 manual blocks (1,000 of them
+ranges) are in force at once (automatic blocks do not count, so an attack never leaves you unable to block its range).
+
+Without the `MANAGE_PROTECTION` permission (holding only the protection plugin's settings permission) two more rules
+keep a block from shutting out everybody:
+
+- a range wider than `/8` (IPv4) or `/32` (IPv6) is refused;
+- so is a range that would bring the ranges in force to more than a sixteenth of the IPv4 addresses (sixteen `/8`s),
+  or to more IPv6 addresses than a `/24` holds (256 ranges of `/32`, or the same in smaller ones). The IPv6 share is
+  that small because IPv6 visitors all come from a few regional pools, which a larger share would cover. Single
+  addresses, and the wider ranges that only a holder of `MANAGE_PROTECTION` can set, do not count; a range inside one
+  that counts adds nothing.
+
+A `/32` is what an internet provider normally gets, a `/48` a site and a `/64` one network, so an abuser of any size
+can be blocked under these rules. Until 1.5.0 the IPv6 limit was a `/16` and no share in practice; wider ranges
+blocked then stay in force. The admin API applies the same rules.
+
+A manual block applies at once and answers `403` with no `Retry-After`: there is no honest time to offer. It ends by
+itself when its time runs out, a range too. **Unblock** on its row lifts it. The list shows 200 blocks a page, those
+without an end first. Manual blocks are kept in `external/blocklist.yml` and survive a restart:
 
 ```yaml
 entries:
-  - ip: "203.0.113.7"          # an IP or a CIDR
+  - ip: "203.0.113.7"          # an IP or a CIDR, in any written form
     reason: "scraper"
     untilEpochSeconds: 0       # 0 = until unblocked; otherwise the Unix time (seconds) the block ends
 ```
 
-The file is read only at startup. Every manual block or unblock on the screen, and a manual block running out,
-rewrites it from what is in memory. So a hand edit needs a restart, and one made while the service runs is lost at
-the next such change. Entries
-whose end time has passed are dropped when the file is read. The screen also lists the busiest rate-limited addresses
+The file is read at startup, and again within seconds of a change, so a hand edit applies without a restart and the
+next block made on the screen keeps it. Every manual block or unblock rewrites the file. Entries whose end time has
+passed do nothing, and are dropped by the next rewrite; when one address is listed twice, the entry that lasts longest
+counts. To lift every block, save it with `entries: []`. Edit a copy and move it into place: the server may look while
+an editor is still writing, and a list cut short then counts as it stands until the next look (a file without any list
+lifts nothing).
+
+**If that file fails**, the blocks in force stay, and so does what you do next on this server:
+
+- *It is missing or malformed:* the next block or unblock writes a good one. What a malformed file held is kept first,
+  beside it, as `blocklist.yml.malformed-<UTC time>`; the log names it. Correct and merge it by hand, then delete it.
+- *It cannot be read or written* (permissions, a full disk): it is left as it is. A block or unblock still applies on
+  this server, and the screen says it could not be saved (the list shows *manual, not saved yet*, the admin API
+  `"unsaved": true`): other nodes do not know it and a restart would undo it. The server tries again every few seconds
+  and then keeps both, what the file holds and your changes. The log says what is wrong.
+
+The screen also lists the busiest rate-limited addresses
 and the blocks that ended since the last restart (the newest 100, in memory only).
 
 **The Login protection panel, field by field.** It governs the operator sign-in. The panel's first save creates
@@ -2381,21 +2498,27 @@ and the blocks that ended since the last restart (the newest 100, in memory only
 | Field | File key | Values | What it does |
 |---|---|---|---|
 | Enable the hidden honeypot field | `honeypotEnabled` | on (default) / off | Adds a hidden field a person never sees or fills. A sign-in that fills it is refused with the ordinary "Invalid username or password", so a bot cannot tell why, and it counts as a failed attempt. It also guards the **Forgot your password?** form (without counting toward the lockout there). |
-| Max attempts | `maxAttempts` | whole number; default 5 | Failed sign-ins from one address, within the window, that lock it. A wrong password, the honeypot and a failed CAPTCHA all count. |
-| Window (seconds) | `windowSeconds` | default 300 | How far back failures are counted. |
-| Lockout (seconds) | `lockoutSeconds` | default 900 | How long the address is then refused, even with the right password; the sign-in page comes back saying there were too many failed attempts from that network and to wait a few minutes. A successful sign-in clears the address's count. |
+| Max attempts | `maxAttempts` | 3 to 100; default 5 | Failed sign-ins from one address, within the window, that lock it. A wrong password, the honeypot and a failed CAPTCHA all count. |
+| Window (seconds) | `windowSeconds` | 10 to 86400 (a day); default 300 | How far back failures are counted. |
+| Lockout (seconds) | `lockoutSeconds` | 1 to 86400 (a day); default 900 | How long the address is then refused, even with the right password; the sign-in page comes back saying there were too many failed attempts from that network and to wait a few minutes. A successful sign-in clears the address's count. |
 | Require a CAPTCHA challenge | `captcha.enabled` | on / off (default) | Asks for a Google reCAPTCHA on the operator sign-in and on its **Forgot your password?** form. It is asked only when this is on **and** both keys are set; with a key blank it does nothing. |
 | Provider | `captcha.provider` | `recaptcha-v2` (default; the "I'm not a robot" box) / `recaptcha-v3` (invisible, scored) | Must match the type you registered the keys for. Any other value in the file (blank or a typo) is treated as `recaptcha-v2`. |
 | Site key (public) | `captcha.siteKey` | from the reCAPTCHA admin console | Put into the sign-in page. Register every host name you open the console on with the key, or the challenge cannot be solved there (§12.3). |
-| Secret key | `captcha.secretKey` | from the reCAPTCHA admin console; stored as `ENC(...)` | Used only on the server, to check the answer with Google. A blank field keeps the stored secret, so the panel cannot empty it: turn the CAPTCHA off instead. Saving a secret needs `runway.security.secret-key` (§8); without it the save is refused with a message and nothing changes. If the stored secret cannot be decrypted any more (that key was changed), the CAPTCHA counts as not configured and is not asked; the log warns. |
-| Score threshold (reCAPTCHA v3) | `captcha.scoreThreshold` | 0.0 to 1.0; default 0.5 | v3 only: a response scoring below it is refused. Higher is stricter. The field takes 0 to 1, and left empty it saves 0.5. The server does not check the range: a value above 1 written by hand refuses every v3 sign-in, and one below 0 refuses none for its score. |
+| Secret key | `captcha.secretKey` | from the reCAPTCHA admin console; stored as `ENC(...)` | Used only on the server, to check the answer with Google. A blank field keeps the stored secret, so the panel cannot empty it: turn the CAPTCHA off instead. Saving a new secret needs `runway.security.secret-key` (§8); without it the save is refused with a message and nothing changes. If the stored secret cannot be decrypted (that key is missing or was changed), the CAPTCHA counts as not configured and is not asked, the log warns, and the panel says no usable secret is stored. Every other change, turning the CAPTCHA off included, still works and leaves the stored secret as it is, so putting the right key back brings it back. |
+| Score threshold (reCAPTCHA v3) | `captcha.scoreThreshold` | 0.0 to 1.0; default 0.5 | v3 only: a response scoring below it is refused. Higher is stricter. The field takes 0 to 1, and left empty it saves 0.5; the panel and the admin API refuse any other value. The file is not checked: a value above 1 written by hand refuses every v3 sign-in, and one below 0 refuses none for its score. |
 
 If Max attempts, Window or Lockout is left empty on the panel, or is 0 or below in the file (set by hand), its
-default applies (5, 300 or 900). If Google cannot be reached, or
+default applies (5, 300 or 900). The panel and the admin API refuse a value outside its range (unless it is the one
+already in force). A value above the range in the file, or saved by an earlier release, works as the top of the range,
+and the log says so; one below it works as written. If Google cannot be reached, or
 answers with an error status, the challenge is let through and a warning is logged: a provider outage must not lock
-everyone out, and the honeypot and lockout still apply. The panel applies at once. Editing `protection-app.yml` by
-hand needs a restart (it is read at startup), and the next save on the panel replaces it; the break-glass in §12.3
-relies on exactly that.
+everyone out, and the honeypot and lockout still apply. The panel applies at once. A hand edit of
+`protection-app.yml` applies within seconds (a key left out has its default), and the next save on the panel starts
+from it. A malformed file changes nothing until a restart, which then falls back to the properties below. The next
+save repairs it, here and in a site's file: what it held, the stored secret included, is kept beside it as
+`<file name>.malformed-<UTC time>` for you to rescue and delete, and the log names it. (A site's backup carries that
+copy; a transfer copy does not.) A file that cannot be read at all, for its permissions say, is never written over:
+the save is refused, the log says why, and the server tries to read it again every few seconds.
 
 **The `runway.plugin.protection.login.*` properties seed a fresh install only.** Until the panel has been saved once,
 there is no `protection-app.yml`, and the operator sign-in uses these properties, read at startup:
@@ -2602,8 +2725,8 @@ which realm is affected — and neither loses the configured keys.
     enabled: false
   ```
 
-  then restart the service (`systemctl restart runway`). The app login stops enforcing CAPTCHA on the next boot;
-  sign in, correct the keys on the app protection panel, and re-enable it. Your provider and keys in that file are
+  The app login stops asking within seconds, with no restart (the log says so if the file cannot be read; then correct
+  it). Sign in, correct the keys on the app protection panel, and re-enable it. Your provider and keys in that file are
   untouched. (This is why it is worth verifying a new CAPTCHA site/secret pair against its provider **before**
   turning it on for the application login.)
 
@@ -2679,9 +2802,9 @@ leave the probe's address out of it, which is for real proxies only. Checking
 The two `runway.protect.*` keys are on **Settings → Server settings**, group **Protection logging** (or in
 `external/application.yml`, which wins), and apply after a restart. The form takes a window of 1 to 86400 seconds; a
 value of 0 or below set by hand works as 1 second. The rejection lines are written at `WARN`, so the logger's level is
-a second switch over the same lines: setting the `runway.protect` logger to `ERROR` (or `OFF`) silences them too,
-either on **Activity → Logs → Log levels** (at once, and kept across restarts) or with
-`logging.level.runway.protect: ERROR` in `external/application.yml` (after a restart). Prefer
+a second switch over the same lines: `logging.level.runway.protect: ERROR` (or `OFF`) in `external/application.yml`
+silences them too, after a restart. The console's Log levels screen and the API refuse a level that would (§8), and one
+stored by an older release is raised at start. Prefer
 `runway.protect.log-rejections: false` for that, so there is one place to look; leave the level alone otherwise, or
 the lines vanish while the setting still says they are written.
 
@@ -2948,7 +3071,7 @@ traffic and its managers' actions (see the Site manager guide, §3).
 | Roles and permissions (`/__app/permissions`) | `permissions.role-assigned` / `role-revoked` (a user's roles), `permissions.permission-granted` / `permission-revoked` (a user's direct grants), `permissions.role-permission-granted` / `role-permission-revoked` (a role's grants), `permissions.role-created` / `role-deleted`, `permissions.role-inherit-added` / `role-inherit-removed` |
 | Sites | `site.created`, `site.updated`, `site.quota-changed`, `site.storage-ceiling-changed`, `site.suspended`, `site.resumed`, `site.deleted`, `site.hosts-updated`, `site.captcha-disabled`, `site.search-engines-changed`, `demo.installed`, `platform.default-site-changed` |
 | Backups | `backup.saved`, `backup.downloaded`, `backup.deleted`, `site.restored`, `site.created-from-backup` |
-| Platform | `platform.settings-changed`, `platform.test-email`, `platform.restart`, `platform.kernel-settings-changed`, `platform.kernel-setting-adopted`, `platform.embed-host-saved`, `platform.embed-host-removed`, `platform.log-level-changed`, `platform.template-cache-cleared` |
+| Platform | `platform.settings-changed`, `platform.mail-confirmed` (the superadmin confirmed a mail account someone else changed), `platform.test-email`, `platform.restart`, `platform.kernel-settings-changed`, `platform.kernel-setting-adopted`, `platform.embed-host-saved`, `platform.embed-host-removed`, `platform.log-level-changed`, `platform.template-cache-cleared` |
 | Site templates | `site-template.created` / `imported` / `renamed` / `file-saved` / `file-reset` / `reset` / `deleted` |
 | Plugins | `plugin.installed`, `plugin.enabled`, `plugin.disabled`, `plugin.uninstalled`, `plugin.retried`, `plugin.settings-changed` |
 | Protection (the protection plugin) | `protection.settings-changed` (the names of the fields that changed), `protection.ip-blocked` (the address and how long), `protection.ip-unblocked` |
@@ -3188,7 +3311,13 @@ its default under it; a key you removed from `application.yml` to manage it in t
 addresses, a health, metrics or reload token, …) goes back into `application.yml` for as long as the older
 release runs. While on the older release, do not save **Settings → Platform settings**, delete the site that is
 the default site, or install a demo site that becomes the default: each rewrites `platform.yml` without the newer
-blocks. A template that reads a variable the older release does not provide fails with a `500` on every page of
+blocks. The same holds for a site's `site.yml`: any change to the site (its settings, hosts, base URL, maintenance,
+suspension, a restore) rewrites it without what the older release does not know. Under 1.4.1 or earlier that is the
+**hidden from search engines** setting: the site is served as visible there, and after such a change it is still
+visible when you roll forward. Note the hidden sites before the flip (the card on the console's home lists them), and
+hide them again afterwards if needed. **On a cluster**, upgrade every node before you use a setting the older release
+does not know, and do not edit sites while the nodes run different releases: an older node writes the record back
+without it. A template that reads a variable the older release does not provide fails with a `500` on every page of
 that site after the flip (the console keeps working; the log names the expression and the template); a release's
 upgrade notes name its new variables — edit the binding on the site's **Fragments** screen rather than restoring
 a site backup, which would also undo every page, user and setting changed since. To roll forward again: stop the
@@ -3293,8 +3422,8 @@ tenant-writable path (they already are, under `external/`):
 **The data folder is closed to other accounts.** Beyond the files above, `/opt/runway-data` holds every backup
 (each carries its site's users file: password hashes, recovery email addresses), the logs, and the files a restore
 lays down. The installer makes the folder
-`0750` and removes every permission for others below it, on each install and upgrade, and the service creates files
-`0640` and folders `0750` (`UMask=0027` in the unit, `umask 027` in `runway.sh`). A tool that must read the logs as
+`0750` and removes every permission for others below it, on each install and upgrade (another file system mounted
+below keeps its own modes: a share may have users of its own), and the service creates files `0640` and folders `0750` (`UMask=0027` in the unit, `umask 027` in `runway.sh`). A tool that must read the logs as
 another user (a log shipper, a monitoring agent) gets an ACL on the logs only, which keeps the backups closed to it:
 `sudo setfacl -m u:<user>:x /opt/runway-data` and `sudo setfacl -R -m u:<user>:rX -m d:u:<user>:rX /opt/runway-data/logs`.
 Adding it to the `runway` group works too, but it then reads every backup as well. Do not open the folder to others
@@ -3306,7 +3435,7 @@ Quick check that the whole data tree is owned by the service user and closed to 
 sudo chown -R runway:runway /opt/runway-data
 sudo find /opt/runway-data/external -maxdepth 1 -name '*.yml' -exec ls -l {} +
 stat -c '%a %U:%G' /opt/runway-data                        # 750 runway:runway
-sudo find /opt/runway-data -perm -o=r -not -type l | head  # prints nothing
+sudo find /opt/runway-data -xdev -perm -o=r -not -type l | head  # prints nothing, or the root of a mounted share
 systemctl show runway -p UMask                             # UMask=0027
 ```
 
@@ -3362,7 +3491,8 @@ same permissions, checks and audit lines apply; a program gets no back door. Its
 [API-STABILITY.md](API-STABILITY.md), and its full description, every operation, parameter and field, is the OpenAPI
 document `docs/api/openapi.json`, also served on the API listener at `GET /__api/v1/app/openapi.json` to platform
 tokens (a site token's client uses the shipped copy). The shipped copy describes the kernel's operations; a plugin
-that adds API operations (the protection plugin does) appears only in the served copy, while it runs.
+that adds API operations (the protection plugin does) appears only in the served copy, while it runs: its group there
+is **Protection**, a site's login protection included, so give a site's client that part of the served copy.
 
 **What the API covers in this release:**
 
@@ -3422,17 +3552,17 @@ table says "also", the operation needs its own permission as well.
 
 | Capability | What it lets a token do |
 |---|---|
-| `MANAGE_TENANCIES` | Change, suspend, resume and delete sites, set the default site's hosts (also with `MANAGE_SITE_HOSTS`, which alone sets any other site's), turn off a site's CAPTCHA, and manage any site's stored backups. |
+| `MANAGE_TENANCIES` | Change, suspend, resume and delete sites, turn off a site's CAPTCHA, and manage any site's stored backups. With `MANAGE_SITE_HOSTS`, also set the default site's hosts and where any site's links point (its base URL or, without one, its first host); `MANAGE_SITE_HOSTS` alone sets the other hosts. |
 | `CREATE_SITES` | Create sites, from a template, a demo or a backup. |
 | `MANAGE_TENANT_MASTERS` | Manage site superadmins: create, change, assign, unassign, enable, disable, delete. |
 | `MANAGE_APP_USERS` | Manage platform users, platform roles and each user's roles and permissions. |
-| `CONFIGURE_PLATFORM` | Platform and kernel settings, embed hosts, log levels, the default site, plugin settings, the template cache. |
+| `CONFIGURE_PLATFORM` | Platform and kernel settings, embed hosts, log levels, the default site, plugin settings, the template cache. Changing where platform mail goes also needs `SET_CREDENTIALS` (§8.3). |
 | `MANAGE_PLUGINS` | Install, enable, disable, remove and retry plugins. A plugin runs with the server's full rights, so this is full control. |
-| `MANAGE_PROTECTION` | Change the protection module's settings and blocks (served by that module). |
+| `MANAGE_PROTECTION` | The protection module's login protection (honeypot, lockout and CAPTCHA of the operator sign-in: `PATCH /app/protection`) and its blocks, those included that `protection\|settings` alone may not set: ranges wider than `/8` (IPv4) or `/32` (IPv6) and ranges that together pass the share in §12. The module's other settings (rate limit, auto-block, allowlist, remember this device) are plugin settings: they need `protection\|settings` or `CONFIGURE_PLATFORM`. |
 | `RESTART` | Restart the node. |
-| `RESTORE_SITES` | Restore any site from a backup. It replaces the site's content and, unless told to keep them, its users and permissions. |
+| `RESTORE_SITES` | Restore any site from a backup. It replaces the site's content and, unless told to keep them, its users and permissions. Taking a different base URL or first host from the backup also needs `MANAGE_TENANCIES`. |
 | `DOWNLOAD_FULL_BACKUPS` | Download any site's full archive, password hashes and encrypted secrets included. |
-| `SET_CREDENTIALS` | Also needed to set a password: creating a site (its superadmin), a platform user or a site superadmin, resetting a password, assigning a superadmin. An account it creates outlives the token. |
+| `SET_CREDENTIALS` | Also needed for what hands out a sign-in: creating a site (its superadmin), a platform user or a site superadmin, resetting a password, changing a recovery address, assigning a superadmin, and changing the platform mail account, which carries every password-reset link. An account it creates outlives the token. |
 | `RESTORE_SITE` | On a site token: restore its own site. |
 | `DOWNLOAD_FULL_BACKUP` | On a site token: download its own site's full archive. |
 | `MANAGE_ROLES` | On a site token: the site's custom roles and each user's roles and permissions, and the site's plugin settings. |
@@ -3447,8 +3577,13 @@ table says "also", the operation needs its own permission as well.
   **suspended**. The issuer or an administrator can **reactivate** it on the screen, checked against the issuer as
   they are then.
 - A token never manages tokens. Issuing, rotating, reactivating and revoking stay in the console.
-- A site token acts only on site users who hold nothing the token does not hold, hands out a role or permission only
-  when it holds every key involved, and cannot set its issuer's password.
+- A token acts only on users who hold nothing the token does not hold (a platform token on platform users, never on
+  the application superadmin; a site token on its site's users), hands out a role or permission only when it holds every
+  key involved, and cannot set its issuer's password.
+- A change of a **role** reaches everyone who holds it. So a token changes a role (gives it a permission or takes one
+  away, changes what it inherits, deletes it) only while every user who holds it, directly or through another role, is
+  one the token may act on; otherwise it gets `403 role.beyond-authority`, naming the user. A person in the console is
+  not bounded this way.
 - **Rotate** replaces the secret: the old string stops at once and the new one is shown once. **Revoke** ends the
   token for good. Deleting a site revokes its tokens, and a site created again under the same id never accepts
   them; restoring a site in place keeps them.
@@ -3458,15 +3593,23 @@ table says "also", the operation needs its own permission as well.
 - **Errors** are problem documents (`application/problem+json`) with a stable `code` and a sentence saying what to do
   next.
 - **Long operations** (storing a backup, a restore, a create-from-backup, a plugin install, a restart) answer `202`
-  with a job to poll at the `Location` it gives. A restart's job ends as soon as the restart is asked for; poll
-  `GET /__api/v1/app/about` until `startedAt` changes.
+  with a job to poll at the `Location` it gives. While a plugin's install waits or runs, other changes of that plugin
+  answer `409 plugin.install-pending` with the job to wait for. A restart's job ends as soon as the restart is asked
+  for; poll
+  `GET /__api/v1/app/about` until `startedAt` changes. A restart lets running jobs finish and starts nothing else but
+  the platform jobs accepted before it (a plugin install, say): from the moment it is accepted new jobs are refused
+  with `503 job.shutting-down`, and site jobs still queued end with `job.interrupted` once the server is back, having
+  changed nothing. Stopping the server any other way does the same, except that no queued job starts at all.
 - **Retries** are safe with an `Idempotency-Key` header: the same key answers with the same job or the same refusal,
   for 7 days. Every `POST` takes one except the upload-session calls (an upload resumes by its own id) and the ones
   that set a state: a plugin's enable, disable and retry; a user's or a site superadmin's suspend, resume, enable and
   disable; a site template's reset; a kernel setting's adopt; and blocking an address. Those ignore the header; sent
   again, they set the same state again, and a repeated block starts its period again. (A site's suspend, resume and
-  CAPTCHA switch-off take the key.) A refusal about an upload that is not complete yet is not kept under the key.
-- **Dry runs** (`?dryRun=true`) check everything and change nothing; a restore's dry run reads the archive and reports
+  CAPTCHA switch-off take the key.) A refusal about the upload itself (not found, not complete, or of the wrong kind)
+  and a missing permission are not kept under the key, so the same key works once that is put right. A token may hold
+  50,000 keys; past that a new one is refused with `429 idempotency.too-many-keys` until the oldest expire.
+- **Dry runs** (`?dryRun=true`) check everything that can be checked without acting and change nothing (only sending a
+  test message tells whether the mail server takes it); a restore's dry run reads the archive and reports
   the accounts, routing and plugin data it would bring.
 - **Uploads** (a backup to restore, a site template, a plugin) go in chunks through `/uploads`, each with its own cap
   (`runway.api.max-upload-bytes.*`, listed in SETTINGS-REFERENCE.md under *Admin API*); a JSON body is capped by
@@ -3493,8 +3636,9 @@ the header and list it as trusted (§7) so visitors and programs are counted apa
 ### What stays with people
 
 The first-run wizard, issuing and managing tokens, signing in and out, password recovery, a person's own account
-screen, the console language and the sign-in defences (CAPTCHA, "remember this device") are not in the API, by
-design. Form pages with no data of their own (a new-item form, the preview window, the console home pages) are not
+screen, the console language, answering a sign-in's CAPTCHA or "remember this device" question, and the application
+superadmin's confirmation of a mail account someone else changed (§8.3) are not in the API, by design. (The settings of
+the CAPTCHA and of "remember this device" are: `PATCH /app/protection` and the protection plugin's settings.) Form pages with no data of their own (a new-item form, the preview window, the console home pages) are not
 mirrored either: the API's reads serve their data.
 
 Operational troubleshooting lives in [OPERATIONS.md](OPERATIONS.md).

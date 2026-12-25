@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -11,7 +12,12 @@ import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
 import mx.quest.runway.crypto.SecretCipher;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.ops.Patch;
 import mx.quest.runway.security.ProtectionScope;
+import mx.quest.runway.spi.model.Realm;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
@@ -273,5 +279,326 @@ class ProtectionConfigStoreTest {
                 new ProtectionSettings.Captcha(false, "recaptcha-v2", "k", "", 0.5)));
         assertFalse(store.siteCaptchaEnabled("acme"), "captcha is already off");
         assertFalse(store.disableSiteCaptcha("acme"), "no change when captcha is already off");
+    }
+
+    // --- a stored secret this server cannot decrypt ---------------------------------------------------
+
+    /** The kernel's own cipher; {@code null} is a server without a key. */
+    private static SecretCipher kernelCipher(String key) {
+        mx.quest.runway.security.RunwaySecurityProperties security =
+                new mx.quest.runway.security.RunwaySecurityProperties();
+        security.setSecretKey(key);
+        return new mx.quest.runway.crypto.AesGcmSecretCipher(security);
+    }
+
+    private static final String KEY = "protection-store-test-key-0123456789abcdef";
+
+    private static ProtectionConfigStore store(StorageLayout layout, SecretCipher cipher) {
+        return new ProtectionConfigStore(new ProtectionProperties(), layout, new YamlStore(), cipher);
+    }
+
+    private static ProtectionOperations operations(ProtectionConfigStore store) {
+        return new ProtectionOperations(mock(OperationGuard.class), store, mock(IpBlocklist.class),
+                mock(TokenBucketRateLimiter.class), mock(mx.quest.runway.log.AppActivityLog.class),
+                mock(mx.quest.runway.log.SiteLogService.class));
+    }
+
+    private static final mx.quest.runway.ops.Caller OPERATOR = caller(Realm.APPLICATION, null);
+    private static final mx.quest.runway.ops.Caller SITE_MANAGER = caller(Realm.TENANT, "acme");
+
+    private static mx.quest.runway.ops.Caller caller(Realm realm, String siteId) {
+        return mx.quest.runway.ops.Caller.person(new mx.quest.runway.security.RunwayUserDetails(
+                new mx.quest.runway.security.User("p1", "p", "", "P", "", true, false, realm, java.util.Set.of(),
+                        List.of())), siteId);
+    }
+
+    private static ProtectionOperations.Change change(Patch<Boolean> honeypot, Patch<Boolean> captchaOn,
+                                                      Patch<String> secret) {
+        return new ProtectionOperations.Change(honeypot, Patch.keep(), Patch.keep(), Patch.keep(), captchaOn,
+                Patch.keep(), Patch.keep(), secret, Patch.keep());
+    }
+
+    private static String secretLine(Path file) throws IOException {
+        return Files.readAllLines(file).stream().filter(l -> l.contains("secretKey")).findFirst().orElseThrow();
+    }
+
+    /**
+     * On a server without the key, or with another one, the CAPTCHA counts as not configured, so nobody is asked
+     * what cannot be checked; every other change is saved, the CAPTCHA switched off included; the stored secret stays
+     * exactly as it is; and with the right key back it works again. For the platform and for a site.
+     */
+    @Test
+    void aSecretThatCannotBeDecryptedIsInactiveAndIsKeptByEveryOtherChange(@TempDir Path root) throws IOException {
+        for (String otherKey : new String[] {null, "another-key-entirely-0123456789abcdefgh"}) {
+            String what = otherKey == null ? "no key" : "another key";
+            StorageLayout layout = layout(root.resolve(what));
+            ProtectionSettings on = new ProtectionSettings(true, 5, 300, 900,
+                    new ProtectionSettings.Captcha(true, "recaptcha-v2", "site-key", "the-secret", 0.5));
+            store(layout, kernelCipher(KEY)).saveApp(on);
+            store(layout, kernelCipher(KEY)).savePerSite("acme", on);
+            Path appFile = layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE);
+            Path siteFile = layout.sitePluginConfigFile("acme", "protection");
+            String appSecret = secretLine(appFile);
+            String siteSecret = secretLine(siteFile);
+            assertTrue(appSecret.contains("ENC(") && siteSecret.contains("ENC("));
+
+            ProtectionConfigStore store = store(layout, kernelCipher(otherKey));
+            assertFalse(store.appSettings().captcha().active(), what + ": the operator sign-in asks nothing");
+            assertEquals("", store.appSettings().captcha().secretKey(), what);
+            assertFalse(store.perSiteSettings("acme").captcha().active(), what + ": nor does the site's");
+            ProtectionOperations operations = operations(store);
+            assertFalse(operations.app(OPERATOR).captcha().secretSet(), what);
+
+            operations.updateApp(OPERATOR, change(Patch.of(false), Patch.keep(), Patch.keep()), Mode.APPLY);
+            operations.updateApp(OPERATOR, change(Patch.keep(), Patch.of(false), Patch.of("")), Mode.APPLY);
+            operations.updateSite(SITE_MANAGER, "acme", change(Patch.of(false), Patch.of(false), Patch.of(null)),
+                    Mode.APPLY);
+            assertFalse(store.appSettings().honeypotEnabled(), what);
+            assertFalse(store.appSettings().captcha().enabled(), what + ": the CAPTCHA can be switched off");
+            assertFalse(store.siteCaptchaEnabled("acme"), what);
+            assertEquals(appSecret, secretLine(appFile), what + ": the platform's stored secret is untouched");
+            assertEquals(siteSecret, secretLine(siteFile), what + ": and the site's");
+
+            ProtectionConfigStore restored = store(layout, kernelCipher(KEY));
+            assertEquals("the-secret", restored.appSettings().captcha().secretKey(), what);
+            assertEquals("the-secret", restored.perSiteSettings("acme").captcha().secretKey(), what);
+        }
+    }
+
+    @Test
+    void aNewSecretStillNeedsAKeyAndReplacesOneThatCannotBeDecrypted(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        store(layout, kernelCipher(KEY)).saveApp(new ProtectionSettings(true, 5, 300, 900,
+                new ProtectionSettings.Captcha(true, "recaptcha-v2", "site-key", "old", 0.5)));
+        ProtectionOperations.Change newSecret = change(Patch.keep(), Patch.keep(), Patch.of("new"));
+        ProtectionOperations keyless = operations(store(layout, kernelCipher(null)));
+        assertEquals("settings.no-secret-key", assertThrows(OperationException.class,
+                () -> keyless.updateApp(OPERATOR, newSecret, Mode.APPLY)).code());
+
+        String other = "another-key-entirely-0123456789abcdefgh";
+        ProtectionConfigStore changed = store(layout, kernelCipher(other));
+        operations(changed).updateApp(OPERATOR, newSecret, Mode.APPLY);
+        assertTrue(changed.appSettings().captcha().active());
+        assertEquals("new", store(layout, kernelCipher(other)).appSettings().captcha().secretKey());
+    }
+
+    /** A decryptable secret is not re-encrypted by an unrelated change, and one written in the clear is encrypted. */
+    @Test
+    void anUnrelatedChangeWritesTheStoredSecretBackAsItIs(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        Path file = layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "captcha: { enabled: true, siteKey: k, secretKey: by-hand }\n");
+        ProtectionConfigStore store = store(layout, kernelCipher(KEY));
+        assertTrue(store.appSettings().captcha().active());
+        store.updateApp(s -> s);
+        String encrypted = secretLine(file);
+        assertTrue(encrypted.contains("ENC("), encrypted);
+        store.updateApp(s -> s);
+        assertEquals(encrypted, secretLine(file), "a fresh encryption would differ");
+        assertEquals("by-hand", store.appSettings().captcha().secretKey());
+    }
+
+    // --- lockout values that no change would accept ---------------------------------------------------
+
+    @Test
+    void aStoredLockoutAboveItsRangeIsBroughtDownAndOneBelowKeepsWorking(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        Path file = layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "maxAttempts: 2147483647\nwindowSeconds: 2147483647\nlockoutSeconds: 2147483647\n");
+        ProtectionConfigStore store = store(layout, fakeCipher());
+        assertEquals(List.of(100, 86_400, 86_400), lockout(store.appSettings()));
+        operations(store).updateApp(OPERATOR, change(Patch.of(false), Patch.keep(), Patch.keep()), Mode.APPLY);
+        assertTrue(Files.readString(file).contains("maxAttempts: 100"), "and saved so by the next change");
+
+        Files.writeString(file, "maxAttempts: 1\nwindowSeconds: 5\n");
+        ProtectionConfigStore strict = store(layout, fakeCipher());
+        assertEquals(List.of(1, 5, 900), lockout(strict.appSettings()));
+        // A console save names every field, so the value in force must pass; another one below the range must not.
+        ProtectionOperations operations = operations(strict);
+        ProtectionOperations.Change same = new ProtectionOperations.Change(Patch.of(false), Patch.of(1), Patch.of(5),
+                Patch.of(900), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep());
+        assertEquals(1, operations.updateApp(OPERATOR, same, Mode.APPLY).maxAttempts());
+        ProtectionOperations.Change two = new ProtectionOperations.Change(Patch.keep(), Patch.of(2), Patch.keep(),
+                Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep());
+        assertEquals("protection.invalid-lockout", assertThrows(OperationException.class,
+                () -> operations.updateApp(OPERATOR, two, Mode.APPLY)).code());
+
+        ProtectionProperties properties = new ProtectionProperties();
+        properties.getLogin().setLockoutSeconds(Long.MAX_VALUE);
+        assertEquals(86_400, new ProtectionConfigStore(properties, layout(root.resolve("fresh")), new YamlStore(),
+                fakeCipher()).appSettings().lockoutSeconds(), "from the properties too");
+    }
+
+    private static List<Integer> lockout(ProtectionSettings s) {
+        return List.of(s.maxAttempts(), s.windowSeconds(), s.lockoutSeconds());
+    }
+
+    // --- two nodes over one folder --------------------------------------------------------------------
+
+    @Test
+    void aChangeOnOneNodeKeepsAnotherNodesAndReachesItWithinSeconds(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        long[] nanos = {0};
+        ProtectionConfigStore a = new ProtectionConfigStore(new ProtectionProperties(), layout, new YamlStore(),
+                fakeCipher(), () -> nanos[0]);
+        ProtectionConfigStore b = new ProtectionConfigStore(new ProtectionProperties(), layout, new YamlStore(),
+                fakeCipher(), () -> nanos[0]);
+        a.updateApp(s -> new ProtectionSettings(s.honeypotEnabled(), s.maxAttempts(), s.windowSeconds(),
+                s.lockoutSeconds(), new ProtectionSettings.Captcha(true, "recaptcha-v2", "k", "s", 0.5)));
+        assertFalse(b.appSettings().captcha().enabled(), "b has not looked yet");
+        operations(b).updateApp(OPERATOR, change(Patch.of(false), Patch.keep(), Patch.keep()), Mode.APPLY);
+
+        ProtectionSettings stored = store(layout, fakeCipher()).appSettings();
+        assertTrue(stored.captcha().active(), "a's change is still in the file");
+        assertFalse(stored.honeypotEnabled(), "with b's");
+        assertTrue(b.appSettings().captcha().active(), "b took it over as the base of its own");
+        assertTrue(a.appSettings().honeypotEnabled(), "a has not looked yet");
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertFalse(a.appSettings().honeypotEnabled());
+
+        Files.writeString(layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE), "captcha: [[[");
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertTrue(a.appSettings().captcha().active(), "a broken file changes nothing");
+        Files.delete(layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE));
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertTrue(a.appSettings().captcha().active(), "nor does a missing one");
+    }
+
+    // --- a file that is malformed, and one that cannot be read ----------------------------------------
+
+    private static List<Path> setAside(Path file) throws IOException {
+        try (var files = Files.list(file.getParent())) {
+            return files.filter(f -> YamlStore.isSetAside(f.getFileName().toString())).toList();
+        }
+    }
+
+    /**
+     * A malformed file, the platform's or a site's, is repaired by the next save, which only an administrator
+     * without access to the server's files can do; what it held, a secret included, is kept beside it, and the log
+     * says so without showing the content.
+     */
+    @Test
+    void aSaveRepairsAMalformedFileAndKeepsWhatItHeld(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        Path appFile = layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE);
+        Path siteFile = layout.sitePluginConfigFile("acme", "protection");
+        String malformed = "honeypotEnabled: true\ncaptcha:\n  secretKey: \"rescue-me\n";
+        for (Path file : List.of(appFile, siteFile)) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, malformed);
+        }
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ProtectionConfigStore.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> log =
+                new ch.qos.logback.core.read.ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        try {
+            ProtectionConfigStore store = store(layout, kernelCipher(KEY));
+            ProtectionOperations operations = operations(store);
+            operations.updateApp(OPERATOR, change(Patch.of(false), Patch.keep(), Patch.keep()), Mode.APPLY);
+            operations.updateSite(SITE_MANAGER, "acme", change(Patch.of(false), Patch.keep(), Patch.keep()),
+                    Mode.APPLY);
+        } finally {
+            logger.detachAppender(log);
+        }
+        ProtectionConfigStore restarted = store(layout, kernelCipher(KEY));
+        assertFalse(restarted.appSettings().honeypotEnabled());
+        assertFalse(restarted.perSiteSettings("acme").honeypotEnabled());
+        for (Path file : List.of(appFile, siteFile)) {
+            assertEquals(1, setAside(file).size(), file.toString());
+            Path kept = setAside(file).get(0);
+            assertEquals(malformed, Files.readString(kept));
+            assertTrue(log.list.stream().anyMatch(e -> e.getFormattedMessage().contains(file.toString())
+                    && e.getFormattedMessage().contains(kept.getFileName().toString())), "the log says where");
+        }
+        assertTrue(log.list.stream().noneMatch(e -> e.getFormattedMessage().contains("rescue-me")),
+                () -> "the log must not show a secret: " + log.list);
+    }
+
+    /** A file that cannot be read is refused, not replaced, with its name in the log; and it is tried again. */
+    @Test
+    void aSaveIsRefusedOverAFileThatCannotBeRead(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        ProtectionSettings saved = new ProtectionSettings(false, 7, 300, 900,
+                new ProtectionSettings.Captcha(true, "recaptcha-v2", "k", "the-secret", 0.5));
+        store(layout, fakeCipher()).saveApp(saved);
+        store(layout, fakeCipher()).savePerSite("acme", saved);
+        Path appFile = layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE);
+        Path siteFile = layout.sitePluginConfigFile("acme", "protection");
+        List<String> before = List.of(Files.readString(appFile), Files.readString(siteFile));
+
+        boolean[] fails = {true};
+        long[] nanos = {0};
+        YamlStore yaml = org.mockito.Mockito.spy(new YamlStore());
+        org.mockito.Mockito.doAnswer(call -> {
+            if (fails[0]) {
+                throw new java.nio.file.AccessDeniedException(call.getArgument(0).toString());
+            }
+            return call.callRealMethod();
+        }).when(yaml).read(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any());
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(ProtectionConfigStore.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> log =
+                new ch.qos.logback.core.read.ListAppender<>();
+        log.start();
+        logger.addAppender(log);
+        ProtectionConfigStore store;
+        try {
+            store = new ProtectionConfigStore(new ProtectionProperties(), layout, yaml, fakeCipher(), () -> nanos[0]);
+            ProtectionOperations operations = operations(store);
+            ProtectionOperations.Change off = change(Patch.of(true), Patch.keep(), Patch.keep());
+            assertEquals("protection.save-failed", assertThrows(OperationException.class,
+                    () -> operations.updateApp(OPERATOR, off, Mode.APPLY)).code());
+            assertEquals("protection.save-failed", assertThrows(OperationException.class,
+                    () -> operations.updateSite(SITE_MANAGER, "acme", off, Mode.APPLY)).code());
+        } finally {
+            logger.detachAppender(log);
+        }
+        for (Path file : List.of(appFile, siteFile)) {
+            assertTrue(log.list.stream().anyMatch(e -> e.getFormattedMessage().startsWith("could not save")
+                    && e.getFormattedMessage().contains(file.toString())
+                    && e.getFormattedMessage().contains("AccessDenied")), "the log says why: " + file);
+            assertTrue(setAside(file).isEmpty());
+        }
+        assertEquals(before, List.of(Files.readString(appFile), Files.readString(siteFile)));
+
+        assertEquals(5, store.appSettings().maxAttempts(), "started without the file");
+        ProtectionConfigStore untouched = new ProtectionConfigStore(new ProtectionProperties(), layout, yaml,
+                fakeCipher(), () -> nanos[0]);
+        fails[0] = false;
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertEquals(7, store.appSettings().maxAttempts(), "read once it can be, though it did not change");
+        assertEquals(7, untouched.appSettings().maxAttempts(), "also where nobody tried to save");
+        fails[0] = true;
+        Files.setLastModifiedTime(appFile, java.nio.file.attribute.FileTime.fromMillis(1));
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertEquals(7, store.appSettings().maxAttempts());
+        Files.writeString(appFile, "maxAttempts: 9\n");
+        Files.setLastModifiedTime(appFile, java.nio.file.attribute.FileTime.fromMillis(2));
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertEquals(7, store.appSettings().maxAttempts(), "still unreadable");
+        fails[0] = false;
+        nanos[0] += FileWatch.INTERVAL_SECONDS * 1_000_000_000L;
+        assertEquals(9, store.appSettings().maxAttempts(), "and again while running");
+    }
+
+    /** What a hand-written file leaves out has its documented default: the honeypot on, the score 0.5. */
+    @Test
+    void aFieldAFileLeavesOutHasItsDefault(@TempDir Path root) throws IOException {
+        StorageLayout layout = layout(root);
+        Path appFile = layout.pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE);
+        Path siteFile = layout.sitePluginConfigFile("acme", "protection");
+        for (Path file : List.of(appFile, siteFile)) {
+            Files.createDirectories(file.getParent());
+            Files.writeString(file, "captcha:\n  siteKey: k\n");
+        }
+        ProtectionConfigStore store = store(layout, fakeCipher());
+        ProtectionSettings expected = new ProtectionSettings(true, 5, 300, 900,
+                new ProtectionSettings.Captcha(false, "recaptcha-v2", "k", "", 0.5));
+        assertEquals(expected, store.appSettings());
+        assertEquals(expected, store.perSiteSettings("acme"));
     }
 }

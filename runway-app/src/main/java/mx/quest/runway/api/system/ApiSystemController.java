@@ -65,9 +65,10 @@ public class ApiSystemController {
 
     @GetMapping(ApiPaths.APP + "/health")
     @Operation(summary = "Report the platform's health", description = "Returns the overall status (`UP`, "
-            + "`DEGRADED` or `DOWN`), the data directory's state, whether every essential plugin loaded, the sites "
-            + "whose role store is quarantined and, for a token holding `VIEW_TENANCIES`, each site's health as its "
-            + "`/__health` probe reports it (`sites` is `null` otherwise). Any platform token may read it. Changes "
+            + "`DEGRADED` or `DOWN`), the data directory's state, whether every essential plugin loaded, how many "
+            + "sites have their role store quarantined (and which, for a token that may list sites) and, for a token "
+            + "holding `VIEW_TENANCIES`, each site's health as its `/__health` probe reports it (`sites` is `null` "
+            + "otherwise). Any platform token may read it. Changes "
             + "nothing.")
     @ApiResponse(responseCode = "200", description = "The health report.")
     public SystemOperations.Health health(Authentication authentication) {
@@ -76,8 +77,9 @@ public class ApiSystemController {
 
     @GetMapping(ApiPaths.APP + "/dashboard")
     @Operation(summary = "Read the platform dashboard", description = "Returns the console dashboard's counts "
-            + "(sites, platform users, running plugins) and the plugin cards this token may see, by plugin and "
-            + "template. Needs `VIEW_APP_DASHBOARD`. Changes nothing.")
+            + "(sites, platform users, running plugins, sites hidden from search engines) and the plugin cards this "
+            + "token may see, by plugin and template. Needs `VIEW_APP_DASHBOARD`; the ids of the hidden sites also "
+            + "need `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`. Changes nothing.")
     @ApiResponse(responseCode = "200", description = "The dashboard.")
     @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(
             mediaType = ApiProblem.MEDIA_TYPE, schema = @Schema(implementation = ApiProblem.class)))
@@ -115,9 +117,11 @@ public class ApiSystemController {
     @PostMapping(ApiPaths.APP + "/restart")
     @Operation(summary = "Restart the node", description = "Restarts the node that serves the call, to apply what "
             + "only a start reads: plugin installs, upgrades and removals, and kernel settings saved as pending "
-            + "(`GET /__api/v1/app/about` lists them under `restart`). Runs as a job on the platform lane, so it waits "
-            + "for running site jobs and they finish first. The job ends `succeeded` as soon as the restart is asked "
-            + "for; the process then closes gracefully and the service manager starts it again (without a supervisor "
+            + "(`GET /__api/v1/app/about` lists them under `restart`). Runs as a job on the platform lane: running "
+            + "jobs and platform jobs accepted earlier finish first. From the moment this answers `202`, other new "
+            + "jobs are refused (`503 job.shutting-down`) and site jobs still queued do not start: they end "
+            + "`failed` with `job.interrupted` after the restart, having changed nothing. The job ends `succeeded` "
+            + "as soon as the restart is asked for; the process then closes gracefully and the service manager starts it again (without a supervisor "
             + "it only stops). While it is down every call fails to connect: poll `GET /__api/v1/app/about` until "
             + "`startedAt` differs from the value in the job's report. On a cluster it restarts this node only. Needs "
             + "`RESTART`. Written to the platform activity log as `platform.restart`. With `dryRun=true` it checks "
@@ -129,6 +133,9 @@ public class ApiSystemController {
             mediaType = "application/json", schema = @Schema(implementation = SystemOperations.RestartRequested.class)))
     @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(
             mediaType = ApiProblem.MEDIA_TYPE, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`job.shutting-down`: the node is already stopping or about to "
+            + "restart.", content = @Content(mediaType = ApiProblem.MEDIA_TYPE,
+            schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> restart(
             @Parameter(description = "`true` to check without restarting.") @RequestParam(required = false)
             Boolean dryRun,
@@ -146,9 +153,8 @@ public class ApiSystemController {
         echo.put("dryRun", false);
         return idempotency.run(caller.principal().tokenId(), "POST", RequestPaths.normalized(request),
                 idempotencyKey, echo, () -> {
-                    ApiJob job = jobs.submit("platform.restart", "platform", null, caller.principal().tokenId(),
-                            Permissions.RESTART.key(), ApiJobScheduler.Lane.PLATFORM,
-                            id -> map(system.restart(caller, Mode.APPLY)));
+                    ApiJob job = jobs.submitRestart("platform.restart", caller.principal().tokenId(),
+                            Permissions.RESTART.key(), id -> map(system.restart(caller, Mode.APPLY)));
                     return ResponseEntity.status(HttpStatus.ACCEPTED)
                             .header(HttpHeaders.LOCATION, IdempotencyService.jobLocation(job)).body(JobView.of(job));
                 });

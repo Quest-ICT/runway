@@ -12,11 +12,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Stream;
 import mx.quest.runway.api.ApiListener;
 import mx.quest.runway.api.token.ApiTokenService;
 import mx.quest.runway.log.AppActivityLog;
@@ -34,14 +36,22 @@ import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteLifecycleService;
 import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
+import mx.quest.runway.spi.EndpointContributor;
 import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.spi.model.Route;
+import mx.quest.runway.spi.model.RouteRequest;
+import mx.quest.runway.spi.model.RouteResponse;
+import mx.quest.runway.spi.model.SurfacePosture;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -53,7 +63,37 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
  * validation, the dry run and the audit lines, and the dashboards that show it.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(SearchEnginesEndToEndTest.DiscoveryPlugin.class)
 class SearchEnginesEndToEndTest {
+
+    private static final List<String> DISCOVERY = List.of("/sitemap.xml", "/sitemap-1.xml", "/llms.txt",
+            "/indexnow-key.txt");
+
+    /** Serves the discovery files on every site, as the discoverability plugin does. */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class DiscoveryPlugin {
+        @Bean
+        EndpointContributor discoveryFiles() {
+            return new EndpointContributor() {
+                @Override
+                public String key() {
+                    return "discovery-files";
+                }
+
+                @Override
+                public List<Route> routes() {
+                    return Stream.concat(Stream.of("/robots.txt"), DISCOVERY.stream())
+                            .map(path -> new Route("GET", path, Realm.TENANT, SurfacePosture.discoverable())).toList();
+                }
+
+                @Override
+                public RouteResponse handle(RouteRequest request) {
+                    return new RouteResponse(200, java.util.Map.of("Content-Type", "text/plain;charset=UTF-8",
+                            "X-Robots-Tag", "index"), "served by the plugin".getBytes(StandardCharsets.UTF_8));
+                }
+            };
+        }
+    }
 
     private static final String PW = "Secret-Pass-7";
 
@@ -126,8 +166,11 @@ class SearchEnginesEndToEndTest {
         assertThat(robots.status()).isEqualTo(200);
         assertThat(robots.body()).isEqualTo("User-agent: *\nDisallow: /\n");
         assertThat(RawHttp.send(port, "HEAD", "staging.test", "/robots.txt").status()).isEqualTo(200);
-        for (String path : List.of("/sitemap.xml", "/sitemap-1.xml", "/llms.txt", "/indexnow-key.txt")) {
+        for (String path : DISCOVERY) {
             assertThat(RawHttp.send(port, "GET", "staging.test", path).status()).as(path).isEqualTo(404);
+            RawHttp.Response shown = RawHttp.send(port, "GET", "shown.test", path);
+            assertThat(shown.status()).as("a visible site serves " + path).isEqualTo(200);
+            assertThat(shown.body()).isEqualTo("served by the plugin");
         }
     }
 
@@ -143,10 +186,12 @@ class SearchEnginesEndToEndTest {
 
     @Test
     void aVisibleSiteIsUntouched() throws IOException {
-        for (String path : List.of("/", "/no-such-page", "/robots.txt")) {
+        for (String path : List.of("/", "/no-such-page")) {
             assertThat(RawHttp.send(port, "GET", "shown.test", path).header("X-Robots-Tag")).as(path).isNull();
         }
-        assertThat(RawHttp.send(port, "GET", "shown.test", "/robots.txt").body()).doesNotContain("Disallow: /\n");
+        RawHttp.Response robots = RawHttp.send(port, "GET", "shown.test", "/robots.txt");
+        assertThat(robots.body()).as("the plugin's own file").isEqualTo("served by the plugin");
+        assertThat(robots.header("X-Robots-Tag")).as("and its own header").isEqualTo("index");
     }
 
     @Test
@@ -234,11 +279,17 @@ class SearchEnginesEndToEndTest {
     }
 
     @Test
-    void thePlatformDashboardListsTheHiddenSites() throws Exception {
+    void thePlatformDashboardCountsTheHiddenSitesAndNamesThemToWhoMayListSites() throws Exception {
         String dashboard = platformToken("se-dash", "VIEW_APP_DASHBOARD");
         HttpResponse<String> response = send(dashboard, "GET", "/__api/v1/app/dashboard", null);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-        assertThat(response.body()).contains("\"hiddenFromSearchEngines\":[\"paused\",\"staging\"]");
+        assertThat(response.body()).contains("\"hiddenFromSearchEngines\":[]", "\"hiddenFromSearchEnginesCount\":2")
+                .doesNotContain("paused", "staging");
+        for (String key : List.of("VIEW_TENANCIES", "MANAGE_SITE_HOSTS")) {
+            assertCode(send(platformToken("se-dash-" + key, "VIEW_APP_DASHBOARD", key), "GET",
+                    "/__api/v1/app/dashboard", null), 200,
+                    "\"hiddenFromSearchEngines\":[\"paused\",\"staging\"],\"hiddenFromSearchEnginesCount\":2");
+        }
     }
 
     // --- helpers ---

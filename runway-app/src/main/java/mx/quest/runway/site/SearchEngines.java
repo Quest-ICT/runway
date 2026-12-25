@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.util.Locale;
 import java.util.Optional;
+import mx.quest.runway.web.LogSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -51,7 +52,7 @@ public enum SearchEngines {
         }
         return parseStrict(key).orElseGet(() -> {
             log.warn("unknown searchEngines value '{}' in a site.yml — treating the site as hidden from search "
-                    + "engines; write 'visible' or 'hidden'", key);
+                    + "engines; write 'visible' or 'hidden'", LogSafe.value(key, 40));
             return HIDDEN;
         });
     }

@@ -97,6 +97,7 @@ public class TenantBackupsController {
     public String list(Authentication authentication, Model model) {
         Site site = boundTenancy();
         model.addAttribute("backups", backups.list(site.id()));
+        model.addAttribute("siteHidden", site.hiddenFromSearchEngines());
         // The operator's policy, read-only: whether backups run on their own, and how many are kept for how long.
         model.addAttribute("backupPolicy", new BackupPolicyView(policy.getSchedule(), policy.getRetention()));
         int count = policy.getRetention().getMaxCount();
@@ -298,11 +299,17 @@ public class TenantBackupsController {
         return "redirect:/__admin/backups";
     }
 
-    /** A sentence when the restored site is hidden from search engines; empty otherwise. */
+    /** A sentence when the restored site is hidden from search engines, or no longer is; empty otherwise. */
     private String hiddenNote(mx.quest.runway.backup.RestoreReport report) {
-        return report != null && report.searchEngines() != null && "hidden".equals(report.searchEngines().result())
-                ? " " + message("op.restore.searchEngines.hiddenNote", "The site is hidden from search engines.")
-                : "";
+        if (report == null || report.searchEngines() == null) {
+            return "";
+        }
+        if (report.searchEngines().exposed()) {
+            return " " + message("op.restore.searchEngines.exposedNote", "The site was hidden from search engines and "
+                    + "is visible to them again, as the backup records it.");
+        }
+        return "hidden".equals(report.searchEngines().result()) ? " " + message(
+                "op.restore.searchEngines.hiddenNote", "The site is hidden from search engines.") : "";
     }
 
     /** Whether a {@code Range} header (or none) asks for the file from its first byte. */

@@ -196,6 +196,7 @@ class PluginAdminServiceTest {
         assertTrue(ghost.loaded());
         assertTrue(ghost.drift());
         assertEquals(PluginStatus.PENDING, ghost.status());
+        assertFalse(ghost.enabledOnDisk(), "no folder says enabled");
     }
 
     @Test
@@ -245,6 +246,13 @@ class PluginAdminServiceTest {
     @Test
     void setEnabledRejectsAnUnknownPlugin(@TempDir Path external) {
         assertThrows(IllegalArgumentException.class, () -> service(external).setEnabled("nope", true));
+    }
+
+    @Test
+    void aDescriptorWithoutLinesToSetIsRefusedAndLeftAsItIs(@TempDir Path external) throws IOException {
+        writeFolder(external, "p", "{id: p, version: 1.0.0}\n");
+        assertThrows(IllegalArgumentException.class, () -> service(external).setEnabled("p", false));
+        assertEquals("{id: p, version: 1.0.0}\n", Files.readString(external.resolve("plugins/p/plugin.yml")));
     }
 
     // ---- uninstall --------------------------------------------------------------------------------------
@@ -354,7 +362,7 @@ class PluginAdminServiceTest {
             assertEquals("the shipped build",
                     Files.readString(external.resolve("plugins/protection/protection.jar")), "untouched");
             assertTrue(Files.readString(external.resolve("plugins/protection/plugin.yml")).contains("1.4.1"));
-            assertFalse(Files.exists(external.resolve("plugins/protection.installing")), "nothing staged");
+            assertFalse(Files.exists(external.resolve("plugins").resolve(PluginFolders.WORK_DIR)), "nothing staged");
             assertFalse(Files.exists(external.resolve("plugins/innocent")));
         }
         // ...also when the essential plugin is absent (it is not "installed" from the console either)
@@ -373,7 +381,221 @@ class PluginAdminServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> service(external).install(new ByteArrayInputStream(zip)));
         assertTrue(Files.exists(external.resolve("plugins/p/keep.txt")), "prior version intact after a failed install");
-        assertFalse(Files.exists(external.resolve("plugins/p.installing")), "no staging directory leaked");
+        assertFalse(Files.exists(external.resolve("plugins").resolve(PluginFolders.WORK_DIR)),
+                "no staging directory leaked");
+    }
+
+    /** The package knows nothing of the operator's choice, so an upgrade must not undo it, one way or the other. */
+    @Test
+    void anUpgradeKeepsThePluginEnabledOrDisabledAsItWas(@TempDir Path external) throws IOException {
+        writeFolder(external, "p", "id: p\nversion: 1.0.0\n");
+        PluginAdminService service = service(external);
+        service.setEnabled("p", false);
+        for (String packaged : List.of("id: p\nversion: 2.0.0\n", "id: p\nenabled: true\nversion: 2.1.0\n")) {
+            PluginDescriptor installed = service.install(new ByteArrayInputStream(zip(Map.of("p/plugin.yml",
+                    packaged))));
+            assertFalse(installed.isEnabled(), "the answer says it is disabled");
+            assertFalse(row(service.list(), "p").enabledOnDisk());
+        }
+        assertTrue(Files.readString(external.resolve("plugins/p/plugin.yml")).contains("version: 2.1.0"));
+        service.setEnabled("p", true);
+        assertTrue(service.install(new ByteArrayInputStream(zip(Map.of("p/plugin.yml", "id: p\nversion: 3.0.0\n"))))
+                .isEnabled(), "an enabled one stays enabled");
+        String off = "id: p\nversion: 4.0.0\nenabled: false\n";
+        assertTrue(service.install(new ByteArrayInputStream(zip(Map.of("p/plugin.yml", off)))).isEnabled(),
+                "also when the package ships disabled");
+        assertTrue(row(service.list(), "p").enabledOnDisk());
+        service.uninstall("p");
+        assertFalse(service.install(new ByteArrayInputStream(zip(Map.of("p/plugin.yml", off)))).isEnabled(),
+                "on a first install the package decides");
+    }
+
+    @Test
+    void theBuildThatBrokeAStartStaysQuarantinedWhenInstalledAgain(@TempDir Path external) throws IOException {
+        Map<String, String> build = Map.of("p/plugin.yml", "id: p\nversion: 1.0.0\n", "p/p.jar", "BYTES");
+        PluginAdminService service = service(external);
+        service.install(new ByteArrayInputStream(zip(build)));
+        Path marker = external.resolve("plugin-quarantine/p.yml");
+        try {
+            PluginQuarantine.quarantine(external, loadedRef(external.resolve("plugins"), "p"), "boom");
+        } finally {
+            PluginQuarantine.resetForTests();
+        }
+
+        service.install(new ByteArrayInputStream(zip(build)));
+        assertTrue(Files.exists(marker), "the same version and jars");
+        assertTrue(row(service.list(), "p").quarantined());
+
+        service.setEnabled("p", false);
+        PluginInstallation parked = row(service.list(), "p");
+        assertEquals(PluginStatus.DISABLED, parked.status());
+        assertTrue(parked.quarantined(), "a disabled one is still quarantined, and can be retried");
+
+        service.install(new ByteArrayInputStream(zip(Map.of("p/plugin.yml", "id: p\nversion: 1.0.0\n", "p/p.jar",
+                "FIXED"))));
+        assertFalse(Files.exists(marker), "other jars: a fresh chance");
+        assertFalse(row(service.list(), "p").quarantined());
+    }
+
+    // ---- one change at a time; whole or not at all --------------------------------------------------------
+
+    /** Two installs of one id used to share a staging folder: one deleted the other's, and the plugin was lost. */
+    @Test
+    void installsOfOnePluginAtTheSameMomentAllSucceedAndLeaveOneWholeVersion(@TempDir Path external)
+            throws Exception {
+        PluginAdminService service = service(external);
+        int installers = 8;
+        java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(installers);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(installers)) {
+            List<java.util.concurrent.Future<Void>> all = new java.util.ArrayList<>();
+            for (int i = 0; i < installers; i++) {
+                String version = "1.0." + i;
+                byte[] zip = zip(Map.of("p/plugin.yml", "id: p\nversion: " + version + "\n", "p/a.txt", version,
+                        "p/b.txt", version));
+                all.add(pool.submit(() -> {
+                    start.await();
+                    for (int round = 0; round < 20; round++) {
+                        service.install(new ByteArrayInputStream(zip));
+                    }
+                    return null;
+                }));
+            }
+            for (var each : all) {
+                each.get(60, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        }
+        Path folder = external.resolve("plugins/p");
+        String version = service.descriptor("p").orElseThrow().version();
+        assertEquals(version, Files.readString(folder.resolve("a.txt")));
+        assertEquals(version, Files.readString(folder.resolve("b.txt")));
+        assertFalse(Files.exists(external.resolve("plugins").resolve(PluginFolders.WORK_DIR)), "nothing left staged");
+    }
+
+    @Test
+    void aChangeWaitsForTheOneThatHoldsTheLock(@TempDir Path external) throws Exception {
+        writeFolder(external, "p", "id: p\nversion: 1.0.0\n");
+        PluginAdminService service = service(external);
+        byte[] zip = zip(Map.of("p/plugin.yml", "id: p\nversion: 2.0.0\n"));
+        for (Runnable change : List.<Runnable>of(() -> service.setEnabled("p", false), () -> service.retry("p"),
+                () -> service.install(new ByteArrayInputStream(zip)), () -> service.uninstall("p"))) {
+            Thread other = new Thread(change);
+            service.exclusively(() -> {
+                other.start();
+                long limit = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(20);
+                while (other.getState() != Thread.State.WAITING) { // parked on the lock, the only place it can wait
+                    assertTrue(other.isAlive(), "it finished without waiting");
+                    assertTrue(System.nanoTime() < limit, "it never reached the lock");
+                    Thread.onSpinWait();
+                }
+                return null;
+            });
+            other.join(20_000);
+            assertFalse(other.isAlive());
+        }
+        assertFalse(Files.exists(external.resolve("plugins/p")), "the last change was the uninstall");
+    }
+
+    /** What a swap cut in the middle leaves: both versions in the work folder, none in place. */
+    private static Path cutSwap(Path root, String id) throws IOException {
+        Path cut = new PluginFolders().open(root, id);
+        Files.createDirectories(cut.resolve("old"));
+        Files.writeString(cut.resolve("old/plugin.yml"), "id: " + id + "\nversion: 1.0.0\n");
+        Files.createDirectories(cut.resolve("new"));
+        Files.writeString(cut.resolve("new/plugin.yml"), "id: " + id + "\nversion: 2.0.0\n");
+        return cut;
+    }
+
+    @Test
+    void aSwapCutInTheMiddleIsUndoneAndAFinishedOneIsOnlyCleanedUp(@TempDir Path external) throws IOException {
+        Path root = external.resolve("plugins");
+        Path cut = cutSwap(root, "p");
+        writeFolder(external, "q", "id: q\nversion: 2.0.0\n");
+        Path stale = root.resolve(PluginFolders.WORK_DIR).resolve("q@1000-abcdef12");
+        Files.createDirectories(stale.resolve("old"));
+        Path running = new PluginFolders().open(root, "r"); // another node's, just begun
+
+        new PluginFolders().recover(root);
+
+        assertEquals("1.0.0", service(external).descriptor("p").orElseThrow().version());
+        assertEquals("2.0.0", service(external).descriptor("q").orElseThrow().version());
+        assertFalse(Files.exists(cut), "cleaned up");
+        assertFalse(Files.exists(stale), "cleaned up");
+        assertTrue(Files.exists(running), "a new one is left alone");
+        assertEquals(List.of("p", "q"), service(external).list().stream().map(PluginInstallation::id).toList(),
+                "the work folder is no plugin");
+    }
+
+    /** An install finishes what an earlier one left, so a swap that failed does not wait for the next start. */
+    @Test
+    void anInstallPutsBackAPluginAnEarlierChangeLeftWithoutItsFolder(@TempDir Path external) throws IOException {
+        Path cut = cutSwap(external.resolve("plugins"), "p");
+        service(external).install(new ByteArrayInputStream(zip(Map.of("other/plugin.yml",
+                "id: other\nversion: 1.0.0\n"))));
+        assertEquals("1.0.0", service(external).descriptor("p").orElseThrow().version());
+        assertFalse(Files.exists(cut));
+    }
+
+    /** Releases up to 1.5.0 staged in {@code <id>.installing}, and one cut there left it, shown as a broken plugin. */
+    @Test
+    void theStagingFolderAnEarlierReleaseLeftGoesOnceThePluginIsWhole(@TempDir Path external) throws IOException {
+        writeFolder(external, "p.installing", "id: p\nversion: 2.0.0\n");
+        writeFolder(external, "q", "id: q\nversion: 1.0.0\n");
+        writeFolder(external, "q.installing", "id: q\nversion: 2.0.0\n");
+        writeFolder(external, "r", "id: r\nversion: 1.0.0\n");
+        writeFolder(external, "r.installing", "id: r.installing\nversion: 1.0.0\n"); // a plugin of that name
+        Path root = external.resolve("plugins");
+
+        new PluginFolders().recover(root);
+        assertTrue(Files.exists(root.resolve("p.installing/plugin.yml")), "it may be the only copy there is");
+        assertFalse(Files.exists(root.resolve("q.installing")));
+        assertTrue(Files.exists(root.resolve("r.installing/plugin.yml")));
+
+        service(external).install(new ByteArrayInputStream(zip(Map.of("p/plugin.yml", "id: p\nversion: 3.0.0\n"))));
+        assertFalse(Files.exists(root.resolve("p.installing")), "a reinstall makes the plugin whole");
+        assertEquals("3.0.0", service(external).descriptor("p").orElseThrow().version());
+    }
+
+    @Test
+    void anUninstallTheServerCannotMakeLeavesThePluginWhole(@TempDir Path external) throws IOException {
+        writeFolder(external, "p", "id: p\nversion: 1.0.0\n");
+        Files.writeString(external.resolve("plugins/p/a.txt"), "a");
+        Path folder = external.resolve("plugins/p");
+        org.junit.jupiter.api.Assumptions.assumeTrue(readOnly(folder), "needs a user the permissions bind");
+        try {
+            assertThrows(java.io.UncheckedIOException.class, () -> service(external).uninstall("p"));
+            assertThrows(java.io.UncheckedIOException.class, () -> service(external).install(new ByteArrayInputStream(
+                    zip(Map.of("p/plugin.yml", "id: p\nversion: 2.0.0\n")))));
+            assertTrue(Files.exists(folder.resolve("plugin.yml")) && Files.exists(folder.resolve("a.txt")), "whole");
+            assertEquals("1.0.0", service(external).descriptor("p").orElseThrow().version());
+            assertFalse(Files.exists(external.resolve("plugins").resolve(PluginFolders.WORK_DIR)));
+        } finally {
+            folder.toFile().setWritable(true);
+        }
+    }
+
+    /** Takes the write permission of {@code folder} away; whether that stops this user. */
+    private static boolean readOnly(Path folder) {
+        return folder.toFile().setWritable(false) && !Files.isWritable(folder);
+    }
+
+    @Test
+    void theArchivesIdIsReadFromTheDescriptorAnInstallWouldUse(@TempDir Path external) throws IOException {
+        PluginAdminService service = service(external);
+        Path file = external.resolve("upload.zip");
+        Files.write(file, zip(new java.util.TreeMap<>(Map.of("b/plugin.yml", "id: second\nversion: 1.0.0\n",
+                "a/plugin.yml", "id: first\nversion: 1.0.0\n", "a/deep/plugin.yml", "id: deep\n"))));
+        assertEquals("first", service.archivedId(file).orElseThrow());
+        assertEquals("first", service.inspect(Files.newInputStream(file)).id());
+        Files.write(file, zip(Map.of("a-b/plugin.yml", "id: dashed\nversion: 1.0.0\n", "a/plugin.yml",
+                "id: plain\nversion: 1.0.0\n")));
+        assertEquals(service.inspect(Files.newInputStream(file)).id(), service.archivedId(file).orElseThrow());
+        assertEquals("plain", service.archivedId(file).orElseThrow());
+        Files.write(file, zip(Map.of("a/plugin.yml", "id: wrapped\n", "plugin.yml", "id: root\n")));
+        assertEquals("root", service.archivedId(file).orElseThrow());
+        Files.writeString(file, "not a zip");
+        assertTrue(service.archivedId(file).isEmpty());
+        Files.write(file, zip(Map.of("readme.txt", "x")));
+        assertTrue(service.archivedId(file).isEmpty());
     }
 
     @Test
@@ -414,7 +636,7 @@ class PluginAdminServiceTest {
         byte[] zip = zip(Map.of(
                 "myplugin/plugin.yml", "id: myplugin\nversion: 1.0.0\n",
                 "myplugin/payload.bin", "x".repeat(500)));
-        assertThrows(java.io.UncheckedIOException.class,
+        assertThrows(IllegalArgumentException.class, // the archive's fault, not the server's
                 () -> service(external, 128L).install(new ByteArrayInputStream(zip)));
         assertFalse(Files.exists(external.resolve("plugins/myplugin")), "nothing committed when an entry overflows the cap");
     }

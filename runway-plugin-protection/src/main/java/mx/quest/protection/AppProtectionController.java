@@ -38,9 +38,9 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * the plaintext or the {@code ENC(...)} blob), and a <b>blank</b> secret field on POST <b>keeps</b> the stored
  * secret (only a non-blank value replaces it, encrypted at rest).
  *
- * <p><b>Fail-safe validation.</b> The lockout thresholds are floored to sane positives before saving (a value
- * {@code ≤ 0} falls back to the {@link ProtectionSettings} defaults through its canonical constructor), so a save
- * can never persist a config that would lock every operator out irrecoverably.
+ * <p><b>Fail-safe validation.</b> A lockout value of 0 or less, or an empty field, is its default, and one outside
+ * its range ({@link ProtectionSettings#FEWEST_ATTEMPTS} and the rest) is refused, so a save can never lock clients out
+ * for years nor switch the lockout off.
  */
 @Controller
 public class AppProtectionController {

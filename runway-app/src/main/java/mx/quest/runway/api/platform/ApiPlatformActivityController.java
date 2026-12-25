@@ -50,7 +50,8 @@ public class ApiPlatformActivityController {
 
     @GetMapping(ApiPaths.APP + "/activity")
     @Operation(summary = "Read the activity log", description = "Returns the platform activity entries that match "
-            + "the filter, newest first, a page at a time. `truncated` says the scan stopped at its limit: narrow "
+            + "the filter, newest first, a page at a time. Entries written while you page do not shift the pages: each "
+            + "follows on from the last entry of the one before. `truncated` says the scan stopped at its limit: narrow "
             + "the dates to see older entries. Needs `VIEW_AUDIT`. Changes nothing.")
     @ApiResponse(responseCode = "200", description = "A page of entries.")
     @ApiResponse(responseCode = "400", description = "`activity.invalid-filter`, `request.invalid-parameter`.",
@@ -71,19 +72,7 @@ public class ApiPlatformActivityController {
             throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-parameter",
                     "limit is 1 to " + ApiPage.MAX_LIMIT + ".", "limit", Map.of());
         }
-        int offset = 0;
-        if (cursor != null) {
-            try {
-                offset = Integer.parseInt(cursor);
-            } catch (NumberFormatException e) {
-                offset = -1;
-            }
-            if (offset < 0) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-parameter",
-                        "cursor must be the `next` value of a previous page.", "cursor", Map.of());
-            }
-        }
-        return operations.activity(ApiAccess.operationCaller(authentication), from, to, actor, action, offset, size);
+        return operations.activity(ApiAccess.operationCaller(authentication), from, to, actor, action, cursor, size);
     }
 
     @GetMapping(value = ApiPaths.APP + "/activity.csv", produces = "text/csv")
@@ -105,7 +94,7 @@ public class ApiPlatformActivityController {
             @Parameter(description = ACTION) @RequestParam(required = false) String action,
             Authentication authentication) {
         PlatformActivityOperations.ActivityPage page = operations.activity(ApiAccess.operationCaller(authentication),
-                from, to, actor, action, 0, PlatformActivityOperations.MAX_EXPORT_ROWS);
+                from, to, actor, action, null, PlatformActivityOperations.MAX_EXPORT_ROWS);
         StringBuilder out = new StringBuilder("time,actor,action,detail\r\n");
         for (PlatformActivityOperations.Entry entry : page.items()) {
             out.append(cell(entry.time() == null ? "" : entry.time().toString())).append(',')
@@ -138,9 +127,11 @@ public class ApiPlatformActivityController {
 
     @GetMapping(ApiPaths.APP + "/bandwidth")
     @Operation(summary = "Read bandwidth by site", description = "Bytes received and sent by each site over the "
-            + "kept bandwidth window, as the console's Bandwidth screen shows them. Needs `VIEW_BANDWIDTH`. Changes "
-            + "nothing.")
+            + "kept bandwidth window, ordered by site id. The totals are live: each page carries them as they are "
+            + "when it is read. Needs `VIEW_BANDWIDTH`. Changes nothing.")
     @ApiResponse(responseCode = "200", description = "A page of sites.")
+    @ApiResponse(responseCode = "400", description = "`request.invalid-parameter`: a bad limit.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public ApiPage<PlatformActivityOperations.SiteTraffic> bandwidth(
@@ -150,6 +141,6 @@ public class ApiPlatformActivityController {
             String cursor, Authentication authentication) {
         List<PlatformActivityOperations.SiteTraffic> all =
                 operations.bandwidth(ApiAccess.operationCaller(authentication));
-        return ApiPage.of(all, PlatformActivityOperations.SiteTraffic::siteId, limit, cursor);
+        return ApiPage.after(all, PlatformActivityOperations.SiteTraffic::siteId, limit, cursor);
     }
 }

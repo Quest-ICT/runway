@@ -141,8 +141,17 @@ class AppSearchEnginesScreenTest {
     @Test
     void theHomeListsTheHiddenSites() throws Exception {
         String home = page(login(), "/__app");
-        assertThat(home).contains("Hidden from search engines", "id=\"home-count-hidden\"", ">zulu<")
-                .doesNotContain(">alpha<");
+        assertThat(home).contains("Hidden from search engines", ">1<", ">zulu<")
+                .doesNotContain(">alpha<", "Search engines may index every site.");
+    }
+
+    @Test
+    void withNoHiddenSiteTheCardSaysSo() throws Exception {
+        sites.save(sites.find("zulu").orElseThrow().withSearchEngines(SearchEngines.VISIBLE));
+        String home = page(login(), "/__app");
+        assertThat(home).contains("id=\"home-link-search\"", "Hidden from search engines",
+                "id=\"home-count-hidden\">0<", "Search engines may index every site.")
+                .doesNotContain("id=\"home-hidden-list\"", ">zulu<");
     }
 
     @Test

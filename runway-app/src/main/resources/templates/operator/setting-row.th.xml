@@ -45,6 +45,9 @@
     <attr sel=".sr-row//.sr-adopt" th:if="${field.lockedBy() != null and field.adoptLabel() != null}"
           th:text="#{${field.adoptLabel()}}"
           th:attr="value=${field.key()},aria-describedby='lk-' + ${field.key()},data-confirm=#{op.settings.adopt.confirm(${field.lockedBy()})}"/>
+    <!-- Set by the server below this form: shown, and a value saved here replaces it. -->
+    <attr sel=".sr-row//.sr-shown-from" th:if="${field.shownFrom() != null}"
+          th:text="#{op.settings.shownFrom(${field.shownFrom()})}"/>
     <attr sel=".sr-row//.sr-help" th:if="${field.help() != null}" th:text="#{${field.help()}}"/>
 
     <!-- The facts line: localized, and only the facts a person needs (no type names). -->

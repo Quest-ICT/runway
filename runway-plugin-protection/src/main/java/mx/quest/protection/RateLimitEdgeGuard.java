@@ -18,9 +18,12 @@ import mx.quest.runway.web.CidrSet;
  *   <li>the mutable {@link IpBlocklist} (manual operator bans, persisted; auto-escalated bans, ephemeral) rejects
  *       — {@code 429} with the remaining time for an auto-escalation, {@code 403} for an operator ban —
  *       checked <b>before</b> the token bucket, so a banned IP never even consumes a token;</li>
- *   <li>otherwise a per-IP {@link TokenBucketRateLimiter} admits the request or throttles it {@code 429} with a
+ *   <li>otherwise a per-client {@link TokenBucketRateLimiter} admits the request or throttles it {@code 429} with a
  *       short {@code Retry-After} — a throttle feeds the limiter's auto-escalation, which may add an auto block.</li>
  * </ol>
+ *
+ * <p>The address is brought to its canonical form once, here ({@link IpAddresses#client}), and every step compares
+ * that form. An IPv6 client is counted as its {@code /64} network.
  *
  * <p>O(1) per request (a small CIDR-set check, a map lookup in the blocklist, and a token-bucket update).
  * Fail-<b>safe</b>: the blocklist check fails open on error (it never turns away legitimate traffic — the rate
@@ -41,8 +44,8 @@ public final class RateLimitEdgeGuard implements EdgeGuard {
 
     @Override
     public EdgeVerdict check(EdgeRequest request) {
-        String ip = request.clientIp();
-        if (allowlist.contains(ip)) {
+        IpAddresses.Client client = IpAddresses.client(request.clientIp());
+        if (allowlist.contains(client.address())) {
             return EdgeVerdict.pass();
         }
 
@@ -59,7 +62,7 @@ public final class RateLimitEdgeGuard implements EdgeGuard {
         // retry time to offer. An auto-block always has an end (the limiter clamps block-seconds to at least 1);
         // should one ever arrive without an expiry it falls back to 403 for the same reason — better to say
         // nothing than to invent a number.
-        IpBlocklist.Match block = blocklist.match(ip);
+        IpBlocklist.Match block = blocklist.match(client);
         if (block != null) {
             if (block.autoEscalated() && block.remainingSeconds() > 0) {
                 return EdgeVerdict.reject(429, (int) Math.min(Integer.MAX_VALUE, block.remainingSeconds()),
@@ -67,7 +70,7 @@ public final class RateLimitEdgeGuard implements EdgeGuard {
             }
             return EdgeVerdict.reject(403, block.kind());
         }
-        if (!limiter.tryAcquire(ip)) {
+        if (!limiter.tryAcquire(client.key())) {
             return EdgeVerdict.reject(429, 1, "rate-limit");
         }
         return EdgeVerdict.pass();

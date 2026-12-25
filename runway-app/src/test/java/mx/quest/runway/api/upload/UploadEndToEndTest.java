@@ -28,6 +28,7 @@ import mx.quest.runway.security.PasswordEncoders;
 import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.RunwayUserDetails;
+import mx.quest.runway.security.SiteUserStore;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserStore;
 import mx.quest.runway.site.Site;
@@ -55,8 +56,13 @@ class UploadEndToEndTest {
         props.setExternal(external);
         StorageLayout layout = StorageLayout.from(props);
         YamlStore yaml = new YamlStore();
-        new SiteStore(layout, yaml).save(new Site("acme", "Acme", List.of("acme.test"), Locale.ENGLISH,
-                List.of(Locale.ENGLISH), null, SiteStatus.ACTIVE));
+        for (String id : List.of("acme", "beta")) {
+            new SiteStore(layout, yaml).save(new Site(id, id, List.of(id + ".test"), Locale.ENGLISH,
+                    List.of(Locale.ENGLISH), null, SiteStatus.ACTIVE));
+            new UserStore(yaml).save(layout.siteDir(id).resolve("users.yml"), new User(id + "-admin", id + "admin",
+                    PasswordEncoders.argon2id(PasswordStrength.STANDARD).encode("Pw-12345"), "A", "", true, false,
+                    Realm.TENANT, Set.of(Roles.ADMIN), List.of()));
+        }
         new UserStore(yaml).save(external.resolve("app-users.yml"), new User("app-master", "root",
                 PasswordEncoders.argon2id(PasswordStrength.STANDARD).encode("Pw-12345"), "Root", "", true, true,
                 Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
@@ -70,6 +76,8 @@ class UploadEndToEndTest {
     private ApiTokenService tokens;
     @Autowired
     private AppUserStore appUsers;
+    @Autowired
+    private SiteUserStore siteUsers;
     @Autowired
     private UploadService uploads;
     @Autowired
@@ -98,6 +106,7 @@ class UploadEndToEndTest {
         assertThat(Files.readAllBytes(consumed)).isEqualTo(file);
         assertThatThrownBy(() -> uploads.consume(tokenId(token), "platform", null, id, "plugin"))
                 .isInstanceOf(ApiException.class).hasFieldOrPropertyWithValue("code", "upload.wrong-kind");
+        assertThat(get(token, "/__api/v1/app/uploads/" + id).statusCode()).as("until it is deleted").isEqualTo(200);
         uploads.delete(id);
         assertThat(get(token, "/__api/v1/app/uploads/" + id).statusCode()).isEqualTo(404);
     }
@@ -138,8 +147,55 @@ class UploadEndToEndTest {
         String owner = token("owner", Set.of("RESTORE_SITES"));
         String other = token("other", Set.of("RESTORE_SITES"));
         String id = open(owner, "backup", 5, "a".repeat(64));
+        assertThat(get(owner, "/__api/v1/app/uploads/" + id).statusCode()).as("its own token reads it").isEqualTo(200);
         assertThat(get(other, "/__api/v1/app/uploads/" + id).statusCode()).isEqualTo(404);
         assertThat(chunk(other, id, "hello".getBytes(), 0, 4).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void aCompleteUploadIsReadUsedAndDeletedOnlyByTheTokenThatOpenedIt() throws Exception {
+        String owner = token("complete-owner", Set.of("RESTORE_SITES"));
+        String other = token("complete-other", Set.of("RESTORE_SITES"));
+        byte[] file = "hello".getBytes();
+        String id = open(owner, "backup", file.length, sha256(file));
+        String path = "/__api/v1/app/uploads/" + id;
+        assertThat(get(owner, path).body()).contains("\"id\":\"" + id + "\"", "\"received\":[]",
+                "\"complete\":false");
+        assertThat(chunk(owner, id, file, 0, 4).statusCode()).isEqualTo(200);
+        assertThat(get(owner, path).body()).contains("\"received\":[\"0-4\"]");
+        assertThat(post(other, path + "/complete", "").statusCode()).isEqualTo(404);
+        assertThat(post(owner, path + "/complete", "").statusCode()).isEqualTo(200);
+
+        assertThatThrownBy(() -> uploads.consume(tokenId(other), "platform", null, id, "backup"))
+                .isInstanceOf(ApiException.class).hasFieldOrPropertyWithValue("code", "upload.not-found");
+        assertThatThrownBy(() -> uploads.consume(tokenId(owner), "site", "acme", id, "backup"))
+                .as("nor in the other realm").isInstanceOf(ApiException.class)
+                .hasFieldOrPropertyWithValue("code", "upload.not-found");
+        assertThat(get(other, path).statusCode()).isEqualTo(404);
+        assertThat(delete(other, path).statusCode()).isEqualTo(404);
+
+        HttpResponse<String> read = get(owner, path);
+        assertThat(read.statusCode()).as("the others changed nothing").isEqualTo(200);
+        assertThat(read.body()).contains("\"complete\":true");
+        assertThat(Files.readAllBytes(uploads.consume(tokenId(owner), "platform", null, id, "backup")))
+                .isEqualTo(file);
+        assertThat(delete(owner, path).statusCode()).isEqualTo(204);
+        assertThat(get(owner, path).statusCode()).isEqualTo(404);
+    }
+
+    @Test
+    void aSiteTokenReadsItsOwnUploadAndNoOtherTokenDoes() throws Exception {
+        String owner = siteToken("acme", "site-owner");
+        String id = open(owner, "/__api/v1/sites/acme/uploads", "backup", 5, "a".repeat(64));
+        String path = "/__api/v1/sites/acme/uploads/" + id;
+        HttpResponse<String> read = get(owner, path);
+        assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+        assertThat(read.body()).contains("\"id\":\"" + id + "\"", "\"complete\":false");
+        assertThat(get(siteToken("acme", "site-other"), path).statusCode()).isEqualTo(404);
+        assertThat(get(siteToken("beta", "beta-other"), "/__api/v1/sites/beta/uploads/" + id).statusCode())
+                .isEqualTo(404);
+        assertThat(get(token("platform-other", Set.of("RESTORE_SITES")), "/__api/v1/app/uploads/" + id).statusCode())
+                .isEqualTo(404);
     }
 
     @Test
@@ -182,8 +238,19 @@ class UploadEndToEndTest {
         return token.substring(4, 16);
     }
 
+    private String siteToken(String site, String name) {
+        RunwayUserDetails admin = new RunwayUserDetails(siteUsers.findByPrincipalId(site, site + "-admin")
+                .orElseThrow());
+        return tokens.issue(admin, new ApiTokenService.IssueRequest(name, Realm.TENANT, site, Set.of("RESTORE_SITE"),
+                30, List.of())).token();
+    }
+
     private String open(String token, String kind, long size, String sha) throws Exception {
-        HttpResponse<String> opened = post(token, "/__api/v1/app/uploads",
+        return open(token, "/__api/v1/app/uploads", kind, size, sha);
+    }
+
+    private String open(String token, String path, String kind, long size, String sha) throws Exception {
+        HttpResponse<String> opened = post(token, path,
                 "{\"kind\":\"" + kind + "\",\"size\":" + size + ",\"sha256\":\"" + sha + "\"}");
         assertThat(opened.statusCode()).as(opened.body()).isEqualTo(201);
         return opened.body().replaceAll(".*\"id\":\"(u_[A-Za-z0-9]+)\".*", "$1");
@@ -210,6 +277,11 @@ class UploadEndToEndTest {
 
     private HttpResponse<String> get(String token, String path) throws Exception {
         return client.send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token).GET()
+                .build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> delete(String token, String path) throws Exception {
+        return client.send(HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token).DELETE()
                 .build(), HttpResponse.BodyHandlers.ofString());
     }
 

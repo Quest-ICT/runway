@@ -2,6 +2,220 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.1] — 2026-12-25
+
+_A patch release. It closes several ways a limited administrator or API token could reach more
+than it was given, makes blocks of IPv6 addresses work, stops one unreadable site file from taking every site down,
+and corrects how the admin API, restores, plugin changes and login protection behave at their edges. The plugin
+contract is unchanged (SPI `1.2.0`): every plugin that runs on 1.5.0 loads unchanged._
+
+**Admin API:** additive, with security fixes that narrow what some tokens may do (see *Security*): moving the platform
+mail account also needs `SET_CREDENTIALS`; moving where a site's links point, or choosing the default site, also needs `MANAGE_TENANCIES`; a token
+changes a role only while everyone who holds it is within its reach; site ids are named only to a token that may list
+sites; and an IPv6 range wider than a `/32`, or IPv6 ranges that together exceed a `/24`, need `MANAGE_PROTECTION`. New
+fields: `mailChangedBy` on the platform settings; `hiddenFromSearchEnginesCount` on the platform dashboard; `siteCount`
+on embed hosts; `quarantinedSiteCount`, `unreadableSites` and `unreadableSiteCount` on the health report; `raisedTo` on log levels; `before` in a restore's
+`searchEngines`; `present` and `applied` on a plugin; `source` and `overridden` on a plugin setting; `enabled` in an install's report; `dropped` on a widget; `next`,
+`manualTotal`, `automaticTotal` and `unsaved` on the blocks, which take `limit`, `cursor` and `manual` and answer at most 500 a
+page. New codes: `site.link-origin`, `site.unreadable`, `user.write-failed`, `plugin.install-pending`, `plugin.write-failed`, `settings.secret-on-server`,
+`idempotency.too-many-keys`, `protection.invalid-lockout`. The Protection group is now in the description the server
+serves, as 1.5.0's notes said it was.
+
+### Upgrading — read this first
+
+**From `1.5.0`: a kernel upgrade, no flag.** From `1.4.1` or earlier, read `1.5.0`'s *Upgrading* first, then install
+this release directly. Paths are the installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**Nothing to change by hand**, unless a program or a delegated operator does one of these:
+- **An API token that changes the platform mail account** with `CONFIGURE_PLATFORM` alone gets `403`: issue one that
+  also holds `SET_CREDENTIALS`. After anyone but the application superadmin moves the account, the superadmin confirms
+  it on **Settings → Platform settings**; until then their own *Forgot your password?* sends nothing (everyone else's
+  works). An account set up before this release needs no confirmation.
+- **A token or operator holding only `MANAGE_SITE_HOSTS`** can no longer set a site's base URL, or change its first host
+  when it has no base URL: that needs `MANAGE_TENANCIES` (a platform administrator in the console). A program that sets
+  up new sites with only `MANAGE_SITE_HOSTS` needs the second permission.
+- **A token that chooses the default site** (`PATCH /app/settings`, `PUT /app/default-site`, a demo installed as the
+  default) needs `MANAGE_TENANCIES` too.
+- **A token that restores with `routing: "archive"`** needs `MANAGE_TENANCIES` too when the backup's base URL or, without
+  one, first host differs from the site's (for the default site, when any host differs). A restore of a site whose
+  address has not changed needs nothing new, nor does `routing: "keep"`. A site created from a backup takes the
+  backup's base URL only with `MANAGE_TENANCIES`.
+- **A token that manages roles** gets `403 role.beyond-authority` when a holder of the role holds more than the token.
+- **A token that reads the dashboard, embed hosts or health for site ids** needs `VIEW_TENANCIES` or
+  `MANAGE_SITE_HOSTS`; without them it gets the counts.
+- **A cursor of `GET /app/activity` kept from 1.5.0** answers `400`: start from the first page.
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.5.1.bin
+sudo ./runway-1.5.1.bin -y
+```
+
+The essential plugin moves with the kernel to `1.5.1`, so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+plugin 'protection': templates/admin-app.html updated (unchanged since it was installed — no backup needed)
+plugin 'protection': templates/app-dos.html updated (unchanged since it was installed — no backup needed)
+plugin 'protection': templates/app-dos.th.xml updated (unchanged since it was installed — no backup needed)
+plugin 'protection': i18n/messages_es.properties updated (unchanged since it was installed — no backup needed)
+plugin 'protection': i18n/messages.properties updated (unchanged since it was installed — no backup needed)
+keeping the bundled plugins in the release: /opt/runway-1.5.1/seed/ (the repair copy — Administration §12)
+```
+
+A file you edited is backed up and named instead of *updated*.
+
+**3. Check.**
+- **About Runway** shows `1.5.1`.
+- On **Plugins**, every row is *Loaded* and none *Blocked*; protection shows `1.5.1`.
+- The console home shows a **Hidden from search engines** card: with `0` and *Search engines may index every site.* when
+  no site is hidden. (1.5.0's notes said the card would not show; it always does.)
+- With an API token: `GET /__api/v1/app/about` answers `1.5.1`, and `GET /__api/v1/app/openapi.json` lists the
+  **Protection** group.
+- The server log at start names any stored log level this release raises, and any lockout value above the new range.
+
+**4. Rollback**, if needed: `sudo bash runway-1.5.0.bin -y` puts 1.5.0 back, its protection files included. 1.5.0 reads
+everything this release saves, with two differences. A single **IPv6 address** blocked by hand does not block under
+1.5.0, which knows it only in its own long form: block its `/64` there instead. And 1.5.0 does not hold the superadmin's reset links back while a moved mail account waits for their
+confirmation, and drops that mark when it next saves the platform settings: after rolling forward, check the account on
+**Settings → Platform settings**.
+
+### Security
+
+- **Whoever may change platform settings can no longer take over an account through the mail server.** Password-reset
+  links travel through the platform mail account, and `CONFIGURE_PLATFORM` alone could point it at any server, the
+  application superadmin's links included. A change of the account (anything but its stored password or client secret)
+  now needs `SET_CREDENTIALS` too when a token makes it, cancels the reset links already sent, and, unless the
+  application superadmin makes it in person, holds back links for their own account until they confirm the new one on
+  **Settings → Platform settings**. `--reset-superadmin-password` on the server stays the way back (Administration §8.3).
+- **A site's password-reset links can no longer be moved with `MANAGE_SITE_HOSTS` alone.** Changing the site's base URL
+  or, without one, its first host now needs `MANAGE_TENANCIES` as well; the other hosts stay delegable. The same goes for
+  a restore that would take them from the backup, whose contents are its uploader's to write, and for choosing which site
+  is the default: unless `runway.console.hosts` is set, the console's own reset links go there. The activity line now
+  records the hosts and the base URL.
+- **A suspended or deleted user stays so.** A change of a user made at the same moment (a password reset, a profile
+  edit, a person's own Account page) saved the whole record as it had read it, and could undo the suspension or bring
+  the deleted user back. Every change now applies to the record as it is stored at that moment.
+- **A token changes a role only while everyone who holds it is within its reach.** It could take a permission from users
+  it may not change directly, by taking it from their role. This covers adding and taking permissions, inheritance and
+  deleting a role, on the platform and on a site.
+- **A role name that does not exist takes no permission** (`422 permissions.invalid`), and a new role starts with none,
+  whatever the grants file holds under its name.
+- **Site ids go only to who may list sites.** The platform dashboard, the console's home, the embed hosts and the health
+  report named sites to callers without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`; they now get the number.
+- **Blocks of IPv6 addresses work.** A single IPv6 address blocked in its usual short form (`2001:db8::7`) never matched
+  a request. Every address is now compared in one form: in blocks, the allowlist, the rate limiter and the login
+  lockout, and in `blocklist.yml` as it is read.
+- **Without `MANAGE_PROTECTION`, IPv6 ranges are bounded by the space in use:** at most a `/32` each and a `/24`
+  together. Before, about 120 ranges could shut out every IPv6 visitor. And ranges added while a wider temporary one is in
+  force count towards the limit. Wider ranges already set stay in force.
+- **A content widget's stored secret is removed when a setting it is bound to changes** (`secretBoundTo`, such as the
+  server it is sent to) and no new value is entered, as for a plugin's own settings. Before, who could change the widget
+  without knowing the secret could have it sent elsewhere. The console and the API's `dropped` name it.
+- **A secret the server itself sets keeps its destination.** A plugin setting that a secret is bound to (`secretBoundTo`,
+  such as the server a password is sent to) can no longer be changed on the console or through the API while the secret
+  comes from `application.yml`, an environment variable or the command line (`409 settings.secret-on-server`), unless a
+  new value for a secret in `application.yml` comes with it. Before, who could edit the settings without knowing the
+  secret could have it sent elsewhere.
+- **Secrets in admin API bodies never reach the log.** With `org.springframework.web` at `DEBUG` or `TRACE`, a settings
+  change was logged with its passwords and keys.
+- **The log no longer quotes lines of a malformed settings file**, which could hold a password. It names the file, the
+  problem and the line number.
+- **A transfer copy of a site leaves out a plugin settings file it cannot read**, and lists it among what it omitted. It
+  was copied as it was, secrets included.
+- **An uploaded backup cannot write into the server log.** Its search-engines value was logged as it came, line breaks
+  and length included.
+
+### Changed
+
+- **An IPv6 client counts as its `/64`** for the rate limit, automatic blocks and the login lockout: one customer has at
+  least that many addresses. Unblocking an IPv6 address that has no block of its own lifts its `/64`'s automatic block.
+- **Lockout values have a range:** 3 to 100 attempts, a window of 10 to 86,400 seconds, a lockout of 1 to 86,400 seconds.
+  A higher value stored before works as the maximum; a lower one keeps working until it is changed.
+- **Platform protection settings and manual blocks reach every node of a cluster** within seconds, and a hand edit of
+  `protection-app.yml` or `blocklist.yml` applies without a restart. A change starts from what is stored, so one node no
+  longer writes its old copy over another's change.
+- **Restart.** Once a restart is accepted, new jobs get `503 job.shutting-down` and queued site jobs no longer start:
+  they end as `job.interrupted`. A stop no longer runs the whole queue first.
+- **`Idempotency-Key`:** a token holds at most 50,000 of them (`429 idempotency.too-many-keys`), a call refused for lack
+  of permission does not use one up, and a refusal about the upload itself (not found, not complete, wrong kind) is
+  never kept, for a site template import as well.
+- **Disabling a plugin asks first**, naming the plugins it would block, as uninstalling does. The API's descriptions
+  say to read `requiredBy` before either.
+- **Restore forms preselect *Keep this site's setting*** for search engines when the site is hidden, and a restore that
+  makes a hidden site visible again says so.
+- **List settings refuse control characters** in their items, as one-line settings do, and
+  `GET /app/kernel-settings?screen=` refuses a screen that does not exist.
+
+### Fixed
+
+Sites, restores and users:
+- **One unreadable `site.yml` no longer takes every site down.** A record that is YAML but not a site (a misspelt
+  status, no name) made every site and both consoles answer `500`, and the server refuse to start. Now only that site is
+  out: the Sites screen, the health report (`DEGRADED`) and the log name it, the API answers `503 site.unreadable` for
+  it, and it comes back by itself once the file is repaired or the site restored. It can also be deleted.
+- **A restore refuses a backup whose `site.yml` is not a site record**, in the dry run too, and changes nothing. It used
+  to put it in place and report success.
+- **What a restore keeps is the site's state when the files are swapped**, not when the restore began: a site hidden,
+  suspended, given other hosts or deleted while a large backup was unpacked keeps that. The kept values are part of the
+  swap, so the site is never served with the backup's in between.
+- **A change of one field of a site through the API** no longer writes back the name and languages it had read before.
+- **The console says so when a file cannot be written** (users, plugins) instead of showing an error page.
+- App users no longer offers what is always refused: the superadmin's password and recovery email, and deleting
+  yourself.
+- `--reset-superadmin-password` says that what is typed shows when it reads the password without a terminal.
+
+Plugins and settings:
+- **A stored value that a newer check refuses no longer blocks other changes on its screen**, in the console or through
+  the API: it stays in force until it is changed. (1.5.0's notes said its screen refuses to save.)
+- **A settings change through the API touches only the keys it names.** `null` returns a switch that is on by default to
+  on; a widget's list setting is no longer damaged by a change of another key; and an app-level plugin change no longer
+  stores the defaults of the other keys over `application.yml`.
+- **Dry runs refuse what the call itself refuses** for plugin, site plugin and widget settings, adopting a kernel setting
+  and the mail test; `dropped` lists the secrets a change would remove.
+- **An upgrade keeps a plugin enabled or disabled as it was**, whatever its package says.
+- **A plugin's platform settings that the server sets itself** (`application.yml`, an environment variable) are shown with
+  the value in force and where it comes from, on the console and in the API (`source`, `overridden`). They no longer stay
+  in `pendingRestart` after a restart, and saving the form does not write over them.
+- **Plugin changes run one at a time and put folders in place whole**, from the console and the API alike; a change
+  that fails or is cut short by a stop leaves a whole version of the plugin, and an `<id>.installing` folder an earlier
+  release left behind is cleaned up. While an install through the API is queued or running, other changes of
+  that plugin, an upload on the console included, are refused (`409 plugin.install-pending`).
+- **An uninstalled plugin that still runs** reads `present: false, enabled: false`, and uninstalling it again answers
+  `200` and changes nothing.
+- **Retry clears the quarantine of a disabled plugin too**, and installing the same build again no longer clears it.
+
+Admin API:
+- **A bad or unfinished upload answers `404`, `409` or `400` without an `Idempotency-Key` too**; plugin install, restore
+  and create-from-backup answered `500`.
+- **Pages of the activity log and of bandwidth no longer skip or repeat entries** while either changes. Bandwidth is
+  listed by site id.
+- **The description says more of what a call can answer:** `401`, `403` and `429` on every operation, `503` on the ones
+  that start a job, and the codes of the users, permissions, plugins, restores and protection operations. Two codes that
+  never occur are gone.
+
+Protection and logs:
+- **A change of login protection no longer erases a CAPTCHA secret the server cannot decrypt** (its key missing or
+  changed). Such a CAPTCHA counts as not configured, so it locks nobody out, and it can be switched off.
+- **Saving login protection repairs a malformed file**, and keeps what it held beside it as `….malformed-<time>`. A file
+  the server cannot read is never written over, and is read again within seconds once it can be. A setting left out of a
+  hand-written file has its documented default; before, the honeypot was off and the reCAPTCHA v3 threshold `0`.
+- **A manual block that cannot be stored says so** (`unsaved` in the API, a message on the DoS screen): it applies on
+  that server and is stored as soon as that works.
+- **A trusted proxy or a token's address range on link-local IPv6** (`fe80::/10`) now matches.
+- **At most 10,000 automatic blocks are in force**, the DoS screen shows them by page and says when an address was not
+  blocked, and a timed range ends when its time is up.
+- **A stored log level that would silence the access or protection log** is raised at start, with a warning, and shown.
+- **Every action in the activity and audit logs has a label** in English and Spanish.
+- **The installer leaves a file system mounted below the data folder as it is** when it closes the folder to other
+  accounts.
+
 ## [1.5.0] — 2026-12-23
 
 _A minor release that completes the admin API's coverage of the platform console: platform settings, kernel

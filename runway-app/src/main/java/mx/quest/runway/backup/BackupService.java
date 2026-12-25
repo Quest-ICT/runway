@@ -34,6 +34,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import mx.quest.runway.event.HostWriteScope;
+import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.plugin.ContributionGuard;
 import mx.quest.runway.plugin.LoadedPlugin;
 import mx.quest.runway.plugin.PluginSettingDef;
@@ -54,10 +55,14 @@ import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserFile;
 import mx.quest.runway.storage.Yaml;
+import mx.quest.runway.storage.YamlStore;
 import mx.quest.runway.storage.Zips;
+import mx.quest.runway.web.LogSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 
 /**
@@ -205,7 +210,8 @@ public class BackupService {
      * ({@link #transferOmissions}): every path a loaded plugin declares under {@code siteData.personal}, and the
      * whole {@code plugins/<id>/} folder of any plugin that is not loaded (nobody can say what in it is personal),
      * and the pending editorial work under {@code templates/.pending/} ({@link #pendingWorkOmission}: reviewer
-     * names and notes, unpublished drafts). The manifest's {@code omitted} list names what was left out. What remains is the site's content,
+     * names and notes, unpublished drafts), and any plugin settings file that cannot be read ({@link
+     * #unreadableSettings}). The manifest's {@code omitted} list names what was left out. What remains is the site's content,
      * presentation and settings: enough to stand it up somewhere else, and not enough to impersonate it.
      *
      * <p>A transfer archive restores through the ordinary restore path; the site simply comes up with no
@@ -320,49 +326,108 @@ public class BackupService {
     }
 
     private RestoreReport doRestore(String siteId, InputStream in, RestoreOptions options) throws IOException {
-        // The live record is read only when an option needs it: an archive or a live site too damaged to parse still
-        // restores with the archive's routing, as it always has.
+        // The live record is required only when an option needs it: a live site too damaged to parse still restores
+        // with the archive's routing, as it always has. Checked here so a refusal comes before the archive is unpacked;
+        // what is kept is read again at the swap.
         boolean needsLive = options.routing() == RestoreOptions.Routing.KEEP || options.keepLiveState()
                 || options.searchEngines() == RestoreOptions.SearchEnginesChoice.KEEP;
-        Site live = needsLive ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId)) : null;
-        Path liveDir = layout.siteDir(siteId);
+        if (needsLive) {
+            sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId));
+        }
         requireRestoreChoice(options);
+        boolean existed = sites.exists(siteId);
         List<String> warnings = new ArrayList<>();
-        SearchEngines[] archivedSetting = new SearchEngines[1];
-        Staged staged = stageAndSwap(siteId, in, true, warnings, (manifest, staging) -> {
-            requireSameSite(siteId, manifest, staging);
-            applyUsers(options.users(), staging, liveDir);
-            if (options.searchEngines() == RestoreOptions.SearchEnginesChoice.KEEP) {
-                archivedSetting[0] = keepSearchEngines(staging, live);
+        Staged staged = stageAndSwap(siteId, in, true, warnings,
+                (manifest, staging) -> requireSameSite(siteId, manifest, staging), (archived, staging) -> {
+                    if (existed && !sites.exists(siteId)) {
+                        throw new IOException("the site " + siteId + " was deleted while its backup was unpacked");
+                    }
+                    Site live = needsLive ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId))
+                            : readableRecord(siteId);
+                    applyUsers(options.users(), staging, layout.siteDir(siteId));
+                    return settled(siteId, archived, live, options, warnings);
+                });
+        Settled record = staged.record();
+        // The on-disk swap is what the caches track: RESTORED fans out NOW, before the (failure-tolerant) participant
+        // imports, so a participant error can never leave stale caches serving the pre-restore site.
+        List<RestoreReport.ParticipantOutcome> outcomes;
+        try {
+            events.publishEvent(new SiteChangedEvent(siteId, SiteChangedEvent.Kind.RESTORED));
+            outcomes = importParticipants(siteId, staged.pluginData(), staged.manifest());
+        } finally {
+            // The site's previous copy is in there: gone whatever a listener does, since it must never be taken for the
+            // site again (settle). Unless its logs could not be carried over yet: then it waits for the next restore or
+            // start.
+            if (staged.settled()) {
+                deleteRecursively(staged.work());
             }
-        });
-        List<String> released = List.of();
-        if (options.routing() == RestoreOptions.Routing.KEEP) {
-            keepRouting(siteId, live);
-        } else {
-            released = releaseHostsClaimedElsewhere(siteId, warnings);
         }
-        if (options.keepLiveState()) {
-            keepLiveState(siteId, live);
-        }
-        RestoreReport.SearchEnginesOutcome searchEngines = applySearchEngines(siteId, options.searchEngines(), live,
-                archivedSetting[0]);
-        // The on-disk swap is what the caches track — evict + fan out RESTORED NOW, before the (failure-tolerant)
-        // participant imports, so a participant error can never leave stale caches serving the pre-restore site.
-        sites.evict(siteId);
-        events.publishEvent(new SiteChangedEvent(siteId, SiteChangedEvent.Kind.RESTORED));
-        List<RestoreReport.ParticipantOutcome> outcomes = importParticipants(siteId, staged.pluginData(),
-                staged.manifest());
-        if (staged.settled()) {
-            deleteRecursively(staged.work());
-        } // else: the site's previous logs wait in it for the next restore or start (swapIntoPlace)
         log.info("restored site '{}' from backup (users: {}, routing: {}, search engines: {} ({}))", siteId,
-                lower(options.users()), lower(options.routing()), searchEngines.result(), searchEngines.mode());
-        Site restored = readableRecord(siteId);   // the report must never fail a restore that has happened
+                lower(options.users()), lower(options.routing()), record.searchEngines().result(),
+                record.searchEngines().mode());
         return report(siteId, staged.manifest(), staged.stats(), false, lower(options.users()),
                 reportedAccounts(layout.siteDir(siteId).resolve(USERS_FILE), warnings), lower(options.routing()),
-                restored == null ? List.of() : restored.hosts(), restored == null ? null : restored.baseUrl(),
-                released, searchEngines, outcomes, warnings);
+                record.site().hosts(), record.site().baseUrl(), record.released(), record.searchEngines(), outcomes,
+                warnings);
+    }
+
+    /**
+     * The restored site's record: the archive's, with what {@code options} keep of the site taken from {@code live},
+     * its record at the moment of the swap. It is in the staged folder before the swap, so the restored site is never
+     * served, nor left by a failure, with the archive's routing, state or search-engines setting where the site's own
+     * was to stay.
+     *
+     * <p>The archive's hosts date from when it was taken. Another site may have been given one of them since, and two
+     * sites must never answer on one host, so the ones still free are kept and the others left out, with a warning
+     * naming them; the operator adds one again with Edit hosts once it is free.
+     *
+     * @param live the site's record now; may be {@code null} only when {@code options} keep nothing of it
+     */
+    private Settled settled(String siteId, Site archived, Site live, RestoreOptions options, List<String> warnings) {
+        Site result = archived;
+        List<String> released = List.of();
+        if (options.routing() == RestoreOptions.Routing.KEEP) {
+            result = result.withHosts(live.hosts()).withBaseUrl(live.baseUrl());
+            if (!result.equals(archived)) {
+                log.info("restored site '{}' keeps its hosts and base URL (the backup's were {} and {})", siteId,
+                        archived.hosts(), archived.baseUrl());
+            }
+        } else {
+            released = SiteHosts.claimedElsewhere(sites, siteId, archived.hosts());
+            if (!released.isEmpty()) {
+                List<String> taken = released;
+                result = result.withHosts(archived.hosts().stream().filter(host -> !taken.contains(host)).toList());
+                log.warn("restored site '{}' without host(s) {}: another site answers on them now", siteId, taken);
+                warnings.add(releasedWarning(taken));
+            }
+            options.routingCheck().accept(live, result);
+        }
+        if (options.keepLiveState()) {
+            result = result.withStatus(live.status()).withMaintenance(live.maintenance(), live.maintenanceMessage());
+        }
+        if (options.searchEngines() == RestoreOptions.SearchEnginesChoice.KEEP) {
+            result = result.withSearchEngines(live.searchEngines());
+        }
+        RestoreReport.SearchEnginesOutcome engines = outcome(options, archived.searchEngines(), live,
+                result.searchEngines(), warnings);
+        return new Settled(result, released, engines);
+    }
+
+    /** The search-engines part of a restore's report, with the warning when it makes a hidden site visible again. */
+    private static RestoreReport.SearchEnginesOutcome outcome(RestoreOptions options, SearchEngines archived, Site live,
+                                                              SearchEngines result, List<String> warnings) {
+        RestoreReport.SearchEnginesOutcome outcome = new RestoreReport.SearchEnginesOutcome(
+                options.searchEngines().key(), archived.key(), result.key(),
+                live == null ? null : live.searchEngines().key());
+        if (outcome.exposed()) {
+            warnings.add("the site was hidden from search engines and is visible to them again, as the backup records "
+                    + "it");
+        }
+        return outcome;
+    }
+
+    private static String releasedWarning(List<String> taken) {
+        return "restored without host(s) " + taken + ": another site answers on them now";
     }
 
     /**
@@ -406,21 +471,22 @@ public class BackupService {
             hosts = archived.stream().filter(h -> !taken.contains(h)).toList();
             baseUrl = scan.site().baseUrl();
             if (!released.isEmpty()) {
-                warnings.add("restored without host(s) " + released + ": another site answers on them now");
+                warnings.add(releasedWarning(released));
             }
+            options.routingCheck().accept(readableRecord(siteId), siteRecord(scan.siteYaml()).withHosts(hosts));
         } else {
             Site live = sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId));
             hosts = live.hosts();
             baseUrl = live.baseUrl();
         }
         SearchEngines archived = scan.site().searchEngines();
-        SearchEngines result = options.searchEngines() == RestoreOptions.SearchEnginesChoice.KEEP
-                ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId)).searchEngines()
-                : archived;
+        boolean keep = options.searchEngines() == RestoreOptions.SearchEnginesChoice.KEEP;
+        Site now = keep ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId))
+                : readableRecord(siteId);
+        RestoreReport.SearchEnginesOutcome engines = outcome(options, archived, now,
+                keep ? now.searchEngines() : archived, warnings);
         return report(siteId, scan.manifest(), scan.stats(), true, lower(options.users()), users,
-                lower(options.routing()), hosts, baseUrl, released,
-                new RestoreReport.SearchEnginesOutcome(options.searchEngines().key(), archived.key(), result.key()),
-                offered(scan), warnings);
+                lower(options.routing()), hosts, baseUrl, released, engines, offered(scan), warnings);
     }
 
     /**
@@ -444,6 +510,14 @@ public class BackupService {
      */
     public RestoreReport inspectCreate(String newId, List<String> hosts, InputStream in, RestoreOptions.Users users,
                                        RestoreOptions.SearchEnginesChoice searchEngines) throws IOException {
+        return inspectCreate(newId, hosts, in, users, searchEngines, true);
+    }
+
+    /** {@link #inspectCreate(String, List, InputStream, RestoreOptions.Users, RestoreOptions.SearchEnginesChoice)},
+     *  without the archive's base URL when {@code takeBaseUrl} is false, as {@link #createFromBackup} then does. */
+    public RestoreReport inspectCreate(String newId, List<String> hosts, InputStream in, RestoreOptions.Users users,
+                                       RestoreOptions.SearchEnginesChoice searchEngines, boolean takeBaseUrl)
+            throws IOException {
         requireNewSiteChoice(searchEngines);
         if (users == RestoreOptions.Users.KEEP) {
             throw new IllegalArgumentException("a new site has no accounts to keep: use replace, disable or none");
@@ -463,13 +537,14 @@ public class BackupService {
         };
         SearchEngines archived = scan.site().searchEngines();
         return report(newId, scan.manifest(), scan.stats(), true, lower(users), accounts, "new",
-                normalized, scan.site().baseUrl(), List.of(),
+                normalized, newSiteBaseUrl(scan.site().baseUrl(), takeBaseUrl, warnings), List.of(),
                 new RestoreReport.SearchEnginesOutcome(searchEngines.key(), archived.key(),
                         newSiteSearchEngines(searchEngines, archived).key()), offered(scan), warnings);
     }
 
     /** What a dry run reads from an archive. */
-    private record Scan(BackupManifest manifest, ArchivedSite site, byte[] usersYaml, java.util.Set<String> pluginKeys,
+    private record Scan(BackupManifest manifest, ArchivedSite site, byte[] siteYaml, byte[] usersYaml,
+                        java.util.Set<String> pluginKeys,
                         ArchiveStats stats) {
     }
 
@@ -534,7 +609,8 @@ public class BackupService {
         if (manifest == null || siteFiles == 0 || siteYaml == null) {
             throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
         }
-        return new Scan(manifest, parseArchivedSite(siteYaml), usersYaml, keys,
+        siteRecord(siteYaml); // the real restore refuses what is not a site record
+        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, keys,
                 new ArchiveStats(entries, total, largest));
     }
 
@@ -551,6 +627,7 @@ public class BackupService {
 
     private List<String> notInstalled(Scan scan) {
         List<String> warnings = new ArrayList<>();
+        warnUnknownSetting(scan.site(), warnings);
         for (String key : participantKeys(scan.manifest(), scan.pluginKeys())) {
             if (participants.find(key).isEmpty()) {
                 warnings.add("participant '" + key + "' is not installed here, so its data stays unrestored");
@@ -648,12 +725,40 @@ public class BackupService {
      * setting. Read as plain YAML,
      * not as a site record, so an archive from an older Runway, with fields since added or renamed, is still judged.
      */
-    private record ArchivedSite(String id, List<String> hosts, String baseUrl, SearchEngines searchEngines) {
+    private record ArchivedSite(String id, List<String> hosts, String baseUrl, SearchEngines searchEngines,
+                                String unknownSearchEngines) {
+    }
+
+    /**
+     * The archive's {@code site.yml} as the site record it will be. Refused before the swap when it is not one (a
+     * status that does not exist, no name or default language): in place, the site would answer nothing and could not
+     * be edited.
+     *
+     * @throws IOException when it is not a site record
+     */
+    private static Site siteRecord(byte[] yaml) throws IOException {
+        Site record;
+        try {
+            record = Yaml.read(new ByteArrayInputStream(yaml), Site.class);
+        } catch (RuntimeException unreadable) {
+            throw new IOException("not a valid Runway site backup (site.yml is not a site record)", unreadable);
+        }
+        if (record == null) {
+            throw new IOException("not a valid Runway site backup (site.yml is empty)");
+        }
+        return record;
+    }
+
+    private static void warnUnknownSetting(ArchivedSite site, List<String> warnings) {
+        if (site.unknownSearchEngines() != null) {
+            warnings.add("the backup's searchEngines value '" + site.unknownSearchEngines() + "' is neither visible "
+                    + "nor hidden, so it reads as hidden");
+        }
     }
 
     private static ArchivedSite readArchivedSite(Path file) throws IOException {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            return new ArchivedSite(null, List.of(), null, SearchEngines.VISIBLE);
+            return new ArchivedSite(null, List.of(), null, SearchEngines.VISIBLE, null);
         }
         try (InputStream in = Files.newInputStream(file)) {
             return parseArchivedSite(in.readAllBytes());
@@ -668,15 +773,18 @@ public class BackupService {
             throw new IOException("not a valid Runway site backup (site.yml is unreadable)", unreadable);
         }
         if (!(parsed instanceof Map<?, ?> map)) {
-            return new ArchivedSite(null, List.of(), null, SearchEngines.VISIBLE);
+            return new ArchivedSite(null, List.of(), null, SearchEngines.VISIBLE, null);
         }
         List<String> hosts = map.get("hosts") instanceof List<?> list
                 ? list.stream().filter(java.util.Objects::nonNull).map(Object::toString).toList() : List.of();
         // The setting as the site record reads it: absent is visible (an archive from before it existed).
-        SearchEngines searchEngines = SearchEngines.fromKey(
-                map.get("searchEngines") == null ? null : map.get("searchEngines").toString());
+        // An unknown value reads as hidden, and goes to the report cut short: it is the archive's text, not ours to log.
+        String setting = map.get("searchEngines") == null ? "" : map.get("searchEngines").toString();
+        Optional<SearchEngines> known = setting.isBlank() ? Optional.of(SearchEngines.VISIBLE)
+                : SearchEngines.parseStrict(setting);
         return new ArchivedSite(map.get("id") == null ? null : map.get("id").toString(), hosts,
-                map.get("baseUrl") == null ? null : map.get("baseUrl").toString(), searchEngines);
+                map.get("baseUrl") == null ? null : map.get("baseUrl").toString(), known.orElse(SearchEngines.HIDDEN),
+                known.isPresent() ? null : LogSafe.value(setting, 40));
     }
 
     /** The accounts in {@code file} for a report; an unreadable file is a warning, never a failed restore. */
@@ -702,73 +810,6 @@ public class BackupService {
             }
         }
         return null;
-    }
-
-    /** Puts the suspension and maintenance state the site had before the restore back on the restored record. */
-    private void keepLiveState(String siteId, Site live) throws IOException {
-        sites.evict(siteId);
-        Site restored = sites.find(siteId).orElseThrow(() -> new IOException("the restored site has no record"));
-        if (restored.status() != live.status() || restored.maintenance() != live.maintenance()
-                || !Objects.equals(restored.maintenanceMessage(), live.maintenanceMessage())) {
-            sites.save(restored.withStatus(live.status()).withMaintenance(live.maintenance(),
-                    live.maintenanceMessage()));
-        }
-    }
-
-    /**
-     * Writes the live site's search-engines setting into the staged {@code site.yml}, before the swap, so the restored
-     * record carries it from its first moment: a hidden site restored from an archive that says visible is never
-     * served visible, not even between the swap and the end of the restore, and not after a failure in between.
-     *
-     * @return what the archive recorded, for the report; {@code null} when the staged record is unreadable (left as
-     *         it is: the restore then reports it as {@link #applySearchEngines} always has)
-     */
-    static SearchEngines keepSearchEngines(Path staging, Site live) throws IOException {
-        Path file = staging.resolve("site.yml");
-        Site archived;
-        try (InputStream in = Files.newInputStream(file)) {
-            archived = Yaml.read(in, Site.class);
-        } catch (IOException | RuntimeException unreadable) {
-            return null;
-        }
-        if (archived == null) {
-            return null;
-        }
-        if (archived.searchEngines() != live.searchEngines()) {
-            try (java.io.OutputStream out = Files.newOutputStream(file)) {
-                Yaml.write(out, archived.withSearchEngines(live.searchEngines()));
-            }
-        }
-        return archived.searchEngines();
-    }
-
-    /**
-     * Settles the restored site's search-engines setting and says what happened. The swap has put the archive's
-     * {@code site.yml} in place, so the record now carries the archive's setting (visible when the archive predates
-     * it). With {@link RestoreOptions.SearchEnginesChoice#KEEP} the setting the site had before the restore is put
-     * back: a staging copy stays hidden whatever the production archive says ({@link #keepSearchEngines} already
-     * wrote it into the staged record, and this settles any record it could not read). An unreadable record is left
-     * alone (the restore has happened and the report must not fail it), reported as visible.
-     *
-     * @param archivedBeforeKeep what the archive recorded, when {@link #keepSearchEngines} rewrote the staged record;
-     *                           {@code null} to read it from the restored record
-     */
-    private RestoreReport.SearchEnginesOutcome applySearchEngines(String siteId,
-                                                                  RestoreOptions.SearchEnginesChoice choice,
-                                                                  Site live, SearchEngines archivedBeforeKeep)
-            throws IOException {
-        Site restored = readableRecord(siteId);
-        SearchEngines archived = archivedBeforeKeep != null ? archivedBeforeKeep
-                : restored == null ? SearchEngines.VISIBLE : restored.searchEngines();
-        SearchEngines result = archived;
-        if (choice == RestoreOptions.SearchEnginesChoice.KEEP && live != null && restored != null) {
-            result = live.searchEngines();
-            if (restored.searchEngines() != result) {
-                sites.save(restored.withSearchEngines(result));
-                sites.evict(siteId);
-            }
-        }
-        return new RestoreReport.SearchEnginesOutcome(choice.key(), archived.key(), result.key());
     }
 
     private static String lower(Enum<?> value) {
@@ -800,52 +841,11 @@ public class BackupService {
         }
     }
 
-    /** Puts the hosts and base URL the site had before the restore back on the restored record. */
-    private void keepRouting(String siteId, Site live) throws IOException {
-        sites.evict(siteId);
-        Site restored = sites.find(siteId).orElseThrow(() -> new IOException("the restored site has no record"));
-        if (!restored.hosts().equals(live.hosts()) || !Objects.equals(restored.baseUrl(), live.baseUrl())) {
-            sites.save(restored.withHosts(live.hosts()).withBaseUrl(live.baseUrl()));
-            log.info("restored site '{}' keeps its hosts and base URL (the backup's were {} and {})", siteId,
-                    restored.hosts(), restored.baseUrl());
-        }
-    }
-
-    /**
-     * A backup carries the hosts its site answered on when it was taken. Another site may have been given one of
-     * them since, and two sites must never answer on one host, so a restore keeps the hosts that are still free and
-     * drops the others, with a warning naming them. The operator re-adds a dropped host with Edit hosts once it
-     * is free.
-     */
-    private List<String> releaseHostsClaimedElsewhere(String siteId, List<String> warnings) {
-        sites.evict(siteId);
-        Site restored;
-        try {
-            restored = sites.find(siteId).orElse(null);
-        } catch (RuntimeException unreadable) {
-            return List.of(); // an unreadable record routes nowhere, so it claims nothing; the restore itself goes on
-        }
-        if (restored == null) {
-            return List.of();
-        }
-        synchronized (SiteHosts.CLAIMS) {
-            List<String> taken = SiteHosts.claimedElsewhere(sites, siteId, restored.hosts());
-            if (taken.isEmpty()) {
-                return List.of();
-            }
-            List<String> kept = restored.hosts().stream().filter(host -> !taken.contains(host)).toList();
-            sites.save(restored.withHosts(kept));
-            log.warn("restored site '{}' without host(s) {}: another site answers on them now", siteId, taken);
-            warnings.add("restored without host(s) " + taken + ": another site answers on them now");
-            return taken;
-        }
-    }
-
     /**
      * Creates a <b>new</b> site {@code newId} from an uploaded backup — the inverse of restore. The archive is
-     * staged into the new folder, then its {@code site.yml} is rewritten to the new identity ({@code newId} +
-     * {@code name} + {@code hosts}) <em>before any observer sees it</em>, so the clone is fully independent of
-     * the source site (which may still exist). Locales and base URL are carried over from the backup.
+     * staged and its {@code site.yml} rewritten to the new identity ({@code newId} + {@code name} + {@code hosts})
+     * <em>before the folder is put in place</em>, so the clone is fully independent of the source site (which may
+     * still exist). Locales and base URL are carried over from the backup.
      *
      * @throws IllegalStateException if a site with {@code newId} already exists
      * @throws IllegalArgumentException if a host is malformed or already belongs to another site ({@link SiteHosts})
@@ -882,6 +882,20 @@ public class BackupService {
     public RestoreReport createFromBackup(String newId, String name, List<String> hosts, InputStream in,
                                           RestoreOptions.Users users,
                                           RestoreOptions.SearchEnginesChoice searchEngines) throws IOException {
+        return createFromBackup(newId, name, hosts, in, users, searchEngines, true);
+    }
+
+    /**
+     * {@link #createFromBackup(String, String, List, InputStream, RestoreOptions.Users,
+     * RestoreOptions.SearchEnginesChoice)}, saying whether the new site takes the archive's base URL.
+     *
+     * @param takeBaseUrl {@code false} for a caller who may not decide where a site's links point: the new site then
+     *                    has none and its links use its first host, with a warning in the report when the archive had one
+     */
+    public RestoreReport createFromBackup(String newId, String name, List<String> hosts, InputStream in,
+                                          RestoreOptions.Users users,
+                                          RestoreOptions.SearchEnginesChoice searchEngines, boolean takeBaseUrl)
+            throws IOException {
         requireNewSiteChoice(searchEngines);
         if (users == RestoreOptions.Users.KEEP) {
             throw new IllegalArgumentException("a new site has no accounts to keep: use replace, disable or none");
@@ -893,7 +907,7 @@ public class BackupService {
         hosts = normalizedHosts;
         // The write scope wraps the lock (HostWriteScope): plugin event callbacks run once it is released.
         try (HostWriteScope scope = HostWriteScope.enter()) {
-            return createFromBackupLocked(newId, name, hosts, in, users, searchEngines);
+            return createFromBackupLocked(newId, name, hosts, in, users, searchEngines, takeBaseUrl);
         }
     }
 
@@ -912,6 +926,15 @@ public class BackupService {
         }
     }
 
+    private static String newSiteBaseUrl(String archived, boolean take, List<String> warnings) {
+        if (take || archived == null) {
+            return archived;
+        }
+        warnings.add("the new site has no base URL: the backup's (" + LogSafe.value(archived, 120) + ") was left out, "
+                + "because setting one needs MANAGE_TENANCIES");
+        return null;
+    }
+
     private static SearchEngines newSiteSearchEngines(RestoreOptions.SearchEnginesChoice choice,
                                                       SearchEngines archived) {
         return choice == RestoreOptions.SearchEnginesChoice.HIDDEN ? SearchEngines.HIDDEN : archived;
@@ -919,8 +942,8 @@ public class BackupService {
 
     private RestoreReport createFromBackupLocked(String newId, String name, List<String> hosts, InputStream in,
                                                  RestoreOptions.Users users,
-                                                 RestoreOptions.SearchEnginesChoice searchEngines)
-            throws IOException {
+                                                 RestoreOptions.SearchEnginesChoice searchEngines,
+                                                 boolean takeBaseUrl) throws IOException {
         ReentrantLock lock = lockFor(newId);
         lock.lock();
         try {
@@ -932,22 +955,26 @@ public class BackupService {
             List<String> warnings = new ArrayList<>();
             // A new site starts its own logs.
             Staged staged = stageAndSwap(newId, in, false, warnings,
-                    (manifest, staging) -> applyUsers(users, staging, null));
+                    (manifest, staging) -> applyUsers(users, staging, null), (source, staging) -> {
+                        // The archive's record carries the SOURCE identity: the new one is written before the swap.
+                        // Another site may have taken the id or a host while the upload was staged.
+                        if (sites.exists(newId)) {
+                            throw new IllegalStateException("a site with id '" + newId + "' already exists");
+                        }
+                        SiteHosts.requireUnclaimed(sites, newId, hosts);
+                        String siteName = (name == null || name.isBlank()) ? source.name() : name.strip();
+                        // The editorial level travels: a site that required review keeps requiring it in its copy. So
+                        // does the search-engines setting: a copy of a hidden site starts hidden, and so does any copy
+                        // asked to.
+                        Site created = new Site(newId, siteName, hosts, source.defaultLocale(), source.locales(),
+                                newSiteBaseUrl(source.baseUrl(), takeBaseUrl, warnings), SiteStatus.ACTIVE, false,
+                                null, source.editorial(),
+                                newSiteSearchEngines(searchEngines, source.searchEngines()));
+                        return new Settled(created, List.of(), new RestoreReport.SearchEnginesOutcome(
+                                searchEngines.key(), source.searchEngines().key(), created.searchEngines().key()));
+                    });
+            Site created = staged.record().site();
             try {
-                // The staged site.yml still carries the SOURCE identity — no event has fired, so rewrite it now.
-                Site source = sites.find(newId).orElseThrow(() -> new IOException("restored site.yml is unreadable"));
-                String siteName = (name == null || name.isBlank()) ? source.name() : name.strip();
-                // The editorial level travels: a site that required review keeps requiring it in its copy. So does
-                // the search-engines setting: a copy of a hidden site starts hidden, and so does any copy asked to.
-                Site created = new Site(newId, siteName, hosts,
-                        source.defaultLocale(), source.locales(), source.baseUrl(), SiteStatus.ACTIVE, false, null,
-                        source.editorial(), newSiteSearchEngines(searchEngines, source.searchEngines()));
-                synchronized (SiteHosts.CLAIMS) {
-                    // Another site may have claimed a host while the upload was staged.
-                    SiteHosts.requireUnclaimed(sites, newId, hosts);
-                    sites.save(created); // overwrite site.yml with the new identity (invalidates the newId cache)
-                }
-                sites.evict(newId);
                 // A backup import: mark it so birth-time default seeders (e.g. the favicon) stand down — an
                 // imported site must be a faithful copy of its backup, never gaining a default the source lacked.
                 events.publishEvent(SiteChangedEvent.createdFromBackup(newId));
@@ -957,11 +984,9 @@ public class BackupService {
                         lower(users), created.searchEngines().key());
                 return report(newId, staged.manifest(), staged.stats(), false, lower(users),
                         reportedAccounts(layout.siteDir(newId).resolve(USERS_FILE), warnings), "new", created.hosts(),
-                        created.baseUrl(), List.of(), new RestoreReport.SearchEnginesOutcome(searchEngines.key(),
-                                source.searchEngines().key(), created.searchEngines().key()), outcomes, warnings);
-            } catch (IOException | RuntimeException failed) {
-                // The backup's site.yml didn't yield a valid site AFTER the swap — undo the half-created folder
-                // so no orphan (carrying the source id) is left behind, and no phantom blocks a retry.
+                        created.baseUrl(), List.of(), staged.record().searchEngines(), outcomes, warnings);
+            } catch (RuntimeException failed) {
+                // Announcing the new site failed: undo it, so no phantom blocks a retry.
                 sites.evict(newId);
                 deleteRecursively(layout.siteDir(newId));
                 throw failed;
@@ -975,17 +1000,38 @@ public class BackupService {
 
     /** The result of staging a backup: the manifest, the plugin data to import, and the work dir to clean up. */
     private record Staged(BackupManifest manifest, Map<String, Map<String, byte[]>> pluginData, Path work,
-                          boolean settled, ArchiveStats stats) {
+                          boolean settled, ArchiveStats stats, Settled record) {
+    }
+
+    /**
+     * What the swapped-in site is.
+     *
+     * @param site          its record, as written to {@code site.yml}
+     * @param released      the archive's hosts left out because another site answers on them
+     * @param searchEngines the setting before, in the archive and now
+     */
+    private record Settled(Site site, List<String> released, RestoreReport.SearchEnginesOutcome searchEngines) {
+    }
+
+    /**
+     * Decides the record the staged site goes live with, from the archive's. Runs under {@link SiteHosts#CLAIMS} and
+     * the site's own lock, right before the swap and under the same hold, so nothing it read can change in between: a
+     * site hidden, suspended or given other hosts while a large archive was unpacked keeps that.
+     */
+    @FunctionalInterface
+    private interface Settling {
+        Settled apply(Site archived, Path staging) throws IOException;
     }
 
     /**
      * Extracts + validates the archive into a staging dir and atomically swaps it into {@code siteId}'s folder.
      * Publishes no event and imports no participant data — the caller owns the lifecycle (restore vs create),
      * so create can rewrite the identity before anything observes the swapped-in files. {@code keepTransient}: the
-     * live site's logs and stats stay with it (a restore), or are dropped (a new site starts its own).
+     * live site's logs and stats stay with it (a restore), or are dropped (a new site starts its own). The previous copy
+     * stays in the work folder, which the caller deletes: removing a large one is not done under the locks.
      */
     private Staged stageAndSwap(String siteId, InputStream in, boolean keepTransient, List<String> warnings,
-                                StagingStep step) throws IOException {
+                                StagingStep step, Settling settling) throws IOException {
         Path siteDir = layout.siteDir(siteId);
         Path work = workDir(siteId);
         Path staging = work.resolve("staging");
@@ -1066,15 +1112,41 @@ public class BackupService {
             deleteRecursively(work);
             throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
         }
+        Path recordFile = staging.resolve("site.yml");
+        Site archived;
+        boolean rewrite;
         try {
             step.apply(manifest, staging);   // the caller's checks and changes, with the live site still untouched
+            byte[] yaml = Files.readAllBytes(recordFile);
+            archived = siteRecord(yaml);
+            ArchivedSite raw = parseArchivedSite(yaml);
+            warnUnknownSetting(raw, warnings);
+            rewrite = raw.unknownSearchEngines() != null; // so the value is not logged at every later read
         } catch (IOException | RuntimeException refused) {
             deleteRecursively(work);
             throw refused;
         }
         warnings.addAll(warnParticipantDrift(siteId, manifest, pluginData));
-        boolean settled = swapIntoPlace(siteDir, staging, old, keepTransient);
-        return new Staged(manifest, pluginData, work, settled, new ArchiveStats(entries, total, largest));
+        BackupManifest read = manifest;
+        ArchiveStats stats = new ArchiveStats(entries, total, largest);
+        synchronized (SiteHosts.CLAIMS) {
+            return sites.locked(siteId, () -> {
+                Settled record;
+                try {
+                    record = settling.apply(archived, staging);
+                    if (!record.site().equals(archived) || rewrite) {
+                        try (OutputStream out = Files.newOutputStream(recordFile)) {
+                            Yaml.write(out, record.site());
+                        }
+                    }
+                } catch (IOException | RuntimeException refused) {
+                    deleteRecursively(work);
+                    throw refused;
+                }
+                boolean settled = swapIntoPlace(siteDir, staging, old, keepTransient);
+                return new Staged(read, pluginData, work, settled, stats, record);
+            });
+        }
     }
 
     /**
@@ -1332,7 +1404,7 @@ public class BackupService {
                     continue; // logs and usage stats are transient — they never travel in a content backup
                 }
                 if (!purpose.carriesSecrets() && (isWithheldFromTransfer(rel) || pendingWorkOmission(rel) != null
-                        || personalDataOmission(rel, declarations) != null)) {
+                        || personalDataOmission(rel, declarations) != null || unreadableSettings(rel, file))) {
                     continue;
                 }
                 byte[] sanitised = purpose.carriesSecrets() ? null : sanitiseForTransfer(rel, file);
@@ -1391,7 +1463,8 @@ public class BackupService {
     }
 
     /**
-     * Atomic same-filesystem swap: current → old, staged → live, drop old; restore the original on failure.
+     * Atomic same-filesystem swap: current → old, staged → live; restore the original on failure. The caller deletes
+     * the work folder, {@code old} with it, once this returns {@code true}.
      *
      * <p><b>The site's logs and usage stats stay with the site</b> when {@code keepTransient} (a restore): a backup
      * never carries them, so the swap alone would start the audit journal again from nothing — and a restore is
@@ -1448,8 +1521,6 @@ public class BackupService {
                 return false;
             }
         }
-        deleteRecursively(late);
-        deleteRecursively(old);
         return true;
     }
 
@@ -1599,6 +1670,30 @@ public class BackupService {
         return locks.computeIfAbsent(siteId, k -> new ReentrantLock());
     }
 
+    /**
+     * A deleted site leaves nothing in the restore work folder: a previous copy waiting there for its logs would come
+     * back as the site at the next start ({@link #settle}). A restore under way holds the site's lock; it finds the site
+     * gone at its swap and cleans up after itself.
+     */
+    @EventListener
+    @Order(KernelEventOrder.RESOURCES)
+    public void onSiteDeleted(SiteChangedEvent event) {
+        if (event.kind() != SiteChangedEvent.Kind.DELETED) {
+            return;
+        }
+        ReentrantLock lock = lockFor(event.siteId());
+        if (lock.tryLock()) {
+            try {
+                deleteRecursively(workDir(event.siteId()));
+            } catch (UncheckedIOException e) {
+                log.warn("could not remove the restore work folder of the deleted site '{}': {}", event.siteId(),
+                        e.toString());
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
     private Path workDir(String siteId) {
         return layout.sites().resolve(WORK_DIR).resolve(siteId);
     }
@@ -1702,6 +1797,9 @@ public class BackupService {
                     if (label == null) {
                         label = personalDataOmission(rel, declarations);
                     }
+                    if (label == null && unreadableSettings(rel, file)) {
+                        label = rel;
+                    }
                     if (label != null) {
                         omitted.add(label);
                     }
@@ -1736,6 +1834,23 @@ public class BackupService {
         return declared == null ? null : "plugins/" + pluginId + "/" + declared;
     }
 
+    /**
+     * Whether {@code rel} is a plugin's settings file ({@code plugins/<id>.yml}) that is not a readable set of
+     * settings. A transfer copy leaves it out and lists it: nobody can tell which of its values are secrets, so it can
+     * be neither blanked nor handed over as it is.
+     */
+    private static boolean unreadableSettings(String rel, Path file) {
+        if (!rel.startsWith("plugins/") || !rel.endsWith(".yml") || rel.indexOf('/', "plugins/".length()) >= 0) {
+            return false;
+        }
+        try (InputStream in = Files.newInputStream(file)) {
+            Object parsed = Yaml.read(in, Object.class);
+            return parsed != null && !(parsed instanceof Map);
+        } catch (IOException | RuntimeException unreadable) {
+            return true;
+        }
+    }
+
     /** The label a transfer copy's manifest records for the left-out pending editorial work. */
     static final String PENDING_OMISSION = "templates/" + mx.quest.runway.page.PendingRevisionStore.PENDING_DIR + "/";
 
@@ -1756,7 +1871,8 @@ public class BackupService {
     private static boolean isWithheldFromTransfer(String rel) {
         return rel.equals("users.yml")            // sub-user records — including their password hashes
                 || rel.equals("permissions.yml")  // grants naming users the recipient will not have anyway
-                || rel.equals("bandwidth.csv");   // traffic history: the recipient's business, not theirs
+                || rel.equals("bandwidth.csv")    // traffic history: the recipient's business, not theirs
+                || YamlStore.isSetAside(rel);     // a malformed settings file: its secrets cannot be told and blanked
     }
 
     /**
@@ -1799,7 +1915,8 @@ public class BackupService {
     private byte[] neutraliseSiteRecord(Path file) throws IOException {
         Map<String, Object> record = readYamlMap(file);
         if (record == null) {
-            return null;                       // unreadable: copy it through rather than lose the file
+            // Its hosts could not be replaced, and an archive without a readable record restores nowhere.
+            throw new IOException("the site's site.yml cannot be read, so no transfer copy can be made of it");
         }
         Object id = record.get("id");
         String placeholder = (id == null ? "site" : id.toString().trim()) + ".example.com";
@@ -1824,7 +1941,7 @@ public class BackupService {
     private byte[] blankDeclaredSecrets(String pluginId, Path file) throws IOException {
         Map<String, Object> config = readYamlMap(file);
         if (config == null) {
-            return null;
+            return new byte[0]; // holds no settings, or became unreadable since it was looked at: never copied as it is
         }
         List<String> blanked = new java.util.ArrayList<>();
         blankSecretsIn(config, "", declaredSecretKeys(pluginId), blanked);
@@ -1954,7 +2071,7 @@ public class BackupService {
             Object parsed = Yaml.read(in, Map.class);
             return parsed instanceof Map ? new java.util.LinkedHashMap<>((Map<String, Object>) parsed) : null;
         } catch (IOException | RuntimeException unreadable) {
-            log.warn("could not sanitise {} for transfer — copying it unchanged: {}", file, unreadable.toString());
+            log.warn("could not read {} for a transfer copy", file);
             return null;
         }
     }

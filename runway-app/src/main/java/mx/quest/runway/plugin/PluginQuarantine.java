@@ -88,8 +88,7 @@ public final class PluginQuarantine {
                 continue;
             }
             Marker m = marker.get();
-            String digest = digest(plugin.installDir());
-            if (!plugin.descriptor().version().equals(m.version()) || !digest.equals(m.sha256())) {
+            if (!isBuild(m, plugin.descriptor(), plugin.installDir())) {
                 if (clearStale) {
                     log.info("plugin '{}' was quarantined as v{}; v{} (or different jars) is installed now — "
                             + "clearing the stale quarantine marker", plugin.id(), m.version(),
@@ -102,6 +101,21 @@ public final class PluginQuarantine {
                     + "). Install a fixed version, or use Retry on the plugins screen, then restart.");
         }
         return blocked;
+    }
+
+    /**
+     * Whether {@code marker} is about the build in {@code installDir}: the same version and the same jars. Any other
+     * build gets a fresh chance.
+     */
+    static boolean isBuild(Marker marker, PluginDescriptor descriptor, Path installDir) {
+        return java.util.Objects.equals(descriptor.version(), marker.version())
+                && digest(installDir).equals(marker.sha256());
+    }
+
+    /** Whether a marker file exists for {@code pluginId}, readable or not: what {@link #clear} would delete. */
+    public static boolean marked(Path externalRoot, String pluginId) {
+        Path file = markerFile(externalRoot, pluginId);
+        return file != null && Files.isRegularFile(file);
     }
 
     /** The marker for {@code pluginId}, if one exists and parses. */

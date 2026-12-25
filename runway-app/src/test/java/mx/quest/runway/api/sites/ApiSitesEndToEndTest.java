@@ -80,6 +80,8 @@ class ApiSitesEndToEndTest {
     private PlatformSettingsStore platform;
     @Autowired
     private AppActivityLog activity;
+    @Autowired
+    private StorageLayout layout;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -191,7 +193,7 @@ class ApiSitesEndToEndTest {
 
     @Test
     void hostsAreReplacedAndTheBaseUrlKeptUnlessNamed() throws Exception {
-        String token = token("hoster", "MANAGE_SITE_HOSTS");
+        String token = token("hoster", "MANAGE_SITE_HOSTS", "MANAGE_TENANCIES");
         HttpResponse<String> withBase = send(token, "PUT", "/__api/v1/app/sites/delta/hosts",
                 "{\"hosts\":[\"delta.test\",\"www.delta.test\"],\"baseUrl\":\"https://www.delta.test\"}");
         assertThat(withBase.statusCode()).as(withBase.body()).isEqualTo(200);
@@ -205,9 +207,80 @@ class ApiSitesEndToEndTest {
         assertThat(activity.tail(50)).anyMatch(line -> line.contains("site.hosts-updated") && line.contains("delta"));
     }
 
+    /** The site's reset mails link to its base URL, or its first host: who may move that can receive the tokens. */
+    @Test
+    void movingWhereASitesLinksPointNeedsManageTenancies() throws Exception {
+        String full = token("origin-full", "MANAGE_SITE_HOSTS", "MANAGE_TENANCIES");
+        String hosts = "/__api/v1/app/sites/delta/hosts";
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":null}").statusCode()).isEqualTo(200);
+        String hoster = token("origin-hoster", "MANAGE_SITE_HOSTS");
+        for (String query : List.of("?dryRun=true", "")) {
+            for (String body : List.of("{\"hosts\":[\"delta.test\"],\"baseUrl\":\"https://evil.example\"}",
+                    "{\"hosts\":[\"evil.example\",\"delta.test\"]}", "{\"hosts\":[]}")) {
+                assertCode(send(hoster, "PUT", hosts + query, body), 403, "site.link-origin");
+            }
+        }
+        assertThat(send(hoster, "PUT", hosts, "{\"hosts\":[\"delta.test\",\"alias.test\"]}").body())
+                .as("the other hosts are theirs to change").contains("\"hosts\":[\"delta.test\",\"alias.test\"]");
+        assertThat(activity.tail(20)).anyMatch(line -> line.contains("site.hosts-updated")
+                && line.contains("hosts=delta.test,alias.test baseUrl=-"));
+
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":\"https://www.delta.test\"}")
+                .statusCode()).isEqualTo(200);
+        assertCode(send(hoster, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":\"\"}"), 403, "site.link-origin");
+        assertThat(send(hoster, "PUT", hosts, "{\"hosts\":[\"other.test\",\"delta.test\"]}").statusCode())
+                .as("with a base URL of its own, the order of the hosts moves no link").isEqualTo(200);
+        send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":null}");
+    }
+
+    /** A site whose record cannot be read is named, not a fault of the server, and can be deleted. */
+    @Test
+    void aSiteWhoseRecordCannotBeReadSaysSoAndCanBeDeleted() throws Exception {
+        java.nio.file.Files.createDirectories(layout.siteDir("broken"));
+        java.nio.file.Files.writeString(layout.siteDir("broken").resolve("site.yml"), "id: broken\nstatus: PAUSED\n");
+        String token = token("repairer", "MANAGE_TENANCIES", "VIEW_TENANCIES");
+        assertCode(send(token, "GET", "/__api/v1/app/sites/broken", null), 503, "site.unreadable");
+        assertCode(send(token, "GET", "/__api/v1/app/health", null), 200, "\"unreadableSites\":[\"broken\"]");
+        assertThat(send(token, "GET", "/__api/v1/app/health", null).body()).contains("\"status\":\"DEGRADED\"",
+                "\"unreadableSiteCount\":1");
+        assertThat(send(token("nosy", "VIEW_AUDIT"), "GET", "/__api/v1/app/health", null).body())
+                .contains("\"unreadableSites\":[]", "\"unreadableSiteCount\":1").doesNotContain("broken");
+        assertCode(send(token, "DELETE", "/__api/v1/app/sites/broken?dryRun=true", null), 200, "UNREADABLE");
+        assertThat(sites.exists("broken")).isTrue();
+        assertCode(send(token, "DELETE", "/__api/v1/app/sites/broken", null), 200, "UNREADABLE");
+        assertThat(sites.exists("broken")).isFalse();
+        assertCode(send(token, "GET", "/__api/v1/app/health", null), 200, "\"unreadableSiteCount\":0");
+    }
+
+    /** A field the change does not name keeps the value stored now, not the one read when the call began. */
+    @Test
+    void aChangeLeavesFieldsItDoesNotNameAsTheyAreStoredNow() throws Exception {
+        String token = token("patcher", "MANAGE_TENANCIES");
+        send(token, "GET", "/__api/v1/app/sites/charlie", null); // this node has the record cached
+        Site cached = sites.find("charlie").orElseThrow();
+        SiteStore peer = new SiteStore(layout, new YamlStore());
+        peer.save(cached.withConfig("Named by a peer", cached.defaultLocale(), cached.locales()));
+        assertThat(send(token, "PATCH", "/__api/v1/app/sites/charlie", "{\"searchEngines\":\"hidden\"}").statusCode())
+                .isEqualTo(200);
+        assertThat(peer.find("charlie").orElseThrow().name()).isEqualTo("Named by a peer");
+
+        sites.find("charlie");
+        peer.save(peer.find("charlie").orElseThrow().withConfig("Named again", cached.defaultLocale(),
+                cached.locales()));
+        HttpResponse<String> languages = send(token, "PATCH", "/__api/v1/app/sites/charlie",
+                "{\"locales\":[\"" + cached.defaultLocale().toLanguageTag() + "\",\"pt\"]}");
+        assertThat(languages.body()).contains("\"name\":\"Named again\"", "pt", "\"searchEngines\":\"hidden\"");
+        send(token, "PATCH", "/__api/v1/app/sites/charlie", "{\"searchEngines\":\"visible\"}");
+    }
+
     @Test
     void theDefaultSitesHostsAlsoNeedManageTenancies() throws Exception {
-        String master = token("default-setter", "CONFIGURE_PLATFORM");
+        String master = token("default-setter", "CONFIGURE_PLATFORM", "MANAGE_TENANCIES");
+        for (String query : List.of("?dryRun=true", "")) {
+            assertCode(send(token("default-narrow" + query.length(), "CONFIGURE_PLATFORM"), "PUT",
+                    "/__api/v1/app/default-site" + query, "{\"siteId\":\"echo\"}"), 403, "site.link-origin");
+        }
+        assertThat(platform.get().defaultSite()).isEmpty();
         assertThat(send(master, "PUT", "/__api/v1/app/default-site", "{\"siteId\":\"echo\"}").body())
                 .contains("\"siteId\":\"echo\"");
         try {
@@ -267,6 +340,20 @@ class ApiSitesEndToEndTest {
         assertThat(send(token, "GET", "/__api/v1/app/demos", null).statusCode()).isEqualTo(200);
         assertCode(send(token, "POST", "/__api/v1/app/sites/install-demo",
                 "{\"demoId\":\"no-such-demo\",\"superadmin\":{\"password\":\"x\"}}"), 404, "demo.not-found");
+    }
+
+    /** Installing a demo as the default site is choosing the default site. */
+    @Test
+    void aDemoBecomesTheDefaultSiteOnlyWithManageTenancies() throws Exception {
+        String installer = token("demo-installer", "CREATE_SITES", "SET_CREDENTIALS");
+        String path = "/__api/v1/app/sites/install-demo?dryRun=true";
+        String body = "{\"demoId\":\"kettle\",\"hosts\":[\"kettle.test\"],\"superadmin\":{\"username\":\"kettleadmin\","
+                + "\"password\":\"Secret-1\"},\"makeDefault\":true}";
+        assertCode(send(installer, "POST", path, body), 403, "site.link-origin");
+        assertCode(send(installer, "POST", path.replace("?dryRun=true", ""), body), 403, "site.link-origin");
+        assertThat(sites.exists("kettle")).isFalse();
+        assertThat(send(token("demo-full", "CREATE_SITES", "SET_CREDENTIALS", "MANAGE_TENANCIES"), "POST", path, body)
+                .body()).contains("\"defaultSite\":true");
     }
 
     @Test

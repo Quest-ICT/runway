@@ -13,7 +13,8 @@ import java.util.List;
  * @param id             the folder name (= the descriptor id when well-formed)
  * @param name           the display name (descriptor {@code name}, else the id)
  * @param version        the descriptor version, or {@code "?"} when unparsable
- * @param enabledOnDisk  the descriptor's {@code enabled:} (absent = true); {@code false} when unparsable
+ * @param enabledOnDisk  the descriptor's {@code enabled:} (absent = true); {@code false} when unparsable or when the
+ *                       folder is gone
  * @param wellFormed     the {@code plugin.yml} parses, validates, and its id equals the folder name
  * @param loaded         the plugin is running <b>this</b> boot (the frozen {@link PluginRuntime})
  * @param present        a folder for this id physically exists under {@code external/plugins}
@@ -34,7 +35,8 @@ import java.util.List;
  *                       left is "the after-refresh check could not run")
  * @param linksHost      its own jars link host-internal classes — the "uses host internals" badge beside the
  *                       Blocked status (from disk)
- * @param quarantined    a quarantine marker blocks it (it broke a boot); the UI offers Retry
+ * @param quarantined    it is the build a quarantine marker names (it broke a boot): blocked, or, while disabled,
+ *                       blocked as soon as it is enabled; the UI offers Retry
  */
 public record PluginInstallation(
         String id,

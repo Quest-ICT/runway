@@ -109,10 +109,22 @@ class ApiTransportEndToEndTest {
     @Test
     void aDotSegmentCannotLeaveTheApiOnTheListener() throws Exception {
         // Sent byte for byte, so no client-side normalisation hides the attempt.
-        String response = raw(listener.boundPort(), "GET /__api/../__app HTTP/1.1\r\nHost: localhost\r\n"
-                + "Connection: close\r\n\r\n");
-        assertThat(response).doesNotStartWith("HTTP/1.1 200").doesNotContain("Runway console");
-        assertThat(response).doesNotContain(PROBE_HEADER + ": true");
+        String api = rawGet("/__api/v1/app/about");
+        assertThat(api).as("positive control: what reaches the application shows the header in this very form")
+                .startsWith("HTTP/1.1 401").contains("\r\n" + PROBE_HEADER + ": true\r\n");
+        // Resolved to a path outside the API: the listener's own empty answer, before the application.
+        for (String path : List.of("/__api/../__app", "/__api/v1/../../__app")) {
+            assertThat(rawGet(path)).as(path).startsWith("HTTP/1.1 404").doesNotContain(PROBE_HEADER)
+                    .contains("\r\nContent-Length: 0\r\n");
+        }
+        // Ambiguous: refused by the server as a bad request, before the application too.
+        for (String path : List.of("/__api/%2e%2e/__app", "/__api/..;x=y/__app", "/__api/..%2f__app")) {
+            assertThat(rawGet(path)).as(path).startsWith("HTTP/1.1 400").doesNotContain(PROBE_HEADER);
+        }
+    }
+
+    private String rawGet(String path) throws IOException {
+        return raw(listener.boundPort(), "GET " + path + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     }
 
     @Test

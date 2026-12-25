@@ -826,13 +826,14 @@ siteSettings:
     secretBoundTo: [smtpHost, smtpPort, smtpUsername]
 ```
 
-On every save of that form (app-level `settings:` and per-site `siteSettings:` alike), when **any** bound
+On every save of that form (app-level `settings:`, per-site `siteSettings:` and a placement's `widgetSettings:` alike), when **any** bound
 setting's value changes and the secret field is blank, the kernel **removes** the stored secret in the same
 write, and the console shows *"The stored value of smtpPassword was removed … Enter it again"*. Typing the
 secret again with the new host keeps the new value. Values are compared as they take effect (the stored value,
 else the default; booleans as booleans; surrounding blanks ignored), so re-saving an unchanged form never drops
 anything. Your plugin must therefore cope with a missing secret after such a save — the same as before it was
-first entered.
+first entered. A secret the operator sets on the server (`application.yml`, an environment variable) cannot be
+removed; a change of a setting it is bound to is refused instead.
 
 Bind every setting that decides **where** or **as whom** the secret is used: host, port, username, an API
 base URL, a webhook target. Do not bind cosmetic settings, or editors will be asked for the password for no
@@ -1293,8 +1294,8 @@ resolved `EdgeGuard`/`LoginAttemptGate` is still the permissive default, it **fa
 ### Its SPI implementations
 
 - **`RateLimitEdgeGuard implements EdgeGuard`** — an allowlist (trusted CIDRs) passes; a blocked address is
-  rejected **before** the token bucket, so it never consumes a token; otherwise a per-IP token bucket admits
-  the request or throttles it `429` with a short `Retry-After`. O(1) per request. A block's status depends on
+  rejected **before** the token bucket, so it never consumes a token; otherwise a per-client token bucket (an IPv4
+  address, or an IPv6 `/64`) admits the request or throttles it `429` with a short `Retry-After`. O(1) per request. A block's status depends on
   **who decided it**: an **auto-escalated** block (the rate limiter escalating) answers `429` with the block's
   real remaining seconds in `Retry-After`, because it genuinely is "too many requests" and there is an honest
   time to name — `403` with no retry time told a crawler it was forbidden, plausibly permanently, for what is
@@ -1304,7 +1305,7 @@ resolved `EdgeGuard`/`LoginAttemptGate` is still the permissive default, it **fa
   nothing than to invent a number.
 - **`SlidingWindowLoginGate implements LoginAttemptGate`** — per-IP, counts failed logins in a sliding
   window; once `maxAttempts` fall inside it the IP is locked for `lockoutSeconds`; a success clears the
-  IP. Thread-safe, with an injectable clock for deterministic tests.
+  IP. An IPv6 client is counted as its `/64`. Thread-safe, with an injectable clock for deterministic tests.
 
 `ProtectionProperties` binds the app-level schema from `runway.plugin.protection.*` — the exact prefix
 the settings loader exposes (§5).

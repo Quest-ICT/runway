@@ -34,4 +34,16 @@ class SettingTypeDecimalRangeTest {
         assertEquals(new BigDecimal("0"), save(null, "0"));
         assertEquals(new BigDecimal("0"), save("a..b", "0"), "a malformed range never turns a save into a 500");
     }
+
+    /** A list item goes into the same headers and log lines as a one-line value, so it holds no control character. */
+    @Test
+    void aListItemHoldsNoControlCharacter() {
+        PluginSettingDef list = new PluginSettingDef("hosts", "list", null, "Hosts", null);
+        assertEquals(java.util.List.of("a.example", "b.example", "c.example"),
+                SettingType.LIST.coerce(list, "a.example, b.example\r\nc.example"), "line breaks separate items");
+        SettingValidationException tab = assertThrows(SettingValidationException.class,
+                () -> SettingType.LIST.coerce(list, "a.example,b\tx.example"));
+        assertEquals("hosts", tab.key());
+        assertEquals("op.config.invalid.controlCharItem", tab.code());
+    }
 }

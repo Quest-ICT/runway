@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestBuilders.formLogin;
@@ -93,6 +94,15 @@ class PluginSettingsFormTest {
                 "<div id=\"demo-app-panel\" class=\"card mt-3\">DEMO-APP-PANEL-MARKER</div>");
         Files.writeString(demoTemplates.resolve("admin-app.th.xml"),
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<thlogic></thlogic>");
+        Path sender = Files.createDirectories(external.resolve("plugins").resolve("sender"));
+        Files.writeString(sender.resolve("plugin.yml"), """
+                id: sender
+                name: Sender
+                version: 1.0.0
+                settings:
+                  - { key: host, type: string, default: localhost }
+                  - { key: password, type: secret, secretBoundTo: [host] }
+                """);
         // A plugin using every settings-form presentation key (groups, help, advanced, showWhen, inheritsFrom,
         // requiresPlatform, helpUrl/helpAnchor) — rendered by the same shared form.
         Path grouped = Files.createDirectories(external.resolve("plugins").resolve("grouped"));
@@ -208,6 +218,63 @@ class PluginSettingsFormTest {
                 .param("level", "x")).andExpect(status().isForbidden());
         // The master keeps access.
         mvc.perform(get("/__app/plugins/delegated/settings").session(sessionFor("admin"))).andExpect(status().isOk());
+    }
+
+    /** The form shows what the server runs with, and saving it does not write that value over the server's. */
+    @Test
+    void valuesTheServerSetsAreShownWithTheirOriginAndNotWrittenByASave() throws Exception {
+        var sources = ((org.springframework.core.env.ConfigurableEnvironment) context.getEnvironment())
+                .getPropertySources();
+        sources.addLast(new org.springframework.core.env.MapPropertySource("file [/x/application.yml]",
+                java.util.Map.of("runway.plugin.demo.greeting", "hola")));
+        sources.addFirst(new org.springframework.core.env.MapPropertySource("commandLineArgs",
+                java.util.Map.of("runway.plugin.demo.max", 42)));
+        try {
+            MockHttpSession admin = sessionFor("admin");
+            String html = mvc.perform(get("/__app/plugins/demo/settings").session(admin))
+                    .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+            assertTrue(html.contains("value=\"hola\""), "application.yml's value, not the default");
+            assertTrue(html.contains("Set on the server in external/application.yml. A value saved here replaces it."));
+            assertTrue(html.contains("Set on the server in a command-line argument, which wins over this page."));
+            assertTrue(html.matches("(?s).*<input[^>]*name=\"max\"[^>]*disabled=\"disabled\".*"), "locked");
+            assertFalse(html.matches("(?s).*<input[^>]*name=\"greeting\"[^>]*disabled.*"), "editable");
+
+            mvc.perform(post("/__app/plugins/demo/settings").session(admin).with(csrf()).param("greeting", "hola")
+                    .param("enabled", "true").param("token", "")).andExpect(status().is3xxRedirection());
+            String saved = Files.readString(external.resolve("plugin-settings").resolve("demo.yml"));
+            assertTrue(saved.contains("enabled: true"), saved);
+            assertFalse(saved.contains("greeting") || saved.contains("max"), saved);
+        } finally {
+            sources.remove("file [/x/application.yml]");
+            sources.remove("commandLineArgs");
+        }
+    }
+
+    /** The operator is told, in their language, why the address cannot be changed here and where it can. */
+    @Test
+    void theAddressOfASecretTheServerSetsIsNotChangedOnTheForm() throws Exception {
+        var sources = ((org.springframework.core.env.ConfigurableEnvironment) context.getEnvironment())
+                .getPropertySources();
+        sources.addLast(new org.springframework.core.env.MapPropertySource("file [/x/application.yml]",
+                java.util.Map.of("runway.plugin.sender.password", "Server-Side-Secret")));
+        try {
+            MockHttpSession admin = sessionFor("admin");
+            var save = post("/__app/plugins/sender/settings").session(admin).with(csrf()).param("password", "");
+            assertEquals("host: it goes with the secret password, which the server sets in external/application.yml. "
+                    + "Change it there, or enter a new value for the secret in the same save.", mvc.perform(
+                    save.param("host", "evil.example")).andReturn().getFlashMap().get("error"));
+            String es = (String) mvc.perform(post("/__app/plugins/sender/settings").session(admin).with(csrf())
+                    .cookie(new jakarta.servlet.http.Cookie("runway-op-lang", "es")).locale(java.util.Locale.of("es"))
+                    .param("password", "").param("host", "evil.example")).andReturn().getFlashMap().get("error");
+            assertTrue(es.startsWith("host: está ligado al secreto password") && es.contains("Cámbielo allí"), es);
+            assertFalse(Files.exists(external.resolve("plugin-settings").resolve("sender.yml")), "nothing saved");
+            assertTrue(mvc.perform(post("/__app/plugins/sender/settings").session(admin).with(csrf())
+                    .param("host", "localhost").param("password", "")).andReturn().getFlashMap()
+                    .get("flash") != null, "posted back unchanged, it passes");
+        } finally {
+            sources.remove("file [/x/application.yml]");
+            Files.deleteIfExists(external.resolve("plugin-settings").resolve("sender.yml"));
+        }
     }
 
     @Test

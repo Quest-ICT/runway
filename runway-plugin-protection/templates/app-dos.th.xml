@@ -24,6 +24,11 @@
     <!-- Blocklist table -->
     <attr sel="#dos-l-blocks-card" th:text="#{dos.blocks.card}"/>
     <attr sel="#dos-blocks-empty" th:if="${blocks.isEmpty()}" th:text="#{dos.blocks.empty}"/>
+    <attr sel="#dos-blocks-shown" th:if="${blocksShown != null}" th:text="${blocksShown}"/>
+    <attr sel="#dos-blocks-first" th:if="${blocksFirst != null}" th:href="${blocksFirst}"
+          th:text="#{dos.blocks.first}"/>
+    <attr sel="#dos-blocks-next" th:if="${blocksNext != null}" th:href="${blocksNext}"
+          th:text="#{dos.blocks.next}"/>
     <attr sel="#dos-th-b-ip" th:text="#{dos.col.ip}"/>
     <attr sel="#dos-th-b-reason" th:text="#{dos.col.reason}"/>
     <attr sel="#dos-th-b-source" th:text="#{dos.col.source}"/>

@@ -1,6 +1,7 @@
 package mx.quest.runway.api.sites;
 
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -41,7 +42,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * Site templates in the admin API: an adapter over {@link SiteTemplateOperations}. Every
@@ -145,6 +145,11 @@ public class ApiSiteTemplatesController {
             + "deleted once imported. Written to the activity log as `site-template.imported`.")
     @ApiResponse(responseCode = "201", description = "Imported.", content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = TemplateView.class)))
+    @ApiResponse(responseCode = "404", description = "`upload.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`upload.not-complete`: complete the upload, then retry (the same "
+            + "`Idempotency-Key` works); `site-template.exists`, `site-template.reserved-id`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`site-template.bad-archive`, `site-template.missing-files`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> importZip(@RequestBody ImportBody body,
@@ -157,8 +162,8 @@ public class ApiSiteTemplatesController {
         Mode mode = Mode.of(dryRun);
         return idempotency.run(caller.principal().tokenId(), "POST", RequestPaths.normalized(request), key,
                 new ApiSitesController.Echo(body, mode), () -> {
-                    Path file = uploads.consume(caller.principal().tokenId(), "platform", null, body.uploadId(),
-                            "site-template");
+                    Path file = IdempotencyService.notStored(() -> uploads.consume(caller.principal().tokenId(),
+                            "platform", null, body.uploadId(), "site-template"));
                     byte[] zip;
                     try {
                         zip = Files.readAllBytes(file);
@@ -186,7 +191,7 @@ public class ApiSiteTemplatesController {
             + "`site-template.renamed`.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = DetailsDoc.class))))
     @ApiResponse(responseCode = "200", description = "The template as changed.")
-    public TemplateView details(@Parameter(description = ID) @PathVariable String id, @RequestBody JsonNode body,
+    public TemplateView details(@Parameter(description = ID) @PathVariable String id, @RequestBody PatchBody body,
                                 @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                 Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "name", "description");

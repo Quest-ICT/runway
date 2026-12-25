@@ -60,7 +60,24 @@ public class AppUserStore {
     }
 
     /**
-     * Upserts {@code user}. If it targets the pinned master, only a password/profile change is allowed;
+     * Changes the stored user with {@code principalId} ({@link UserStore#update}: {@code change} sees the record as it
+     * is now, and nothing is written when the user is gone). The pinned master keeps its structural guards.
+     *
+     * @return the record now stored, or empty when no user has this id
+     * @throws IllegalStateException if the change would weaken the pinned application superadmin
+     */
+    public Optional<User> update(String principalId, java.util.function.UnaryOperator<User> change) {
+        return users.update(file(), principalId, stored -> {
+            User next = change.apply(stored);
+            if (isPinned(principalId)) {
+                guardMasterMutation(stored, next);
+            }
+            return next;
+        });
+    }
+
+    /**
+     * Stores a new {@code user}; to change one, use {@link #update}. If it targets the pinned master, only a password/profile change is allowed;
      * a structural change (disable, demote, rename, un-pin, realm) is rejected.
      *
      * @throws IllegalStateException if the change would weaken the pinned application superadmin
@@ -80,10 +97,15 @@ public class AppUserStore {
      * @throws IllegalStateException if it targets the pinned application superadmin
      */
     public boolean delete(String principalId) {
+        return delete(principalId, user -> { });
+    }
+
+    /** {@link #delete(String)}, provided {@code check} accepts the record as stored now (it refuses by throwing). */
+    public boolean delete(String principalId, java.util.function.Consumer<User> check) {
         if (isPinned(principalId)) {
             throw new IllegalStateException("the application superadmin cannot be deleted");
         }
-        return users.delete(file(), principalId);
+        return users.delete(file(), principalId, check);
     }
 
     /**

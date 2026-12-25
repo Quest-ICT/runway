@@ -10,6 +10,7 @@ import mx.quest.runway.api.ApiAccess;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.api.ApiProblem;
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.sites.SiteSearchEngineOperations;
 import mx.quest.runway.ops.sites.SiteSearchEngineOperations.SearchEnginesView;
@@ -20,7 +21,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * Whether search engines may index a site, as its own managers set it: an adapter over
@@ -74,7 +74,7 @@ public class ApiSiteSearchEnginesController {
             + "`request.invalid-field`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public SearchEnginesView set(@Parameter(description = SITE_ID) @PathVariable String siteId,
-                                 @RequestBody JsonNode body,
+                                 @RequestBody PatchBody body,
                                  @Parameter(description = ApiSitesController.DRY_RUN)
                                  @RequestParam(required = false) Boolean dryRun,
                                  Authentication authentication) {

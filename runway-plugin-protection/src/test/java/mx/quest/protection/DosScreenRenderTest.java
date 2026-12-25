@@ -120,6 +120,12 @@ class DosScreenRenderTest {
 
     private String render(List<DosController.OffenderRow> offenders, List<DosController.BlockRow> blocks,
                           List<DosController.EndedRow> ended) throws IOException {
+        return render(offenders, blocks, ended, java.util.Map.of());
+    }
+
+    private String render(List<DosController.OffenderRow> offenders, List<DosController.BlockRow> blocks,
+                          List<DosController.EndedRow> ended, java.util.Map<String, Object> paging)
+            throws IOException {
         RunningPlugins running = runningWithProtection();
         MockHttpServletRequest request = new MockHttpServletRequest("GET", "/__app/dos");
         request.setRequestURI("/__app/dos");
@@ -131,6 +137,7 @@ class DosScreenRenderTest {
         model.addAttribute("offenders", offenders);
         model.addAttribute("blocks", blocks);
         model.addAttribute("ended", ended);
+        paging.forEach(model::addAttribute);
         model.addAttribute("contentTemplate", "__plugin__/protection/app-dos");
         model.addAttribute("pageTitleKey", "dos.screen.title");
 
@@ -219,6 +226,19 @@ class DosScreenRenderTest {
         assertTrue(html.contains("2026-08-20 15:04"), "and when it ended");
         assertFalse(html.contains("No blocks have ended yet."), "the empty state must give way to the row");
         assertFalse(html.contains("dos.ended."), "no raw i18n key leaks: " + html.contains("dos.ended."));
+    }
+
+    /** The count and the page links show only when there is more than the page holds. */
+    @Test
+    void thePageLinksRenderWhenThereIsMore() throws IOException {
+        DosController.BlockRow block = new DosController.BlockRow("203.0.113.7", "abuse", "manual", "-", true);
+        String html = render(List.of(), List.of(block), List.of(), java.util.Map.of("blocksShown",
+                "Showing 1 of 900 blocks.", "blocksFirst", "/__app/dos", "blocksNext", "/__app/dos?cursor=5.a%2F64"));
+        assertTrue(html.contains("Showing 1 of 900 blocks."));
+        assertTrue(html.contains("href=\"/__app/dos?cursor=5.a%2F64\""), "the next page's link");
+        assertTrue(html.contains("Next page") && html.contains("First page"));
+        String one = render(List.of(), List.of(block));
+        assertFalse(one.contains("Next page") || one.contains("First page") || one.contains("Showing"));
     }
 
     /** With nothing to show, the empty state explains that the list is in memory and clears on restart. */

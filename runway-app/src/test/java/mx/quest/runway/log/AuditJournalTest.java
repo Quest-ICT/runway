@@ -3,6 +3,7 @@ package mx.quest.runway.log;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -116,6 +117,74 @@ class AuditJournalTest {
         List<String> actions = AuditJournal.query(dir, "activity", AuditQuery.ALL, 0, 10, ROOMY, MX).rows()
                 .stream().map(AuditEntry::action).toList();
         assertEquals(List.of("new.today", "legacy.today", "old.two", "old.one"), actions);
+    }
+
+    @Test
+    void readingOnAfterAnEntryNeitherSkipsNorRepeatsWhateverIsWrittenMeanwhile(@TempDir Path dir) throws IOException {
+        day(dir, "2026-10-15", line("2026-10-15 09:00:00", "a", "e1", "ñandú"),
+                line("2026-10-15 10:00:00", "b", "e2", ""));
+        day(dir, "2026-10-17", line("2026-10-17 07:00:00", "a", "e3", "ñ"), line("2026-10-17 08:00:00", "a", "e4", ""),
+                line("2026-10-17 09:00:00", "a", "e5", ""));
+        List<String> read = new java.util.ArrayList<>();
+        AuditJournal.Position after = null;
+        for (int i = 0; i < 10; i++) {
+            AuditPage page = AuditJournal.queryAfter(dir, "activity", AuditQuery.ALL, after, 2, ROOMY, MX);
+            page.rows().forEach(row -> read.add(row.action()));
+            // Entries keep coming: on the same day, and then on a new one.
+            append(dir, "2026-10-17", line("2026-10-17 10:00:0" + i, "a", "new" + i, ""));
+            append(dir, "2026-10-18", line("2026-10-18 10:00:0" + i, "a", "newer" + i, ""));
+            if (!page.hasMore()) {
+                break;
+            }
+            after = AuditJournal.Position.parse(page.last().toString()).orElseThrow();
+        }
+        assertEquals(List.of("e5", "e4", "e3", "e2", "e1"), read);
+        assertEquals(List.of(), AuditJournal.queryAfter(dir, "activity", new AuditQuery(null, null, "b", null),
+                after, 5, ROOMY, MX).rows(), "b's only entry is the one the place names");
+    }
+
+    @Test
+    void readingOnGetsPastWhatOneRequestMayRead(@TempDir Path dir) throws IOException {
+        String[] lines = new String[60];
+        for (int i = 0; i < lines.length; i++) {
+            lines[i] = line("2026-10-17 07:00:00", "a", "e" + i, "x".repeat(20));
+        }
+        day(dir, "2026-10-17", lines);
+        AuditJournal.Limits tight = new AuditJournal.Limits(512, 512, 1000);
+        AuditJournal.Position after = null;
+        int read = 0;
+        AuditPage page;
+        do {
+            page = AuditJournal.queryAfter(dir, "activity", AuditQuery.ALL, after, 5, tight, MX);
+            for (AuditEntry row : page.rows()) {
+                assertEquals("e" + (59 - read++), row.action());
+            }
+            after = page.last();
+        } while (page.hasMore());
+        assertEquals(60, read, "the budget is per request, from where the last one stopped");
+        assertFalse(page.truncated());
+    }
+
+    @Test
+    void aPlaceThatIsNoLinesStartIsRefusedAndARemovedDayIsNot(@TempDir Path dir) throws IOException {
+        day(dir, "2026-10-15", line("2026-10-15 09:00:00", "a", "old", ""));
+        day(dir, "2026-10-17", line("2026-10-17 07:00:00", "a", "e1", ""), line("2026-10-17 08:00:00", "a", "e2", ""));
+        for (long offset : new long[] {3, 1_000_000}) {
+            assertThrows(IllegalArgumentException.class, () -> AuditJournal.queryAfter(dir, "activity", AuditQuery.ALL,
+                    new AuditJournal.Position(java.time.LocalDate.of(2026, 10, 17), offset), 5, ROOMY, MX));
+        }
+        assertEquals("old", AuditJournal.queryAfter(dir, "activity", AuditQuery.ALL, new AuditJournal.Position(
+                java.time.LocalDate.of(2026, 10, 16), 4711), 5, ROOMY, MX).rows().getFirst().action());
+        for (String text : new String[] {"50", "", "2026-10-17", "2026-10-17.-1", "2026-10-17.x", "../x.1",
+                "2026-10-17.9999999999999999999"}) {
+            assertTrue(AuditJournal.Position.parse(text).isEmpty(), text);
+        }
+        assertTrue(AuditJournal.Position.parse(null).isEmpty());
+    }
+
+    private static void append(Path dir, String day, String line) throws IOException {
+        Files.writeString(dir.resolve("activity-" + day + ".log"), line + "\n", StandardCharsets.UTF_8,
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
     }
 
     @Test

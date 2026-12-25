@@ -124,4 +124,20 @@ class CidrSetTest {
         assertTrue(parsed.set().contains("10.1.2.3"));
         assertTrue(parsed.set().contains("::1"));
     }
+
+    /** Jetty reports an IPv6 peer in brackets, a link-local one with its zone inside them. */
+    @Test
+    void anAddressInBracketsMatchesWithItsZoneToo() {
+        CidrSet linkLocal = CidrSet.of(List.of("fe80::/10"));
+        for (String peer : List.of("[fe80:0:0:0:0:0:0:1%2]", "[fe80::1%eth0]", "[fe80::1]", "fe80::1%eth0")) {
+            assertTrue(linkLocal.contains(peer), peer);
+        }
+        assertFalse(linkLocal.contains("[2001:db8:0:0:0:0:0:1%2]"));
+        for (String entry : List.of("[fe80::1%eth0]", "[fe80::]/64", "[fe80::%eth0]/64")) {
+            assertTrue(CidrSet.of(List.of(entry)).contains("[fe80:0:0:0:0:0:0:1%2]"), entry);
+        }
+        for (String broken : List.of("[fe80::1", "fe80::1]", "[]", "[%eth0]", "[")) {
+            assertFalse(linkLocal.contains(broken), broken);
+        }
+    }
 }

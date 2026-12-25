@@ -1,5 +1,6 @@
 package mx.quest.protection;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import java.util.function.UnaryOperator;
 
@@ -25,6 +26,8 @@ public class StoredSiteProtection {
     public StoredSiteProtection() {
     }
 
+    /** For writing. Never for reading: it would give an omitted field Java's default instead of this class's. */
+    @JsonCreator(mode = JsonCreator.Mode.DISABLED)
     public StoredSiteProtection(boolean honeypotEnabled, StoredProtection.StoredCaptcha captcha) {
         this.honeypotEnabled = honeypotEnabled;
         this.captcha = captcha != null ? captcha : new StoredProtection.StoredCaptcha();

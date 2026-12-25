@@ -79,6 +79,17 @@
 
     <attr sel="#ps-save" th:text="#{op.settings.platform.save}"/>
 
+    <!-- Shown while a mail account changed by someone else awaits the application superadmin; only they get the button. -->
+    <attr sel="#ps-mail-pending" th:if="${mailChangedBy != null}"/>
+    <attr sel="#ps-l-pending" th:text="#{op.settings.platform.smtp.pending}"/>
+    <attr sel="#ps-h-pending" th:text="${isSuperadmin} ? #{op.settings.platform.smtp.pending.own(${mailChangedBy})}
+              : #{op.settings.platform.smtp.pending.other(${mailChangedBy})}"/>
+    <attr sel="#ps-confirm-form" th:if="${isSuperadmin}"/>
+    <attr sel="#ps-confirm-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#ps-confirm-account" th:value="${mailAccountShown}"/>
+    <attr sel="#ps-confirm-btn-lbl" th:text="#{op.settings.platform.smtp.confirm}"/>
+
     <!-- Send-test card (its own form; same app-realm CSRF token). -->
     <attr sel="#ps-l-test" th:text="#{op.settings.platform.smtp.test}"/>
     <attr sel="#ps-h-test" th:text="#{op.settings.platform.smtp.test.help}"/>

@@ -4,11 +4,13 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.bandwidth.BandwidthService;
 import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.log.AuditJournal;
 import mx.quest.runway.log.AuditPage;
 import mx.quest.runway.log.AuditQuery;
 import mx.quest.runway.ops.Caller;
@@ -38,16 +40,19 @@ public class PlatformActivityOperations {
     }
 
     /**
-     * The activity entries matching the filter, newest first, from {@code offset}, at most {@code limit}.
+     * The activity entries matching the filter, newest first, at most {@code limit}. Entries written between two
+     * pages neither shift the next page nor appear in it: a cursor marks an entry's place in the log, not a count.
      *
      * @param from   the first day, {@code YYYY-MM-DD} in the server's time zone, or {@code null}
      * @param to     the last day, or {@code null}
      * @param actor  entries whose actor contains this (any case), or {@code null}
      * @param action entries whose action contains this (any case), or {@code null}
+     * @param cursor {@link ActivityPage#next()} of the previous page, or {@code null} for the newest entries
      * @throws OperationException {@code activity.invalid-filter} (400) for a date that does not parse or a range that
-     *                            ends before it starts
+     *                            ends before it starts; {@code request.invalid-parameter} (400) for a cursor that is
+     *                            not one of this log's
      */
-    public ActivityPage activity(Caller caller, String from, String to, String actor, String action, int offset,
+    public ActivityPage activity(Caller caller, String from, String to, String actor, String action, String cursor,
                                  int limit) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.VIEW_AUDIT);
@@ -57,20 +62,36 @@ public class PlatformActivityOperations {
             throw new OperationException(OperationException.Kind.INVALID, "activity.invalid-filter",
                     "'to' (" + last + ") is before 'from' (" + first + ").", "to", Map.of());
         }
-        AuditPage page = activity.query(new AuditQuery(first, last, actor, action), Math.max(0, offset),
-                Math.max(1, Math.min(limit, MAX_EXPORT_ROWS)));
+        AuditJournal.Position after = cursor == null || cursor.isBlank() ? null
+                : AuditJournal.Position.parse(cursor.strip()).orElseThrow(PlatformActivityOperations::badCursor);
+        AuditPage page;
+        try {
+            page = activity.queryAfter(new AuditQuery(first, last, actor, action), after,
+                    Math.max(1, Math.min(limit, MAX_EXPORT_ROWS)));
+        } catch (IllegalArgumentException notAnEntry) {
+            throw badCursor();
+        }
         List<Entry> entries = page.rows().stream().map(row -> new Entry(row.time(), row.actor(), row.action(),
                 row.detail())).toList();
-        return new ActivityPage(entries, page.hasMore() ? String.valueOf(page.offset() + entries.size()) : null,
+        return new ActivityPage(entries, page.hasMore() ? page.last().toString() : null,
                 page.truncated());
     }
 
-    /** Bytes in and out by site, over the bandwidth window the console shows. Needs {@code VIEW_BANDWIDTH}. */
+    private static OperationException badCursor() {
+        return new OperationException(OperationException.Kind.INVALID, "request.invalid-parameter",
+                "cursor must be the `next` value of a previous page. Start again without a cursor.", "cursor",
+                Map.of());
+    }
+
+    /**
+     * Bytes in and out by site, over the bandwidth window the console shows, ordered by site id: the totals change
+     * with every request served, so an order by traffic could not be paged. Needs {@code VIEW_BANDWIDTH}.
+     */
     public List<SiteTraffic> bandwidth(Caller caller) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.VIEW_BANDWIDTH);
         return bandwidth.aggregate().stream().map(site -> new SiteTraffic(site.siteId(), site.bytesIn(),
-                site.bytesOut())).toList();
+                site.bytesOut())).sorted(Comparator.comparing(SiteTraffic::siteId)).toList();
     }
 
     private static LocalDate date(String field, String value) {
@@ -96,12 +117,13 @@ public class PlatformActivityOperations {
 
     /**
      * @param items     the entries, newest first
-     * @param next      the offset of the next page, or {@code null} on the last
+     * @param next      the cursor of the next page, or {@code null} on the last
      * @param truncated whether the scan stopped at its limit before the whole log was read
      */
     public record ActivityPage(
             @Schema(description = "The entries, newest first.") List<Entry> items,
-            @Schema(description = "The cursor for the next page; absent on the last page.") String next,
+            @Schema(description = "The cursor for the next page; `null` on the last page.", nullable = true)
+            String next,
             @Schema(description = "`true` when the scan stopped at its limit before reading the whole log: narrow the "
                     + "filter (a date range) to see older entries.") boolean truncated) {
     }

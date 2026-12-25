@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
 /**
- * A per-key (per-IP) token-bucket rate limiter with <b>auto-escalation</b>: each key gets a bucket of
+ * A per-key token-bucket rate limiter (the key is a client: {@link IpAddresses.Client#key()}) with <b>auto-escalation</b>: each key gets a bucket of
  * {@code capacity} tokens that refills at {@code refillPerSecond}; a request consumes one token and is throttled
  * (rejected) when the bucket is empty. When a key accumulates {@code breachThreshold} throttled requests within
  * {@code windowSeconds}, it is handed to the {@link IpBlocklist} for a temporary <b>auto</b> block
@@ -128,7 +128,7 @@ public final class TokenBucketRateLimiter {
     public record AutoBlock(boolean enabled, int breachThreshold, long windowSeconds, long blockSeconds) {
     }
 
-    /** A snapshot row for the offenders panel: the IP, its total requests, its throttled count, its last-seen ms. */
+    /** A snapshot row for the offenders panel: the client (an IPv4 address or an IPv6 {@code /64}), its total requests, its throttled count, its last-seen ms. */
     public record Offender(String ip, long requests, long throttled, long lastSeenMillis) {
     }
 

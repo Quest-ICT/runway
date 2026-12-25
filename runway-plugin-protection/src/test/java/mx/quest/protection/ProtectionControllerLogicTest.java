@@ -156,6 +156,12 @@ class ProtectionControllerLogicTest {
         controller.save(false, 3, 60, 120, true, "turnstile", "pub", "", 0.5, unknown);
         assertTrue(String.valueOf(unknown.getFlashAttributes().get("error")).contains("turnstile"),
                 "an unknown CAPTCHA mode is refused, not silently replaced");
+        for (int[] lockout : new int[][] {{2, 60, 120}, {101, 60, 120}, {3, 86_401, 120}, {3, 60, 2_147_483_647}}) {
+            RedirectAttributes redirect = new RedirectAttributesModelMap();
+            controller.save(false, lockout[0], lockout[1], lockout[2], true, "recaptcha-v3", "pub", "", 0.5, redirect);
+            assertTrue(String.valueOf(redirect.getFlashAttributes().get("error")).contains("or 0 for its default"),
+                    "a lockout value out of its range is refused on the panel too");
+        }
         assertFalse(Files.exists(layout(root).pluginSettings().resolve(ProtectionConfigStore.APP_CONFIG_FILE)),
                 "nothing was saved");
         assertTrue(store.appSettings().honeypotEnabled(), "the settings in force are untouched");

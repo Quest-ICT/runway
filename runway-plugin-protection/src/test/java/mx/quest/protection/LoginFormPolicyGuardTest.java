@@ -35,7 +35,9 @@ class LoginFormPolicyGuardTest {
         return new SecretCipher() {
             @Override public boolean isAvailable() { return true; }
             @Override public String encrypt(String plaintext) { return "ENC(" + plaintext + ")"; }
-            @Override public String decrypt(String value) { return value; }
+            @Override public String decrypt(String value) {
+                return isEncrypted(value) ? value.substring(4, value.length() - 1) : value;
+            }
             @Override public boolean isEncrypted(String value) { return value != null && value.startsWith("ENC("); }
         };
     }

@@ -30,16 +30,23 @@ import org.springframework.context.event.EventListener;
  * <ul>
  *   <li><b>One FIFO lane per site.</b> Jobs on the same site run one after another, in the order accepted; jobs on
  *       different sites run side by side. A job waiting in its lane holds no thread.</li>
- *   <li><b>The platform lane, with barrier semantics,</b> for work that touches the whole server (plugin changes,
- *       restart). A platform job starts only when no site job is running, and while one is waiting or running no
+ *   <li><b>The platform lane, with barrier semantics,</b> for work that touches the whole server (installing a
+ *       plugin, restart). A platform job starts only when no site job is running, and while one is waiting or running no
  *       new site job starts. Platform jobs run one at a time.</li>
  * </ul>
  * The backup service's per-site lock stays underneath, as the guard against the console acting on the same site.
  *
  * <h2>Lifetime</h2>
- * Jobs run on virtual threads. At shutdown the scheduler stops accepting work and <b>waits for running jobs to
- * finish; it never interrupts one</b>. Jobs this node left queued or running when it last stopped are marked failed
- * with {@code job.interrupted} when it starts again: an operation cut by a crash must be checked, never assumed done.
+ * Jobs run on virtual threads. At shutdown the scheduler stops accepting work, starts nothing more, and <b>waits for
+ * running jobs to finish; it never interrupts one</b>. Jobs this node left queued or running when it last stopped are
+ * marked failed with {@code job.interrupted} when it starts again: an operation cut by a crash must be checked, never
+ * assumed done.
+ *
+ * <p>An accepted restart ({@link #submitRestart}) begins that at once, not when the process goes down: from then on new
+ * jobs are refused with {@code 503 job.shutting-down}, running jobs finish, platform jobs accepted before the restart
+ * still run ahead of it (an install followed by the restart that applies it), and queued site jobs stay queued, so the
+ * node is down for as long as a start takes and not until its queues are empty. If the restart job fails (its token was
+ * revoked while it waited, say) the scheduler takes work again and the queues move on.
  */
 public class ApiJobScheduler {
 
@@ -92,7 +99,10 @@ public class ApiJobScheduler {
     private final Deque<Pending> platformQueue = new ArrayDeque<>();
     private boolean platformRunning;
     private boolean accepting = true;
-    private int running;
+    /** The accepted restart: while set, nothing new is accepted and no site job starts. */
+    private String restartJob;
+    /** The ids of the jobs running on this node now. */
+    private final Set<String> running = new HashSet<>();
 
     private record Pending(ApiJob job, Lane lane, Work work) {
     }
@@ -118,22 +128,45 @@ public class ApiJobScheduler {
      * @param tokenId    the token that started it, or {@code null} for a person
      * @param permission the permission key a token needs to read the job
      * @param lane       where it runs
-     * @throws ApiException {@code 503 job.shutting-down} while the server is stopping
+     * @throws ApiException {@code 503 job.shutting-down} while the server is stopping or about to restart
      */
     public ApiJob submit(String operation, String realm, String site, String tokenId, String permission, Lane lane,
                          Work work) {
+        return submit(operation, realm, site, tokenId, permission, lane, work, false);
+    }
+
+    /**
+     * Accepts the job that restarts this node, on the platform lane. It is the last job this process accepts: see
+     * <i>Lifetime</i> above for what happens to the others.
+     *
+     * @param operation  the operation's name
+     * @param tokenId    the token that asked, or {@code null} for a person
+     * @param permission the permission key a token needs to read the job
+     * @param work       asks for the restart; when it throws, the restart is off
+     * @throws ApiException {@code 503 job.shutting-down} while the server is stopping or already about to restart
+     */
+    public ApiJob submitRestart(String operation, String tokenId, String permission, Work work) {
+        return submit(operation, "platform", null, tokenId, permission, Lane.PLATFORM, work, true);
+    }
+
+    private ApiJob submit(String operation, String realm, String site, String tokenId, String permission, Lane lane,
+                          Work work, boolean restart) {
         ApiJob job = new ApiJob(newId(), operation, realm, site, ApiJob.QUEUED, now(), null, null, null, List.of(),
                 null, tokenId, owner, permission);
         synchronized (lock) {
-            if (!accepting) {
+            if (!accepting || restartJob != null) {
                 throw new ApiException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "job.shutting-down",
-                        "The server is stopping and accepts no new jobs. Retry after it is back.");
+                        "The server is " + (accepting ? "about to restart" : "stopping") + " and accepts no new jobs. "
+                                + "Retry after it is back.");
             }
             if (System.nanoTime() - lastPrune > TimeUnit.HOURS.toNanos(1)) {
                 prune();
             }
             store.save(job);
             Pending pending = new Pending(job, lane, work);
+            if (restart) {
+                restartJob = job.id();
+            }
             if (lane.platform()) {
                 platformQueue.addLast(pending);
             } else {
@@ -150,16 +183,24 @@ public class ApiJobScheduler {
             List<String> ids = new ArrayList<>();
             platformQueue.forEach(p -> ids.add(p.job().id()));
             siteQueues.values().forEach(q -> q.forEach(p -> ids.add(p.job().id())));
-            store.all().stream().filter(j -> ApiJob.RUNNING.equals(j.state()) && owner.equals(j.owner()))
-                    .forEach(j -> ids.add(j.id()));
+            ids.addAll(running);
             return ids;
         }
     }
 
+    /**
+     * Whether the job {@code id} is still queued or running, on any node. For a job of this node its queues answer, not
+     * its record: a full disk can keep the record from ever saying that the job ended.
+     */
+    public boolean pending(String id) {
+        return store.find(id).filter(job -> !job.ended())
+                .filter(job -> !owner.equals(job.owner()) || active().contains(id)).isPresent();
+    }
+
     /** Starts whatever may start now. Called under {@link #lock}. */
     private void dispatch() {
-        if (platformRunning) {
-            return;
+        if (platformRunning || !accepting) {
+            return; // when stopping, what is queued stays queued: recover() marks it interrupted at the next start
         }
         if (!platformQueue.isEmpty()) {
             if (runningSites.isEmpty()) {
@@ -168,6 +209,9 @@ public class ApiJobScheduler {
                 start(next);
             }
             return; // the barrier: no new site job while a platform job waits
+        }
+        if (restartJob != null) {
+            return; // the restart was asked for: the process is about to stop
         }
         for (Map.Entry<String, Deque<Pending>> lane : siteQueues.entrySet()) {
             if (!lane.getValue().isEmpty() && !runningSites.contains(lane.getKey())) {
@@ -179,20 +223,22 @@ public class ApiJobScheduler {
     }
 
     private void start(Pending pending) {
-        running++;
+        running.add(pending.job().id());
         executor.execute(() -> run(pending));
     }
 
     private void run(Pending pending) {
         ApiJob job = pending.job().running(now());
-        store.save(job);
+        boolean succeeded = false;
         MDC.put(MDC_KEY, job.id());
         capture.begin(job.id());
         try {
+            store.save(job);
             if (job.tokenId() != null) {
                 admission.admit(job.tokenId());
             }
             Map<String, Object> report = pending.work().run(job.id());
+            succeeded = true;
             store.save(job.succeeded(now(), report, capture.end(job.id())));
         } catch (ApiException refused) {
             store.save(job.failed(now(), new ApiJob.JobError(refused.code(), refused.getMessage()),
@@ -208,7 +254,10 @@ public class ApiJobScheduler {
         } finally {
             MDC.remove(MDC_KEY);
             synchronized (lock) {
-                running--;
+                running.remove(job.id());
+                if (job.id().equals(restartJob) && !succeeded) {
+                    restartJob = null; // no restart after all
+                }
                 if (pending.lane().platform()) {
                     platformRunning = false;
                 } else {
@@ -226,8 +275,11 @@ public class ApiJobScheduler {
         for (ApiJob job : store.all()) {
             if (!job.ended() && owner.equals(job.owner())) {
                 store.save(job.failed(now(), new ApiJob.JobError("job.interrupted",
-                        "The server stopped while this job was " + job.state() + ". Check the site's state before "
-                                + "starting the operation again."), job.serverLog()));
+                        ApiJob.QUEUED.equals(job.state())
+                                ? "The server stopped before this job started, so it changed nothing. Start the "
+                                        + "operation again."
+                                : "The server stopped while this job was running. Check the site's state before "
+                                        + "starting the operation again."), job.serverLog()));
             }
         }
         prune();
@@ -244,13 +296,13 @@ public class ApiJobScheduler {
 
     private volatile long lastPrune = System.nanoTime();
 
-    /** Stops accepting jobs and waits for the running ones to finish. Never interrupts a job. */
+    /** Stops accepting and starting jobs, and waits for the running ones to finish. Never interrupts a job. */
     @PreDestroy
     public void shutdown() throws InterruptedException {
         synchronized (lock) {
             accepting = false;
-            while (running > 0) {
-                log.info("waiting for {} running admin API job(s) to finish before stopping", running);
+            while (!running.isEmpty()) {
+                log.info("waiting for {} running admin API job(s) to finish before stopping", running.size());
                 lock.wait(10_000);
             }
         }

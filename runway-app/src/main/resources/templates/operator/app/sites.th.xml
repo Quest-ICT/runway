@@ -4,6 +4,9 @@
     <attr sel="#si-heading" th:text="#{op.sites.heading}"/>
     <!-- Create / demo install / suspend / resume / delete / CAPTCHA rescue are platform operations (master or
          SYSTEMADMIN): a VIEW_TENANCIES or MANAGE_SITE_HOSTS holder gets the list without them (the POSTs re-check). -->
+    <!-- A site whose site.yml cannot be read is in no list below: said here, or nobody would miss it. -->
+    <attr sel="#si-unreadable" th:if="${!#strings.isEmpty(unreadableSites)}"/>
+    <attr sel="#si-unreadable-text" th:text="#{op.sites.unreadable(${unreadableSites})}"/>
     <attr sel="#si-create-card" th:if="${canEditSites}"/>
     <attr sel="#si-demos-card" th:if="${canEditSites}"/>
     <attr sel="#si-create-title" th:text="#{op.sites.create}"/>

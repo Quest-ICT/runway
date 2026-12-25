@@ -7,7 +7,7 @@
     <parent>
         <groupId>mx.quest</groupId>
         <artifactId>runway</artifactId>
-        <version>1.5.0</version>
+        <version>1.5.1</version>
     </parent>
 
     <artifactId>runway-plugin-protection</artifactId>
@@ -89,6 +89,27 @@
                     </annotationProcessorPaths>
                     <annotationProcessorPathsUseDepMgmt>true</annotationProcessorPathsUseDepMgmt>
                 </configuration>
+                <executions>
+                    <!--
+                      The checks of the admin API's served description are the kernel's (ApiDescriptionChecks in
+                      runway-app's tests). This module's operations appear in that description only while the module
+                      runs, so its own tests apply the same checks, from the same one source file: nothing else of
+                      runway-app's tests is compiled here or reaches this class path.
+                    -->
+                    <execution>
+                        <id>default-testCompile</id>
+                        <configuration>
+                            <compileSourceRoots>
+                                <compileSourceRoot>${project.basedir}/src/test/java</compileSourceRoot>
+                                <compileSourceRoot>${project.basedir}/../runway-app/src/test/java</compileSourceRoot>
+                            </compileSourceRoots>
+                            <testIncludes>
+                                <testInclude>mx/quest/protection/**/*.java</testInclude>
+                                <testInclude>mx/quest/runway/api/ApiDescriptionChecks.java</testInclude>
+                            </testIncludes>
+                        </configuration>
+                    </execution>
+                </executions>
             </plugin>
         </plugins>
     </build>

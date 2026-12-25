@@ -139,6 +139,34 @@ public class SearchEnginesFilter extends OncePerRequestFilter {
         }
 
         @Override
+        public void setIntHeader(String name, int value) {
+            if (!HEADER.equalsIgnoreCase(name)) {
+                super.setIntHeader(name, value);
+            }
+        }
+
+        @Override
+        public void addIntHeader(String name, int value) {
+            if (!HEADER.equalsIgnoreCase(name)) {
+                super.addIntHeader(name, value);
+            }
+        }
+
+        @Override
+        public void setDateHeader(String name, long date) {
+            if (!HEADER.equalsIgnoreCase(name)) {
+                super.setDateHeader(name, date);
+            }
+        }
+
+        @Override
+        public void addDateHeader(String name, long date) {
+            if (!HEADER.equalsIgnoreCase(name)) {
+                super.addDateHeader(name, date);
+            }
+        }
+
+        @Override
         public void reset() {
             super.reset();
             super.setHeader(HEADER, VALUE);

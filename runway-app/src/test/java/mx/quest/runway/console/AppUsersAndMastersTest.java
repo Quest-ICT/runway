@@ -48,9 +48,11 @@ class AppUsersAndMastersTest {
 
     private static final String PASSWORD = "Users-Masters-Secret-9";
 
+    private static Path external;
+
     @DynamicPropertySource
     static void config(DynamicPropertyRegistry registry) throws IOException {
-        Path external = Files.createTempDirectory("runway-fd");
+        external = Files.createTempDirectory("runway-fd");
         String hash = PasswordEncoders.argon2id(PasswordStrength.STANDARD).encode(PASSWORD);
         // Tenancies the master screen assigns against (create/assign now validate the tenancy exists).
         StorageProperties props = new StorageProperties();
@@ -108,6 +110,41 @@ class AppUsersAndMastersTest {
         mvc.perform(post("/__app/users/app-master/delete").session(sessionFor("admin")).with(csrf()))
                 .andExpect(status().is3xxRedirection());
         assertTrue(appUsers.findByPrincipalId("app-master").isPresent(), "the pinned superadmin is protected");
+    }
+
+    /** The screen offers only what the operation accepts: the superadmin's credentials and one's own deletion are not. */
+    @Test
+    void theScreenDoesNotOfferWhatIsAlwaysRefused() throws Exception {
+        String html = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/__app/users")
+                .session(sessionFor("admin"))).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertTrue(html.contains("<option class=\"us-opt\" value=\"op-user\""), html);
+        assertTrue(!html.contains("value=\"app-master\""), "the superadmin is not among the passwords to reset");
+        assertTrue(html.contains("on its own Account screen"), "its recovery address is shown as fixed");
+        assertTrue(html.matches("(?s).*<input[^>]*u-edit-email[^>]*value=\"a@x\"[^>]*disabled.*"), "and is not sent");
+        assertTrue(!html.contains("/__app/users/app-master/delete") && html.contains("/__app/users/op-user/delete"));
+    }
+
+    /** A user file that cannot be written is an error message on the screen, not an error page. */
+    @Test
+    void aFailedWriteOfTheUserFileIsAMessage() throws Exception {
+        MockHttpSession session = sessionFor("admin");
+        Path file = external.resolve("app-users.yml");
+        org.junit.jupiter.api.Assumptions.assumeFalse("root".equals(System.getProperty("user.name")));
+        var writable = Files.getPosixFilePermissions(external);
+        Files.setPosixFilePermissions(external, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            for (var request : List.of(post("/__app/users/create").param("username", "nospace").param("password", "Pw-123456")
+                    .param("tier", "SYSTEMOPERATOR"), post("/__app/users/op-user/suspend"),
+                    post("/__app/users/op-user/delete"))) {
+                mvc.perform(request.session(session).with(csrf())).andExpect(status().is3xxRedirection())
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash()
+                                .attribute("error", org.hamcrest.Matchers.containsString("could not write its user file")));
+            }
+        } finally {
+            Files.setPosixFilePermissions(external, writable);
+        }
+        assertTrue(Files.readString(file).contains("op-user"));
+        assertTrue(appUsers.findByUsername("nospace").isEmpty());
     }
 
     @Test

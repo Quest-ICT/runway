@@ -2,10 +2,12 @@ package mx.quest.runway.ops.platform;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Supplier;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.ops.Caller;
@@ -93,10 +95,11 @@ public class KernelSettingsOperations {
     // ---- change --------------------------------------------------------------------------------------------
 
     /**
-     * Changes the named settings; every other one keeps its value. {@code null} or an empty value returns a setting to
-     * its default; for a secret, a value sets it and {@code null} or empty keeps the stored one. One atomic change,
-     * checked in full before anything is written. Applied, it writes {@value #CHANGED} per screen with the keys that
-     * changed, never a value. A dry run checks and reports, writing nothing.
+     * Changes the named settings; every other one keeps its value and is not checked, so a stored value the checks
+     * would refuse today does not stop the change. {@code null} or an empty value returns a setting to its default;
+     * for a secret, a value sets it and {@code null} or empty keeps the stored one. One atomic change, checked in full
+     * before anything is written. Applied, it writes {@value #CHANGED} per screen with the keys that changed, never a
+     * value. A dry run checks and reports, writing nothing.
      *
      * @param values the new values by full property name, such as {@code runway.csp.mode}
      * @throws OperationException {@code settings.unknown-key} (404) for a key that is not a kernel setting;
@@ -116,7 +119,7 @@ public class KernelSettingsOperations {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.CONFIGURE_PLATFORM);
         Map<String, PluginSettingDef> all = KernelSettings.all();
-        Map<String, Map<String, String>> byScreen = new LinkedHashMap<>();
+        Set<String> screens = new LinkedHashSet<>();
         for (Map.Entry<String, String> entry : values.entrySet()) {
             PluginSettingDef def = all.get(entry.getKey());
             if (def == null) {
@@ -130,11 +133,9 @@ public class KernelSettingsOperations {
                                 + "), whose value wins; it cannot be changed here. Remove it there, or leave it out.",
                         def.key(), Map.of());
             }
-            String screen = screenOf(def);
-            byScreen.computeIfAbsent(screen, s -> current(s)).put(def.key(),
-                    entry.getValue() == null ? "" : entry.getValue());
+            screens.add(screenOf(def));
         }
-        List<String> changed = change(caller, byScreen, mode);
+        List<String> changed = change(caller, screens, () -> settings.changeNamed(values, mode.applies()), mode);
         return new Saved(changed, pending(), mode.applies());
     }
 
@@ -157,39 +158,31 @@ public class KernelSettingsOperations {
                                                 Map<String, String> submitted) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.CONFIGURE_PLATFORM);
-        return new Saved(change(caller, Map.of(screen, submitted), Mode.APPLY), pending(), true);
+        List<String> changed = change(caller, Set.of(screen), () -> settings.change(Map.of(screen, submitted), true),
+                Mode.APPLY);
+        return new Saved(changed, pending(), true);
     }
 
     /**
      * Checks and, when applied, saves; then writes one activity line per screen with the keys that changed (the
      * screen alone when none did, as a console save of an unchanged form).
      */
-    private List<String> change(Caller caller, Map<String, Map<String, String>> byScreen, Mode mode) {
+    private List<String> change(Caller caller, Set<String> screens, Supplier<List<String>> save, Mode mode) {
         List<String> changed;
         try {
-            changed = settings.change(byScreen, mode.applies());
+            changed = save.get();
         } catch (SettingValidationException invalid) {
             throw refusal(invalid);
         }
         if (mode.applies()) {
             Map<String, PluginSettingDef> all = KernelSettings.all();
-            for (String screen : byScreen.keySet()) {
+            for (String screen : screens) {
                 List<String> keys = changed.stream().filter(key -> screen.equals(screenOf(all.get(key)))).toList();
                 activity.record(caller.auditActor(), CHANGED, caller.withAuditDetail(
                         keys.isEmpty() ? screen : screen + ": " + String.join(", ", keys)));
             }
         }
         return changed;
-    }
-
-    /** The values a screen would submit now: what is stored or the default; a secret blank, which keeps it. */
-    private Map<String, String> current(String screen) {
-        Map<String, String> out = new LinkedHashMap<>();
-        for (PluginSettingsService.RenderedSetting rendered : settings.render(screen)) {
-            boolean secret = SettingType.of(rendered.def().type()) == SettingType.SECRET;
-            out.put(rendered.def().key(), secret ? "" : rendered.value());
-        }
-        return out;
     }
 
     private List<String> pending() {
@@ -206,7 +199,7 @@ public class KernelSettingsOperations {
      * "Use the server's value": copies the value the server runs with for a host-set {@code key} into the console's
      * store, so the host's line can then be removed and the server restarted with nothing changing. The key stays
      * locked until that line is gone. Applied, it writes {@value #ADOPTED} with the key, never the value. A dry run
-     * checks that there is something to copy and writes nothing.
+     * makes every check a copy makes and writes nothing.
      *
      * @throws OperationException {@code settings.unknown-key} (404); {@code settings.not-on-host} (409) when the server
      *                            does not set the key; {@code settings.invalid} or {@code settings.placeholder} (400)
@@ -232,16 +225,16 @@ public class KernelSettingsOperations {
         if (!host.setOnHost(key)) {
             throw notOnHost(key, new KernelSettingsService.NotSetOnHost(key));
         }
-        if (!mode.applies()) {
-            return new Adopted(key, host.origin(key).orElse(null), false, false);
-        }
         KernelSettingsService.Adopted adopted;
         try {
-            adopted = settings.adopt(key);
+            adopted = settings.adopt(key, mode.applies());
         } catch (KernelSettingsService.NotSetOnHost none) {
             throw notOnHost(key, none);
         } catch (SettingValidationException refused) {
             throw refusal(refused);
+        }
+        if (!mode.applies()) {
+            return new Adopted(key, host.origin(key).orElse(null), false, false);
         }
         activity.record(caller.auditActor(), ADOPTED, caller.withAuditDetail(key));
         return new Adopted(key, host.origin(key).orElse(null), adopted == KernelSettingsService.Adopted.STORED, true);

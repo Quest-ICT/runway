@@ -60,7 +60,7 @@ class TransferExportTest {
         siteDir = layout.siteDir("acme");
 
         write(siteDir.resolve("site.yml"),
-                "id: acme\nname: Acme\nhosts:\n  - acme.example-real.test\n  - www.acme.example-real.test\n"
+                "defaultLocale: en\nid: acme\nname: Acme\nhosts:\n  - acme.example-real.test\n  - www.acme.example-real.test\n"
                 + "baseUrl: https://acme.example-real.test\n");
         write(siteDir.resolve("templates/_master.html"), "MASTER");
         write(siteDir.resolve("templates/index.html"), "<p>public content</p>");
@@ -166,6 +166,18 @@ class TransferExportTest {
                 "…in both config shapes");
         assertTrue(files.containsKey("site/users.yml"), "sub-users are part of the site");
         assertTrue(files.get("site/site.yml").contains("acme.example-real.test"), "so are its hostnames");
+    }
+
+    /** The copy kept of a malformed settings file holds secrets nobody can blank, so it stays at home. */
+    @Test
+    void aTransferArchiveOmitsAMalformedFileThatWasSetAside() throws IOException {
+        Path settings = siteDir.resolve("plugins").resolve("broken.yml");
+        write(settings, "captcha: { secretKey: not-for-others, [");
+        String kept = "site/plugins/" + new mx.quest.runway.storage.YamlStore().setAside(settings).getFileName();
+        Files.delete(settings);
+        assertFalse(entries(archive(BackupService.BackupPurpose.TRANSFER)).containsKey(kept));
+        assertTrue(entries(archive(BackupService.BackupPurpose.RESTORE)).containsKey(kept),
+                "a full backup carries it");
     }
 
     /** Accounts and grants are withheld: they are the recipient's biggest exposure and no use to them. */

@@ -7,6 +7,8 @@ import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import java.util.Objects;
 import java.util.stream.Stream;
 import mx.quest.runway.event.HostWriteScope;
@@ -130,6 +132,26 @@ public class SiteLifecycleService {
         return updated;
     }
 
+    /** A site's name and languages, as {@link #updateConfig(String, Function)} takes them. */
+    public record Config(String name, Locale defaultLocale, List<Locale> locales) {
+    }
+
+    /**
+     * {@link #updateConfig(String, String, Locale, List)} for a change that names only some of the three:
+     * {@code change} gets the record as it is stored now and returns all three, so one it does not mean to change is
+     * the current one and not one read earlier. If it throws, nothing is saved.
+     *
+     * @throws IllegalArgumentException if no such site exists
+     */
+    public Site updateConfig(String id, Function<Site, Config> change) {
+        Site updated = sites.update(id, site -> {
+            Config config = change.apply(site);
+            return reconfigure(id, site, config.name(), config.defaultLocale(), config.locales());
+        }).after();
+        publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
+        return updated;
+    }
+
     private Site reconfigure(String id, Site site, String name, Locale defaultLocale, List<Locale> locales) {
         // If the default locale changes, re-home the i18n bundle files so the base messages.properties keeps
         // holding the CURRENT default's content — otherwise switching the default silently mislabels the
@@ -178,12 +200,17 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if no such site exists
      */
     public Site updateSearchEngines(String id, SearchEngines value) {
+        return changeSearchEngines(id, value).after();
+    }
+
+    /** {@link #updateSearchEngines}, saying whether it changed anything (for a caller that journals changes only). */
+    public SiteStore.Change changeSearchEngines(String id, SearchEngines value) {
         java.util.Objects.requireNonNull(value, "value");
         SiteStore.Change change = sites.update(id, site -> site.withSearchEngines(value));
         if (change.changed()) {
             publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
         }
-        return change.after();
+        return change;
     }
 
     /**
@@ -203,7 +230,7 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if the site is unknown, a host is malformed, or a host belongs to another site
      */
     public Site updateHosts(String id, List<String> hosts) {
-        return rehost(id, hosts, false, null);
+        return rehost(id, hosts, false, null, (before, after) -> { });
     }
 
     /**
@@ -215,11 +242,22 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException for an unknown site, an invalid or claimed host, or an invalid base URL
      */
     public Site updateHosts(String id, List<String> hosts, String baseUrl) {
-        return rehost(id, hosts, true, SiteBaseUrl.normalize(baseUrl));
+        return rehost(id, hosts, true, SiteBaseUrl.normalize(baseUrl), (before, after) -> { });
+    }
+
+    /**
+     * Sets a site's hosts and, when {@code setBase}, its base URL, provided {@code check} accepts the change: it gets
+     * the record as stored now and as it would be, under the same hold as the save, and refuses by throwing.
+     *
+     * @throws IllegalArgumentException for an unknown site, an invalid or claimed host, or an invalid base URL
+     */
+    public Site updateHosts(String id, List<String> hosts, boolean setBase, String baseUrl,
+                            BiConsumer<Site, Site> check) {
+        return rehost(id, hosts, setBase, setBase ? SiteBaseUrl.normalize(baseUrl) : null, check);
     }
 
     /** Saves new hosts and, when {@code setBase}, the already-checked {@code base}; else the stored base is kept. */
-    private Site rehost(String id, List<String> hosts, boolean setBase, String base) {
+    private Site rehost(String id, List<String> hosts, boolean setBase, String base, BiConsumer<Site, Site> check) {
         List<String> normalized = SiteHosts.normalize(hosts);
         Site updated;
         // The claim check and the save under one CLAIMS hold (taken before the site's own lock, as every path takes
@@ -228,8 +266,9 @@ public class SiteLifecycleService {
             updated = sites.update(id, site -> {
                 // Reject any host already owned by a DIFFERENT site — ambiguous host→site routing must be impossible.
                 SiteHosts.requireUnclaimed(sites, id, normalized);
-                Site rehosted = site.withHosts(normalized);
-                return setBase ? rehosted.withBaseUrl(base) : rehosted;
+                Site rehosted = setBase ? site.withHosts(normalized).withBaseUrl(base) : site.withHosts(normalized);
+                check.accept(site, rehosted);
+                return rehosted;
             }).after();
         }
         publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
@@ -246,8 +285,15 @@ public class SiteLifecycleService {
             return false;
         }
         Path dir = layout.siteDir(id); // traversal-safe
-        deleteRecursively(dir);
-        sites.evict(id);
+        try {
+            // Under the site's lock: an edit that read the record before would write it back into the deleted folder.
+            sites.locked(id, () -> {
+                deleteRecursively(dir);
+                return null;
+            });
+        } catch (IOException e) {
+            throw new UncheckedIOException("deleting site " + id, e);
+        }
         publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.DELETED));
         return true;
     }

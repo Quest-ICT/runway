@@ -18,6 +18,7 @@ public class ApiException extends RuntimeException {
     private final String code;
     private final String field;
     private final Map<String, Object> extra;
+    private long retryAfterSeconds;
 
     /**
      * @param status the HTTP status to answer with
@@ -64,6 +65,21 @@ public class ApiException extends RuntimeException {
 
     public Map<String, Object> extra() {
         return extra;
+    }
+
+    /**
+     * Says when the call may succeed: the response then carries {@code Retry-After}.
+     *
+     * @return this exception
+     */
+    public ApiException withRetryAfter(java.time.Duration wait) {
+        this.retryAfterSeconds = Math.max(1, wait.toSeconds());
+        return this;
+    }
+
+    /** The seconds to send as {@code Retry-After}, or 0 for none. */
+    public long retryAfterSeconds() {
+        return retryAfterSeconds;
     }
 
     /** This exception as the problem document for a request on {@code instance}. */

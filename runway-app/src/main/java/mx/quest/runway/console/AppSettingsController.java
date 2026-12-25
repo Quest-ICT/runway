@@ -11,6 +11,7 @@ import mx.quest.runway.platform.PlatformSettings;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.RunwaySecurityProperties;
+import mx.quest.runway.security.RunwayUserDetails;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.web.CompressionFilter;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -89,6 +90,10 @@ public class AppSettingsController {
     public String form(Authentication authentication, Model model) {
         platformAuthority.require(authentication);
         populate(model, platform.get());
+        model.addAttribute("mailChangedBy", platform.get().mailChangedBy());
+        model.addAttribute("mailAccountShown", PlatformSettingsOperations.mailFingerprint(platform.get().smtp()));
+        model.addAttribute("isSuperadmin", authentication.getPrincipal() instanceof RunwayUserDetails self
+                && self.principalId().equals(security.getAppMasterId()));
         model.addAttribute("contentTemplate", "operator/app/settings");
         model.addAttribute("pageTitleKey", "op.settings.platform.title");
         return "operator/op-layout";
@@ -161,6 +166,24 @@ public class AppSettingsController {
             redirect.addFlashAttribute("flash", "Test email sent to " + sent.to() + ".");
         } catch (OperationException refused) {
             redirect.addFlashAttribute("error", refused.getMessage());
+        }
+        return "redirect:/__app/settings";
+    }
+
+    /**
+     * The application superadmin confirms a mail account someone else changed
+     * ({@link PlatformSettingsOperations#confirmMail}), so password-reset links for their account are mailed again.
+     */
+    @PostMapping("/__app/settings/confirm-mail")
+    public String confirmMail(@RequestParam(defaultValue = "") String account, Authentication authentication,
+                              RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            settings.confirmMail(ConsoleCallers.platform(authentication), account);
+            redirect.addFlashAttribute("flash", messages.getMessage("op.settings.platform.smtp.confirmed", null,
+                    "Platform mail account confirmed.", LocaleContextHolder.getLocale()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         }
         return "redirect:/__app/settings";
     }

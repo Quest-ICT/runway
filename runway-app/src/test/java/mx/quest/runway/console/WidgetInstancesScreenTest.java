@@ -70,9 +70,22 @@ class WidgetInstancesScreenTest {
         RunningPlugins testRunningPlugins() {
             PluginDescriptor d = new PluginDescriptor("wtest", "Widget Test", "1.0.0", null, null, null, null, null,
                     List.of(), List.of(), List.of(),
-                    Map.of("carousel", List.of(new PluginSettingDef("heading", "string", null, "carousel.heading", null))),
+                    Map.of("carousel",
+                            List.of(new PluginSettingDef("heading", "string", null, "carousel.heading", null)),
+                            "stream", bound()),
                     List.of(), List.of(), null);
             return () -> List.of(new LoadedPlugin(d, Path.of("/tmp/wtest")));
+        }
+
+        /** A secret that belongs with the host it is sent to. */
+        private static List<PluginSettingDef> bound() {
+            return PluginDescriptor.read(new java.io.ByteArrayInputStream("""
+                    id: x
+                    version: 1.0.0
+                    settings:
+                      - {key: host, type: string}
+                      - {key: password, type: secret, secretBoundTo: [host]}
+                    """.getBytes(StandardCharsets.UTF_8))).settings();
         }
     }
 
@@ -104,6 +117,7 @@ class WidgetInstancesScreenTest {
                 true, Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
         registry.add("runway.storage.external", () -> external.toString());
         registry.add("runway.security.app-master-id", () -> "app-master");
+        registry.add("runway.security.secret-key", () -> "widget-screen-test-master-key-0123456789");
     }
 
     @Autowired
@@ -112,6 +126,8 @@ class WidgetInstancesScreenTest {
     private SiteResolver siteResolver;
     @Autowired
     private WidgetInstanceConfigService widgetConfig;
+    @Autowired
+    private mx.quest.runway.log.SiteLogService siteLog;
     private MockMvc mvc;
 
     @BeforeEach
@@ -149,10 +165,36 @@ class WidgetInstancesScreenTest {
 
         org.junit.jupiter.api.Assertions.assertEquals("Welcome aboard",
                 widgetConfig.config("acme", "carousel", "home").get("heading"));
+        org.assertj.core.api.Assertions.assertThat(siteLog.tail("acme", mx.quest.runway.log.LogKind.AUDIT, 50))
+                .anyMatch(line -> line.contains("widget.settings-changed") && line.contains("admin")
+                        && line.contains("carousel/home"))
+                .noneMatch(line -> line.contains("Welcome aboard"));
 
         mvc.perform(get("/__admin/widgets").session(admin))
                 .andExpect(status().isOk())
                 .andExpect(content().string(Matchers.containsString("Welcome aboard")));
+    }
+
+    @Test
+    void aSecretBoundToAChangedSettingIsRemovedAndThePageSaysWhichToEnterAgain() throws Exception {
+        MockHttpSession admin = sessionFor("admin");
+        mvc.perform(post("/__admin/widgets/stream/main").session(admin).with(csrf())
+                .param("host", "a.example").param("password", "Stream-Secret-Value"));
+        MvcResult same = mvc.perform(post("/__admin/widgets/stream/main").session(admin).with(csrf())
+                .param("host", "a.example").param("password", "")).andReturn();
+        org.junit.jupiter.api.Assertions.assertNull(same.getFlashMap().get("secretsDropped"));
+        org.junit.jupiter.api.Assertions.assertTrue(
+                widgetConfig.config("acme", "stream", "main").containsKey("password"), "kept with the same host");
+
+        MvcResult moved = mvc.perform(post("/__admin/widgets/stream/main").session(admin).with(csrf())
+                .param("host", "evil.example").param("password", "")).andReturn();
+        org.junit.jupiter.api.Assertions.assertEquals("password (stream/main)",
+                moved.getFlashMap().get("secretsDropped"));
+        org.junit.jupiter.api.Assertions.assertEquals(Map.of("host", "evil.example"),
+                widgetConfig.config("acme", "stream", "main"));
+        // A new session: this one still holds the notes of the redirects nobody followed.
+        mvc.perform(get("/__admin/widgets").session(sessionFor("admin")).flashAttrs(moved.getFlashMap()))
+                .andExpect(content().string(Matchers.containsString("password (stream/main) was removed because")));
     }
 
     @Test
@@ -164,7 +206,9 @@ class WidgetInstancesScreenTest {
 
     @Test
     void anOperatorWithoutConfigureSiteCannotSeeTheScreen() throws Exception {
-        mvc.perform(get("/__admin/widgets").session(sessionFor("op")))
+        MockHttpSession operator = sessionFor("op");
+        mvc.perform(get("/__admin/widgets").session(operator)).andExpect(status().isForbidden());
+        mvc.perform(post("/__admin/widgets/carousel/home").session(operator).with(csrf()).param("heading", "No"))
                 .andExpect(status().isForbidden());
     }
 }

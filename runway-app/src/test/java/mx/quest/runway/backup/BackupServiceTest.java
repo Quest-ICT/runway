@@ -39,6 +39,9 @@ import org.junit.jupiter.api.io.TempDir;
 /** The backup/restore engine: a complete round-trip, participant data, zip-slip safety, stored backups. */
 class BackupServiceTest {
 
+    /** The smallest record that is a site: what a restore accepts as {@code site.yml}. */
+    private static final String DEMO_RECORD = "id: demo\nname: Demo\ndefaultLocale: en\n";
+
     /** A participant that round-trips a blob of out-of-folder data through the archive. */
     private static final class FakeParticipant implements BackupParticipant {
         String exported = "PLUGIN_STATE_V1";
@@ -83,7 +86,7 @@ class BackupServiceTest {
         fake = new FakeParticipant();
         svc = new BackupService(layout, sites, new BackupParticipantRegistry(List.of(fake)), event -> { });
         siteDir = layout.siteDir("demo");
-        write(siteDir.resolve("site.yml"), "id: demo\nname: Demo\n");
+        write(siteDir.resolve("site.yml"), DEMO_RECORD);
         write(siteDir.resolve("templates/_master.html"), "MASTER_V1");
         write(siteDir.resolve("users.yml"), "USERS_V1");
     }
@@ -119,7 +122,7 @@ class BackupServiceTest {
 
         assertEquals("MASTER_V1", read(siteDir.resolve("templates/_master.html")), "content restored");
         assertEquals("USERS_V1", read(siteDir.resolve("users.yml")), "a deleted file is restored");
-        assertEquals("id: demo\nname: Demo\n", read(siteDir.resolve("site.yml")), "the site record travels too");
+        assertEquals(DEMO_RECORD, read(siteDir.resolve("site.yml")), "the site record travels too");
         assertEquals("PLUGIN_STATE_V1", fake.imported, "the participant's out-of-folder data is restored");
     }
 
@@ -220,7 +223,7 @@ class BackupServiceTest {
             z.write("siteId: demo\nparticipants: []\n".getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("site/site.yml"));
-            z.write("id: demo\nname: Demo\n".getBytes(StandardCharsets.UTF_8));
+            z.write(DEMO_RECORD.getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("plugin-data/search/huge.dat"));
             z.write(new byte[64 * 1024]); // well past the 1 KiB cap below
@@ -264,7 +267,7 @@ class BackupServiceTest {
             z.write("siteId: demo\nparticipants: []\n".getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("site/site.yml"));
-            z.write("id: demo\nname: Demo\n".getBytes(StandardCharsets.UTF_8));
+            z.write(DEMO_RECORD.getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("bomb.dat")); // top-level, matches no prefix
             z.write(new byte[64 * 1024]); // past the 1 KiB cap below
@@ -288,7 +291,7 @@ class BackupServiceTest {
             z.write("siteId: demo\nparticipants: []\n".getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("site/site.yml"));
-            z.write("id: demo\nname: Demo\n".getBytes(StandardCharsets.UTF_8));
+            z.write(DEMO_RECORD.getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("site/passwd-link"));
             z.write("/etc/passwd".getBytes(StandardCharsets.UTF_8)); // the classic symlink payload
@@ -335,7 +338,7 @@ class BackupServiceTest {
             z.write("siteId: demo\nparticipants: []\n".getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("site/site.yml"));
-            z.write("id: demo\nname: Demo\n".getBytes(StandardCharsets.UTF_8));
+            z.write(DEMO_RECORD.getBytes(StandardCharsets.UTF_8));
             z.closeEntry();
             z.putNextEntry(new ZipEntry("site/templates/_master.html"));
             z.write("RESTORED".getBytes(StandardCharsets.UTF_8));
@@ -391,18 +394,18 @@ class BackupServiceTest {
     }
 
     @Test
-    void createFromBackupRollsBackAnInvalidBackupLeavingNoOrphan() throws IOException {
-        // A site.yml that is a regular file (passes the archive check) but does not deserialize to a Site
-        // (no defaultLocale) — the failure happens AFTER the swap, so the half-created folder must be undone.
+    void createFromBackupRefusesAnInvalidRecordLeavingNoOrphan() throws IOException {
+        // A site.yml that is a regular file but does not deserialize to a Site (no defaultLocale): refused before
+        // the new folder is put in place.
         write(layout.siteDir("broken").resolve("site.yml"), "id: broken\nname: Broken\n");
         write(layout.siteDir("broken").resolve("templates/home.html"), "X");
         ByteArrayOutputStream archive = new ByteArrayOutputStream();
         svc.backup("broken", archive);
 
-        assertThrows(RuntimeException.class, () -> svc.createFromBackup("fresh", "F", List.of(),
+        assertThrows(IOException.class, () -> svc.createFromBackup("fresh", "F", List.of(),
                 new ByteArrayInputStream(archive.toByteArray())));
-        assertFalse(new SiteStore(layout, new YamlStore()).exists("fresh"), "no orphan site remains after rollback");
-        assertFalse(Files.exists(layout.siteDir("fresh")), "the half-created folder was removed");
+        assertFalse(new SiteStore(layout, new YamlStore()).exists("fresh"), "no orphan site remains");
+        assertFalse(Files.exists(layout.siteDir("fresh")), "no folder was made");
     }
 
     @Test

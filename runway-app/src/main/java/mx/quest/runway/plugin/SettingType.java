@@ -39,23 +39,27 @@ public enum SettingType {
             return null;
         }
         return switch (this) {
-            case STRING, ENUM -> coerceScalar(def, requireOneLine(def, value.trim()));
+            case STRING, ENUM -> coerceScalar(def, requireOneLine(def, value.trim(), false));
             case TEXT -> value;
             case INT -> coerceInt(def, value.trim());
             case DECIMAL -> coerceDecimal(def, value.trim());
             case BOOLEAN -> coerceBoolean(value.trim());
-            case LIST -> coerceList(value);
+            case LIST -> coerceList(def, value);
             case SECRET -> value; // the caller encrypts; coerce never stores a raw secret
         };
     }
 
     /**
-     * A one-line value holds no control character: a line break in a value that ends up in a header (a CSP source
-     * list, a host) or a log line would split it. A multi-line value is a {@link #TEXT}.
+     * A one-line value, and each item of a list, holds no control character: a line break in a value that ends up in
+     * a header (a CSP source list, a host) or a log line would split it. A multi-line value is a {@link #TEXT}.
      */
-    private static String requireOneLine(PluginSettingDef def, String value) {
+    private static String requireOneLine(PluginSettingDef def, String value, boolean item) {
         for (int i = 0; i < value.length(); i++) {
             if (Character.isISOControl(value.charAt(i))) {
+                if (item) {
+                    throw new SettingValidationException(def.key(), "a list item may not contain a tab or another "
+                            + "control character", "op.config.invalid.controlCharItem", value);
+                }
                 throw new SettingValidationException(def.key(), "a one-line value may not contain a line break or "
                         + "another control character", "op.config.invalid.controlChar", value);
             }
@@ -125,7 +129,14 @@ public enum SettingType {
                 || value.equals("1") || value.equalsIgnoreCase("yes");
     }
 
-    private Object coerceList(String value) {
+    private Object coerceList(PluginSettingDef def, String value) {
+        List<String> items = items(value);
+        items.forEach(item -> requireOneLine(def, item, true));
+        return items;
+    }
+
+    /** The items of a submitted or stored list: split at commas and line breaks, trimmed, blanks left out. */
+    static List<String> items(String value) {
         List<String> items = new ArrayList<>();
         for (String token : value.split("[,\\n]")) {
             String trimmed = token.trim();

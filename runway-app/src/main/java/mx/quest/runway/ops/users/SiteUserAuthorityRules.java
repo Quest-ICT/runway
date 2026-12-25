@@ -12,6 +12,7 @@ import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
 import mx.quest.runway.security.RunwayUserDetails;
+import mx.quest.runway.security.SiteUserStore;
 import mx.quest.runway.security.User;
 import mx.quest.runway.spi.model.Realm;
 import org.springframework.stereotype.Component;
@@ -38,9 +39,11 @@ public class SiteUserAuthorityRules {
     private final AuthorizationService authorization;
     private final PermissionCatalog catalog;
     private final SiteUserAuthority people;
+    private final SiteUserStore users;
 
     public SiteUserAuthorityRules(OperationGuard guard, AuthorizationService authorization, PermissionCatalog catalog,
-                                  SiteUserAuthority people) {
+                                  SiteUserAuthority people, SiteUserStore users) {
+        this.users = users;
         this.guard = guard;
         this.authorization = authorization;
         this.catalog = catalog;
@@ -118,6 +121,26 @@ public class SiteUserAuthorityRules {
             }
         }
         return keys;
+    }
+
+    /**
+     * Refuses a token's change of {@code role} while a user beyond its reach holds the role, as an access tier,
+     * assigned or through a role that inherits it: {@code 403 role.beyond-authority}. A change of a role changes what
+     * every holder may do, so without this a token could do to such a user through the role what it is refused on the
+     * user directly. A person is not bounded here.
+     */
+    public void requireHoldersInReach(Caller caller, String siteId, String role) {
+        if (caller instanceof Caller.Person) {
+            return;
+        }
+        for (User user : users.list(siteId)) {
+            if (authorization.holdsRole(new RunwayUserDetails(user), siteId, role)
+                    && !mayActOn(caller, siteId, user)) {
+                throw new OperationException(Kind.FORBIDDEN, "role.beyond-authority", "'" + user.username() + "' holds "
+                        + "the role '" + role + "' and more than this token does, so the token cannot change that role; "
+                        + "only the site's administrators can.", "role", java.util.Map.of());
+            }
+        }
     }
 
     /** Whether a token holds {@code permission}; always true for a person (see {@link #coversRole}). */

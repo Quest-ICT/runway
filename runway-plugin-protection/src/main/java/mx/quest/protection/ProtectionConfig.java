@@ -50,7 +50,7 @@ public class ProtectionConfig {
     @Bean
     public IpBlocklist protectionIpBlocklist(ProtectionProperties properties, StorageLayout layout,
                                              YamlStore yamlStore) {
-        return new IpBlocklist(layout, yamlStore, CidrSet.of(properties.getAllowlist()));
+        return new IpBlocklist(layout, yamlStore, allowlist(properties));
     }
 
     /**
@@ -73,7 +73,13 @@ public class ProtectionConfig {
     @Primary
     public EdgeGuard protectionEdgeGuard(ProtectionProperties properties, IpBlocklist blocklist,
                                          TokenBucketRateLimiter limiter) {
-        return new RateLimitEdgeGuard(CidrSet.of(properties.getAllowlist()), blocklist, limiter);
+        return new RateLimitEdgeGuard(allowlist(properties), blocklist, limiter);
+    }
+
+    /** The configured trusted ranges, each in the form addresses are compared in; a malformed entry is left out. */
+    static CidrSet allowlist(ProtectionProperties properties) {
+        return CidrSet.of(properties.getAllowlist() == null ? java.util.List.of()
+                : properties.getAllowlist().stream().filter(java.util.Objects::nonNull).map(IpAddresses::key).toList());
     }
 
     /**

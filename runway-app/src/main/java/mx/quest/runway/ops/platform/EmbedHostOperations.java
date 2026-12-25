@@ -3,6 +3,7 @@ package mx.quest.runway.ops.platform;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import mx.quest.runway.authz.Permissions;
@@ -49,17 +50,30 @@ public class EmbedHostOperations {
         this.activity = activity;
     }
 
-    /** The approved hosts, in the order they were added, each with the sites that switched it on. */
+    /**
+     * The approved hosts, in the order they were added, each with how many sites switched it on and, for a caller who
+     * may list sites ({@code VIEW_TENANCIES} or {@code MANAGE_SITE_HOSTS}), which ones.
+     */
     public List<EmbedHostView> list(Caller caller) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.READ_SETTINGS, Permissions.CONFIGURE_PLATFORM);
+        Map<String, List<String>> usage = usage();
+        boolean named = guard.mayListSites(caller);
+        return hosts.list().stream().map(host -> {
+            List<String> using = usage.getOrDefault(host.id(), List.of());
+            return view(host, named ? using : List.of(), using.size());
+        }).toList();
+    }
+
+    /** The ids of the sites that switched each host on, by host id. */
+    private Map<String, List<String>> usage() {
         Map<String, List<String>> usage = new LinkedHashMap<>();
         for (Site site : sites.findAll()) {
-            for (String id : siteCsp.chosen(site.id())) {
+            for (String id : new LinkedHashSet<>(siteCsp.chosen(site.id()))) {
                 usage.computeIfAbsent(id, k -> new ArrayList<>()).add(site.id());
             }
         }
-        return hosts.list().stream().map(host -> view(host, usage.getOrDefault(host.id(), List.of()))).toList();
+        return usage;
     }
 
     /**
@@ -84,7 +98,7 @@ public class EmbedHostOperations {
             activity.record(caller.auditActor(), SAVED, caller.withAuditDetail(
                     saved.id() + " " + saved.source() + " " + String.join(",", saved.directives())));
         }
-        return view(saved, List.of());
+        return view(saved, List.of(), usage().getOrDefault(saved.id(), List.of()).size());
     }
 
     /**
@@ -135,8 +149,9 @@ public class EmbedHostOperations {
         return text == null || text.isEmpty() ? "" : Character.toUpperCase(text.charAt(0)) + text.substring(1);
     }
 
-    private static EmbedHostView view(EmbedHost host, List<String> sites) {
-        return new EmbedHostView(host.id(), host.label(), host.source(), host.directives(), List.copyOf(sites));
+    private static EmbedHostView view(EmbedHost host, List<String> sites, int siteCount) {
+        return new EmbedHostView(host.id(), host.label(), host.source(), host.directives(), List.copyOf(sites),
+                siteCount);
     }
 
     /** An approved host. */
@@ -146,8 +161,11 @@ public class EmbedHostOperations {
             @Schema(description = "The source added to the policy: `https://` and a host, such as "
                     + "`https://www.youtube-nocookie.com`.") String source,
             @Schema(description = "The directives it may join (`frame-src`, `img-src`, …).") List<String> directives,
-            @Schema(description = "The sites that switched it on (empty in the answer to an approval).")
-            List<String> sites) {
+            @Schema(description = "The sites that switched it on. Empty in the answer to an approval, and for a "
+                    + "caller without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`: `siteCount` always tells how many.")
+            List<String> sites,
+            @Schema(description = "How many sites switched it on, whether or not their ids are shown.")
+            int siteCount) {
     }
 
     /**

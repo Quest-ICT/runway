@@ -34,8 +34,20 @@ public class SiteResolver {
     private final PlatformSettingsStore platform;
     private final ThreadLocal<Site> current = new ThreadLocal<>();
     private volatile Map<String, String> hostIndex;
+    /** How long an index that left a site out is used, in nanoseconds. */
+    static final long INCOMPLETE_FOR = 5_000_000_000L;
+    private final java.util.function.LongSupplier nanoTime;
+    /** Set when the index left a site out because its record could not be read: when to build it again. */
+    private volatile Long rebuildAt;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public SiteResolver(SiteStore sites, PlatformSettingsStore platform) {
+        this(sites, platform, System::nanoTime);
+    }
+
+    /** With an injectable monotonic clock, for tests. */
+    SiteResolver(SiteStore sites, PlatformSettingsStore platform, java.util.function.LongSupplier nanoTime) {
+        this.nanoTime = nanoTime;
         this.sites = Objects.requireNonNull(sites, "sites");
         this.platform = Objects.requireNonNull(platform, "platform");
     }
@@ -114,19 +126,28 @@ public class SiteResolver {
      * The host→siteId index, lazily (re)built. Correct double-checked locking: the hot path (index already built)
      * reads the {@code volatile} field with no lock, and only the build is serialized — so two concurrent
      * cache-miss threads can't both run {@link #buildIndex()} and have the staler snapshot win the last write.
+     *
+     * <p>An index that left out a site whose record cannot be read is built again every few seconds while requests
+     * come, so the site answers soon after its file is whole again, without a restart or a reload.
      */
     private Map<String, String> index() {
         Map<String, String> snapshot = hostIndex;
-        if (snapshot == null) {
+        if (snapshot == null || stale()) {
             synchronized (this) {
                 snapshot = hostIndex;
-                if (snapshot == null) {
+                if (snapshot == null || stale()) {
                     snapshot = buildIndex();
+                    rebuildAt = sites.unreadable().isEmpty() ? null : (Long) (nanoTime.getAsLong() + INCOMPLETE_FOR);
                     hostIndex = snapshot;
                 }
             }
         }
         return snapshot;
+    }
+
+    private boolean stale() {
+        Long at = rebuildAt;
+        return at != null && nanoTime.getAsLong() - at >= 0;
     }
 
     private Map<String, String> buildIndex() {

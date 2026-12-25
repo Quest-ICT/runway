@@ -4,10 +4,12 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 import mx.quest.runway.crypto.SecretCipher;
 import mx.quest.runway.security.ProtectionScope;
+import mx.quest.runway.storage.MalformedYamlException;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.YamlStore;
 import org.slf4j.Logger;
@@ -20,13 +22,14 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Two scopes, two backing stores:
  * <ul>
- *   <li><b>Application</b> — held in a live in-memory snapshot ({@link #appSnapshot}), <b>seeded at construction</b>
+ *   <li><b>Application</b> — held in a live in-memory snapshot ({@link #app}), <b>seeded at construction</b>
  *       from the plugin's own file {@code external/plugin-settings/protection-app.yml} if present (a previous save
  *       is authoritative), else from the app-level {@link ProtectionProperties}
  *       ({@code runway.plugin.protection.login.*}, so a fresh install honors the operator's config file /
  *       plugin-settings). {@link #saveApp} replaces the snapshot <b>and</b> persists the file, so a change applies
  *       <b>immediately</b>: the login gate and form guard read {@link #appSettings()} fresh on every check — no
- *       restart. The captcha secret is stored {@code ENC(...)} in that file.</li>
+ *       restart. Another node's save is taken over within seconds ({@link FileWatch}). The captcha secret is stored
+ *       {@code ENC(...)} in that file.</li>
  *   <li><b>Per-site</b> — the tenant-owned file {@code sites/<id>/plugins/protection.yml}, so this
  *       plugin-GENERATED tenant data travels in the site's backup (the self-containment rule). Read via
  *       {@link YamlStore}; written by {@link #savePerSite}, which <b>encrypts the captcha secret</b>
@@ -35,12 +38,15 @@ import org.slf4j.LoggerFactory;
  *
  * <p><b>One writer at a time.</b> Every write of a scope runs under that scope's lock (one for the application,
  * one per site), and {@link #updateApp} and {@link #updatePerSite} read, change and write inside it, so two partial
- * changes made at the same moment both survive instead of the second silently undoing the first.
+ * changes made at the same moment both survive instead of the second silently undoing the first. The base of every
+ * change is the stored file, so a node never writes an old copy over another node's change.
  *
  * <p><b>Fail-safe.</b> A missing file, an unresolvable site, a decryption/IO/parse fault — any of these degrades
  * to {@link ProtectionSettings#defaults()} and logs, never throwing out of {@link #resolve}: a store fault must
  * never lock every user out or 500 a login. The stored captcha secret is decrypted into the returned settings so
- * the {@link LoginFormPolicyGuard} receives plaintext at verification time and the secret never leaves the server.
+ * the {@link LoginFormPolicyGuard} receives plaintext at verification time and the secret never leaves the server. A
+ * secret that cannot be decrypted (no encryption key, or another one) reads as blank, so its CAPTCHA counts as not
+ * configured and is not asked; the stored form is kept, and works again once the right key is back.
  */
 public class ProtectionConfigStore {
 
@@ -55,25 +61,45 @@ public class ProtectionConfigStore {
     private final SecretCipher cipher;
 
     /**
-     * The live app-scope settings. Seeded once at construction (file if present, else properties) and swapped
-     * atomically by {@link #saveApp}, so {@link #appSettings()} — called fresh by the gate/guard on every check —
-     * reflects a save with no restart. Holds the decrypted (plaintext-secret) form the verifier consumes.
+     * The live app-scope settings and their secret as stored. Seeded at construction (file if present, else
+     * properties) and swapped atomically by {@link #updateApp} and by a changed file, so {@link #appSettings()} —
+     * called fresh by the gate/guard on every check — reflects a save with no restart.
      */
-    private final AtomicReference<ProtectionSettings> appSnapshot = new AtomicReference<>();
+    private volatile AppState app;
 
-    /** Held by every write of the application scope. */
-    private final Object appLock = new Object();
+    /** Held by every change of {@link #app}. */
+    private final ReentrantLock appLock = new ReentrantLock();
+    private final FileWatch appWatch;
+    /** The version of the file {@link #app} was read from; {@code null} to read it at the next look. */
+    private FileWatch.Stamp appStamp;
+    /** Set while the file cannot be read, so the log says so once. */
+    private boolean appUnreadable;
+
+    /**
+     * @param settings     the settings in the form the verifier consumes (plaintext secret, blank when the stored
+     *                     one cannot be decrypted)
+     * @param storedSecret the secret as it is in the file, normally {@code ENC(...)}
+     */
+    private record AppState(ProtectionSettings settings, String storedSecret) {
+    }
 
     /** One lock per site, held by every write of that site's file. */
     private final ConcurrentHashMap<String, Object> siteLocks = new ConcurrentHashMap<>();
 
     public ProtectionConfigStore(ProtectionProperties appProperties, StorageLayout layout, YamlStore yaml,
                                  SecretCipher cipher) {
+        this(appProperties, layout, yaml, cipher, System::nanoTime);
+    }
+
+    /** As above, with the monotonic clock of the look at the file, for tests. */
+    ProtectionConfigStore(ProtectionProperties appProperties, StorageLayout layout, YamlStore yaml,
+                          SecretCipher cipher, LongSupplier nanoTime) {
         this.appProperties = appProperties;
         this.layout = layout;
         this.yaml = yaml;
         this.cipher = cipher;
-        this.appSnapshot.set(seedAppSettings());
+        this.appWatch = new FileWatch(nanoTime);
+        this.app = seedAppSettings();
     }
 
     /**
@@ -94,48 +120,84 @@ public class ProtectionConfigStore {
     /**
      * The live app-realm settings (the current in-memory snapshot, with the captcha secret as plaintext). Read
      * fresh by the login gate / form guard on every check, and by the app screen to pre-fill its form — so a
-     * {@link #saveApp} takes effect on the very next login attempt without a restart. Never {@code null}.
+     * {@link #saveApp} takes effect on the very next login attempt without a restart. Every few seconds it also looks
+     * whether another node saved the file, and takes its settings over. Never {@code null}.
      */
     public ProtectionSettings appSettings() {
-        ProtectionSettings current = appSnapshot.get();
-        return current != null ? current : ProtectionSettings.defaults();
+        if (appWatch.due() && appLock.tryLock()) {
+            try {
+                readBackApp(false);
+            } catch (IOException e) {
+                if (!appUnreadable) { // said once, though every look tries again
+                    log.warn("could not read app protection config {} — keeping the settings in force: {}",
+                            APP_CONFIG_FILE, e.toString());
+                }
+                appUnreadable = true;
+            } finally {
+                appLock.unlock();
+            }
+        }
+        return app.settings();
     }
 
     /**
-     * Replaces the app-scope settings and persists them to {@code external/plugin-settings/protection-app.yml},
-     * encrypting the captcha secret first. The in-memory snapshot is swapped so the change applies immediately;
-     * a blank secret is stored blank (no {@code ENC(...)}); a non-blank one requires an available
-     * {@link SecretCipher} (else the save fails loudly rather than persisting a secret in the clear).
+     * Replaces the app-scope settings and persists them to {@code external/plugin-settings/protection-app.yml}. The
+     * in-memory snapshot is swapped so the change applies immediately. The captcha secret is stored as
+     * {@link #updateApp} says.
      *
      * @throws IOException           if the file cannot be written
-     * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
+     * @throws IllegalStateException if a new captcha secret is submitted but no encryption key is configured
      */
     public void saveApp(ProtectionSettings settings) throws IOException {
-        synchronized (appLock) {
-            StoredProtection stored = toStored(settings);
-            yaml.write(appConfigFile(), stored);
-            // Swap the live snapshot to the freshly-saved settings (secret back as plaintext for the verifier).
-            appSnapshot.set(stored.toSettings(this::decryptQuietly));
-            log.info("saved app protection config ({} captcha secret)",
-                    stored.getCaptcha().getSecretKey().isBlank() ? "no" : "encrypted");
+        updateApp(before -> settings);
+    }
+
+    /**
+     * Changes the app-scope settings atomically: {@code change} receives the settings as stored now (another node's
+     * save included) and returns the new ones, which are saved and put in force, all under the app scope's lock. A
+     * refusal thrown by {@code change} leaves everything as it was.
+     *
+     * <p><b>The secret.</b> A new captcha secret is encrypted, which needs an encryption key. When {@code change}
+     * leaves the secret as it received it, the stored form is written back untouched: an unrelated change needs no
+     * key, and never loses a secret this server cannot decrypt at the moment.
+     *
+     * <p><b>A malformed file</b> is repaired: the change starts from the settings in force and replaces the file, a
+     * copy of which is kept beside it ({@link YamlStore#setAside}). A file that cannot be read at all is never
+     * written over: the change is refused.
+     *
+     * @return the settings before and after the change
+     * @throws IOException           if the file cannot be read or written
+     * @throws IllegalStateException if a new captcha secret is submitted but no encryption key is configured
+     */
+    public Update updateApp(UnaryOperator<ProtectionSettings> change) throws IOException {
+        Path file = appConfigFile();
+        appLock.lock();
+        try {
+            boolean malformed = readBackApp(true);
+            AppState state = app;
+            ProtectionSettings before = state.settings();
+            ProtectionSettings after = change.apply(before);
+            String secret = secretToStore(before.captcha(), after.captcha(), state.storedSecret());
+            keepMalformed(file, malformed);
+            yaml.write(file, new StoredProtection(after.honeypotEnabled(), after.maxAttempts(),
+                    after.windowSeconds(), after.lockoutSeconds(), toStoredCaptcha(after.captcha(), secret)));
+            app = new AppState(after, secret);
+            appStamp = null; // read back at the next look, so another node's save right after this one is not missed
+            log.info("saved app protection config ({} captcha secret)", secret.isBlank() ? "no" : "with a");
+            return new Update(before, after);
+        } catch (IOException failed) {
+            log.warn("could not save the platform's protection settings to {}: {}", file, failed.toString());
+            throw failed;
+        } finally {
+            appLock.unlock();
         }
     }
 
-    /**
-     * Changes the app-scope settings atomically: {@code change} receives the settings in force and returns the new
-     * ones, which are saved as {@link #saveApp} saves them, all under the app scope's lock. A refusal thrown by
-     * {@code change} leaves everything as it was.
-     *
-     * @return the settings before and after the change
-     * @throws IOException           if the file cannot be written
-     * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
-     */
-    public Update updateApp(UnaryOperator<ProtectionSettings> change) throws IOException {
-        synchronized (appLock) {
-            ProtectionSettings before = appSettings();
-            ProtectionSettings after = change.apply(before);
-            saveApp(after);
-            return new Update(before, after);
+    /** Before a save replaces a malformed file: keeps a copy, and says where it is. */
+    private void keepMalformed(Path file, boolean malformed) throws IOException {
+        if (malformed) {
+            log.warn("{} is malformed and is replaced by this save; what it held is kept in {}", file,
+                    yaml.setAside(file).getFileName());
         }
     }
 
@@ -143,15 +205,39 @@ public class ProtectionConfigStore {
      * Changes a site's settings atomically, as {@link #updateApp} does for the app scope, under that site's lock.
      *
      * @return the settings before and after the change
-     * @throws IOException           if the file cannot be written
-     * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
+     * @throws IOException           if the file cannot be read or written
+     * @throws IllegalStateException if a new captcha secret is submitted but no encryption key is configured
      */
     public Update updatePerSite(String siteId, UnaryOperator<ProtectionSettings> change) throws IOException {
-        synchronized (siteLock(siteId)) {
-            ProtectionSettings before = perSiteSettings(siteId);
-            ProtectionSettings after = change.apply(before);
-            savePerSite(siteId, after);
-            return new Update(before, after);
+        Path file = layout.sitePluginConfigFile(siteId, "protection"); // traversal-safe
+        try {
+            synchronized (siteLock(siteId)) {
+                StoredSiteProtection stored = null;
+                boolean malformed = false;
+                try {
+                    stored = yaml.read(file, StoredSiteProtection.class).orElse(null);
+                } catch (MalformedYamlException e) {
+                    malformed = true; // the site runs on the defaults, so the change starts from them
+                    log.warn("could not read per-site protection config {}: {}", file, e.getMessage());
+                }
+                ProtectionSettings before = stored == null ? ProtectionSettings.defaults()
+                        : stored.toSettings(this::decryptQuietly);
+                String storedSecret = stored == null || stored.getCaptcha() == null ? ""
+                        : stored.getCaptcha().getSecretKey();
+                ProtectionSettings after = change.apply(before);
+                String secret = secretToStore(before.captcha(), after.captcha(), storedSecret);
+                // Honeypot and captcha only: the per-IP lockout is an application-scope platform floor
+                // (SlidingWindowLoginGate reads the app settings), so a per-site value would never take effect.
+                keepMalformed(file, malformed);
+                yaml.write(file, new StoredSiteProtection(after.honeypotEnabled(),
+                        toStoredCaptcha(after.captcha(), secret)));
+                log.info("saved per-site protection config for site '{}' ({} captcha secret)", siteId,
+                        secret.isBlank() ? "no" : "with a");
+                return new Update(before, after);
+            }
+        } catch (IOException failed) {
+            log.warn("could not save the protection settings of site '{}' to {}: {}", siteId, file, failed.toString());
+            throw failed;
         }
     }
 
@@ -178,21 +264,13 @@ public class ProtectionConfigStore {
     }
 
     /**
-     * Writes {@code settings} for a site, encrypting the captcha secret before it is persisted. A blank secret is
-     * stored blank (no {@code ENC(...)}); a non-blank one requires an available {@link SecretCipher} (else the
-     * save fails loudly rather than persisting a secret in the clear).
+     * Writes {@code settings} for a site, its captcha secret stored as {@link #updateApp} says.
      *
-     * @throws IOException           if the file cannot be written
-     * @throws IllegalStateException if a non-blank captcha secret is submitted but no encryption key is configured
+     * @throws IOException           if the file cannot be read or written
+     * @throws IllegalStateException if a new captcha secret is submitted but no encryption key is configured
      */
     public void savePerSite(String siteId, ProtectionSettings settings) throws IOException {
-        synchronized (siteLock(siteId)) {
-            StoredSiteProtection stored = toStoredSite(settings);
-            Path file = layout.sitePluginConfigFile(siteId, "protection"); // traversal-safe
-            yaml.write(file, stored);
-            log.info("saved per-site protection config for site '{}' ({} captcha secret)",
-                    siteId, stored.getCaptcha().getSecretKey().isBlank() ? "no" : "encrypted");
-        }
+        updatePerSite(siteId, before -> settings);
     }
 
     /**
@@ -240,34 +318,29 @@ public class ProtectionConfigStore {
         return cipher.isAvailable();
     }
 
-    /** The <b>app</b> on-disk shape (honeypot + per-IP lockout + captcha) — the app scope owns the lockout floor. */
-    private StoredProtection toStored(ProtectionSettings settings) {
-        return new StoredProtection(settings.honeypotEnabled(), settings.maxAttempts(),
-                settings.windowSeconds(), settings.lockoutSeconds(), toStoredCaptcha(settings.captcha()));
-    }
-
     /**
-     * The <b>per-site</b> on-disk shape — honeypot + captcha ONLY. The per-IP lockout is an application-scope
-     * platform floor ({@link SlidingWindowLoginGate} reads the app settings), so a per-site value would never take
-     * effect; it is deliberately not stored per-site (its screen no longer offers it).
+     * The secret to write: the stored form as it is when the change left the secret alone, else the new one
+     * encrypted (blank stays blank; a new secret without an available cipher fails loudly so it is never persisted
+     * in the clear). A secret someone wrote into the file unencrypted is encrypted here once a key is configured.
      */
-    private StoredSiteProtection toStoredSite(ProtectionSettings settings) {
-        return new StoredSiteProtection(settings.honeypotEnabled(), toStoredCaptcha(settings.captcha()));
-    }
-
-    /**
-     * Builds the on-disk captcha section, encrypting the secret (blank stays blank; a non-blank secret without an
-     * available cipher fails loudly so a secret is never persisted in the clear). Shared by the app + per-site saves.
-     */
-    private StoredProtection.StoredCaptcha toStoredCaptcha(ProtectionSettings.Captcha c) {
-        String storedSecret = "";
-        if (c.secretKey() != null && !c.secretKey().isBlank()) {
-            if (!cipher.isAvailable()) {
-                throw new IllegalStateException("cannot store a captcha secret: no encryption key is configured "
-                        + "(runway.security.secret-key)");
-            }
-            storedSecret = cipher.encrypt(c.secretKey());
+    private String secretToStore(ProtectionSettings.Captcha before, ProtectionSettings.Captcha after, String stored) {
+        String was = before.secretKey() == null ? "" : before.secretKey();
+        String now = after.secretKey() == null ? "" : after.secretKey();
+        if (now.equals(was)) {
+            String kept = stored == null ? "" : stored;
+            return kept.isBlank() || cipher.isEncrypted(kept) || !cipher.isAvailable() ? kept : cipher.encrypt(kept);
         }
+        if (now.isBlank()) {
+            return "";
+        }
+        if (!cipher.isAvailable()) {
+            throw new IllegalStateException("cannot store a captcha secret: no encryption key is configured "
+                    + "(runway.security.secret-key)");
+        }
+        return cipher.encrypt(now);
+    }
+
+    private static StoredProtection.StoredCaptcha toStoredCaptcha(ProtectionSettings.Captcha c, String storedSecret) {
         return new StoredProtection.StoredCaptcha(c.enabled(), c.provider(), c.siteKey(), storedSecret,
                 c.scoreThreshold());
     }
@@ -277,18 +350,66 @@ public class ProtectionConfigStore {
      * authoritative), else the settings derived from {@link ProtectionProperties}. Never throws — a broken file
      * or a derivation fault degrades to the properties/defaults, so the plugin always boots with a working floor.
      */
-    private ProtectionSettings seedAppSettings() {
+    private AppState seedAppSettings() {
+        appStamp = FileWatch.Stamp.of(appConfigFile());
         try {
             Optional<StoredProtection> saved = yaml.read(appConfigFile(), StoredProtection.class);
             if (saved.isPresent()) {
                 warnIfLoginPropertiesAreIgnored();
-                return saved.get().toSettings(this::decryptQuietly);
+                return state(saved.get());
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (MalformedYamlException e) {
             log.warn("could not read app protection config {} — seeding from properties: {}",
+                    APP_CONFIG_FILE, e.getMessage());
+        } catch (IOException | RuntimeException e) {
+            appStamp = null; // it may become readable without changing: try again at the next look
+            log.warn("could not read app protection config {} — seeding from properties until it can be read: {}",
                     APP_CONFIG_FILE, e.toString());
         }
-        return appSettingsFromProperties();
+        return new AppState(capped(appSettingsFromProperties()), appProperties.getLogin().getCaptcha().getSecretKey());
+    }
+
+    /**
+     * Takes the stored file over when it changed since it was last read, or whenever {@code always}. An absent or
+     * malformed file changes nothing: the settings in force stay. Called under {@link #appLock}.
+     *
+     * @return whether the file was read and is malformed
+     * @throws IOException when the file exists but cannot be read, so that a change never writes over what it did
+     *                     not see. The next look tries again: a file may become readable without changing
+     */
+    private boolean readBackApp(boolean always) throws IOException {
+        FileWatch.Stamp current = FileWatch.Stamp.of(appConfigFile());
+        if (current == null || (!always && current.equals(appStamp))) {
+            return false;
+        }
+        appStamp = null;
+        boolean malformed = false;
+        try {
+            yaml.read(appConfigFile(), StoredProtection.class).ifPresent(stored -> app = state(stored));
+        } catch (MalformedYamlException e) {
+            malformed = true;
+            log.warn("could not read app protection config {} — keeping the settings in force: {}",
+                    APP_CONFIG_FILE, e.getMessage());
+        }
+        appStamp = current;
+        appUnreadable = false;
+        return malformed;
+    }
+
+    private AppState state(StoredProtection stored) {
+        return new AppState(capped(stored.toSettings(this::decryptQuietly)),
+                stored.getCaptcha() == null ? "" : stored.getCaptcha().getSecretKey());
+    }
+
+    private static ProtectionSettings capped(ProtectionSettings settings) {
+        ProtectionSettings capped = settings.capped();
+        if (!capped.equals(settings)) {
+            log.warn("the login lockout's stored values ({} attempts, {} s window, {} s lockout) are too high; "
+                            + "using {}, {} s and {} s", settings.maxAttempts(), settings.windowSeconds(),
+                    settings.lockoutSeconds(), capped.maxAttempts(), capped.windowSeconds(),
+                    capped.lockoutSeconds());
+        }
+        return capped;
     }
 
     /**
@@ -323,7 +444,8 @@ public class ProtectionConfigStore {
             ProtectionSettings.Captcha captcha = new ProtectionSettings.Captcha(
                     c.isEnabled(), c.getProvider(), c.getSiteKey(), secret, c.getScoreThreshold());
             return new ProtectionSettings(login.isHoneypotEnabled(), login.getMaxAttempts(),
-                    (int) login.getWindowSeconds(), (int) login.getLockoutSeconds(), captcha);
+                    Math.clamp(login.getWindowSeconds(), Integer.MIN_VALUE, Integer.MAX_VALUE),
+                    Math.clamp(login.getLockoutSeconds(), Integer.MIN_VALUE, Integer.MAX_VALUE), captcha);
         } catch (RuntimeException e) {
             log.warn("could not derive app protection settings from properties — using defaults: {}", e.toString());
             return ProtectionSettings.defaults();
@@ -352,17 +474,28 @@ public class ProtectionConfigStore {
         }
     }
 
-    /** Decrypts a stored (possibly {@code ENC(...)}) value to plaintext; on any fault returns it unchanged. */
+    /**
+     * The plaintext of a stored secret: decrypted when it is {@code ENC(...)}, as it is when someone wrote it
+     * unencrypted, and blank when it cannot be decrypted. Without a key the cipher hands an encrypted value back
+     * unchanged, which must never pass for the secret itself.
+     */
     private String decryptQuietly(String value) {
         if (value == null || value.isBlank()) {
             return "";
         }
-        try {
-            return cipher.decrypt(value);
-        } catch (RuntimeException e) {
-            log.warn("could not decrypt a stored protection secret — treating captcha as unconfigured: {}",
-                    e.toString());
-            return "";
+        if (!cipher.isEncrypted(value)) {
+            return value;
         }
+        String problem = "no encryption key is configured (runway.security.secret-key)";
+        try {
+            String plain = cipher.decrypt(value);
+            if (plain != null && !cipher.isEncrypted(plain)) {
+                return plain;
+            }
+        } catch (RuntimeException e) {
+            problem = e.toString();
+        }
+        log.warn("could not decrypt a stored protection secret — treating captcha as unconfigured: {}", problem);
+        return "";
     }
 }

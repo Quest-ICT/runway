@@ -13,6 +13,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
@@ -55,6 +56,69 @@ class LogLevelServiceTest {
         assertEquals("INFO", service.check("runway", "INFO").level());
         assertEquals("ERROR", service.check("ROOT", "ERROR").level());
         assertEquals("OFF", service.check("org.eclipse.jetty", "OFF").level());
+    }
+
+    /** A stored level that would silence a key log (an earlier release kept it, say) is raised at start. */
+    @Test
+    void aStoredLevelBelowTheFloorIsRaisedAtStartAndShown() {
+        LoggingSystem logging = mock(LoggingSystem.class);
+        StandardEnvironment env = environment(Map.of());
+        PlatformSettingsStore platform = TestPlatformSettings.empty();
+        Map<String, String> stored = Map.of("runway.access", "OFF", "runway", "ERROR", "runway.protect", "ERROR",
+                "ROOT", "OFF", "org.eclipse.jetty", "OFF", "mx.quest", "DEBUG");
+        platform.update(p -> p.withLogLevels(stored));
+        LogLevelService service = new LogLevelService(logging, platform, new HostSettings(env), env);
+
+        ch.qos.logback.classic.Logger log = (ch.qos.logback.classic.Logger)
+                org.slf4j.LoggerFactory.getLogger(LogLevelService.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> lines =
+                new ch.qos.logback.core.read.ListAppender<>();
+        lines.start();
+        log.addAppender(lines);
+        try {
+            service.applyStored();
+        } finally {
+            log.detachAppender(lines);
+        }
+
+        verify(logging).setLogLevel("runway.access", LogLevel.INFO);
+        verify(logging).setLogLevel("runway", LogLevel.INFO);
+        verify(logging).setLogLevel("runway.protect", LogLevel.WARN);
+        verify(logging).setLogLevel(LoggingSystem.ROOT_LOGGER_NAME, LogLevel.ERROR);
+        verify(logging).setLogLevel("org.eclipse.jetty", LogLevel.OFF);
+        verify(logging).setLogLevel("mx.quest", LogLevel.DEBUG);
+        List<String> warnings = lines.list.stream().filter(e -> e.getLevel() == ch.qos.logback.classic.Level.WARN)
+                .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage).toList();
+        assertEquals(4, warnings.size(), "one warning per raised logger: " + warnings);
+        for (String logger : List.of("runway.access", "runway", "runway.protect", "ROOT")) {
+            assertTrue(warnings.stream().anyMatch(w -> w.contains(" of " + logger + " ")), logger);
+        }
+
+        assertEquals(stored, platform.get().logLevels(), "the settings file is not rewritten");
+        Map<String, String> raised = new java.util.HashMap<>();
+        service.rows().forEach(row -> {
+            assertEquals(stored.get(row.name()), row.chosen(), "what is stored is shown as stored");
+            if (row.raisedTo() != null) {
+                raised.put(row.name(), row.raisedTo());
+            }
+        });
+        assertEquals(Map.of("runway.access", "INFO", "runway", "INFO", "runway.protect", "WARN", "ROOT", "ERROR"),
+                raised);
+    }
+
+    @Test
+    void aChangeThatCannotBeStoredGoesBackToTheRaisedLevelNotTheStoredOne() {
+        LoggingSystem logging = mock(LoggingSystem.class);
+        StandardEnvironment env = environment(Map.of());
+        PlatformSettingsStore stored = TestPlatformSettings.empty();
+        stored.update(p -> p.withLogLevels(Map.of("runway.access", "OFF")));
+        PlatformSettingsStore platform = mock(PlatformSettingsStore.class);
+        when(platform.get()).thenReturn(stored.get());
+        when(platform.update(any())).thenThrow(new java.io.UncheckedIOException(new java.io.IOException("read-only")));
+        LogLevelService service = new LogLevelService(logging, platform, new HostSettings(env), env);
+        assertThrows(java.io.UncheckedIOException.class, () -> service.set("runway.access", "DEBUG"));
+        verify(logging).setLogLevel("runway.access", LogLevel.INFO);
+        verify(logging, never()).setLogLevel("runway.access", LogLevel.OFF);
     }
 
     /** At most {@value LogLevelService#MAX_STORED} loggers keep a level; changing or clearing one still works. */

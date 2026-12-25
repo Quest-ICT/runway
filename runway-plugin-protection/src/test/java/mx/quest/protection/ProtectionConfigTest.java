@@ -62,7 +62,8 @@ class ProtectionConfigTest {
         assertFalse(edgeGuard.check(request).allowed(), "capacity=2 from settings is exhausted → rejected");
 
         loginGate.recordFailure("9.9.9.9");
-        assertTrue(loginGate.isLocked("9.9.9.9"), "max-attempts=1 from settings → locked after one failure");
+        assertTrue(loginGate.isLocked("9.9.9.9"), "max-attempts=1 from settings → locked after one failure; below "
+                + "what a change may set, but written by hand it keeps working");
     }
 
     /** The kernel-provided storage/crypto beans the plugin config injects (supplied by the host at runtime). */

@@ -208,4 +208,38 @@ class RateLimitEdgeGuardTest {
                 new RejectionOutcome(403, "blocklist-manual"),
                 new RejectionOutcome(403, "blocklist-cidr")), declared);
     }
+
+    /**
+     * An IPv6 client is its {@code /64}: a fresh address for every request neither gets a fresh bucket nor escapes
+     * the block, and costs one entry however many addresses it uses.
+     */
+    @Test
+    void rotatingAddressesInsideOneNetworkIsOneClient() {
+        CidrSet allow = CidrSet.of(List.of());
+        IpBlocklist blocklist = emptyBlocklist(allow);
+        TokenBucketRateLimiter escalating = new TokenBucketRateLimiter(2, 0.0, 10, () -> 0L, blocklist,
+                new TokenBucketRateLimiter.AutoBlock(true, 3, 60, 900), () -> 1_000L);
+        RateLimitEdgeGuard guard = new RateLimitEdgeGuard(allow, blocklist, escalating);
+        for (int i = 0; i < 20; i++) {
+            guard.check(from("[2001:db8:42:0:0:0:" + Integer.toHexString(i) + ":1]"));
+        }
+        EdgeVerdict verdict = guard.check(from("2001:db8:42::ffff"));
+        assertEquals("blocklist-auto", verdict.reason());
+        assertEquals(429, verdict.status());
+        assertEquals(1, blocklist.list().size());
+        assertEquals("2001:db8:42::/64", escalating.topOffenders(5).get(0).ip());
+        assertTrue(guard.check(from("[2001:db8:43:0:0:0:0:1]")).allowed(), "another network is another client");
+    }
+
+    /** One client in two written forms is one bucket. */
+    @Test
+    void theFormOfAnAddressDoesNotMatterToTheBucket() {
+        CidrSet allow = CidrSet.of(List.of("2001:db8:1::/48"));
+        RateLimitEdgeGuard guard = new RateLimitEdgeGuard(allow, emptyBlocklist(allow), limiter(1, 0.0));
+        assertTrue(guard.check(from("::ffff:203.0.113.5")).allowed());
+        assertFalse(guard.check(from("203.0.113.5")).allowed());
+        for (int i = 0; i < 3; i++) {
+            assertTrue(guard.check(from("[2001:db8:1:0:0:0:0:1%eth0]")).allowed(), "allowlisted in any form");
+        }
+    }
 }

@@ -171,7 +171,7 @@ chmod 0600 "$D/external/app.key"
 ln -s "$ROOT/outside/target" "$D/external/linked"
 {
     sed -n '/^log()  {/p; /^warn() {/p; /^die()  {/p' "$B/scripts/install.sh"
-    sed -n '/^run() {/,/^}/p; /^restrict_data_dir() {/,/^}/p' "$B/scripts/install.sh"
+    sed -n '/^run() {/,/^}/p; /^restrict_data_dir() {/,/^}/p; /^render_unit() {/,/^}/p' "$B/scripts/install.sh"
 } > "$ROOT/perm-fns.sh"
 check "11: the function was found in install.sh" 'grep -q "^restrict_data_dir() {" "$ROOT/perm-fns.sh"'
 RC=0
@@ -184,10 +184,33 @@ check "11: a log becomes 0640" '[ "$(mode "$D/logs/runway.out")" = 640 ]'
 check "11: an owner-only file stays 0600" '[ "$(mode "$D/external/app.key")" = 600 ]'
 check "11: a symbolic link below is not followed" '[ "$(mode "$ROOT/outside/target")" = 644 ]'
 install_dry "$ROOT/perms-plan"
-check "11: an install plans both commands, after the ownership" '[ "$RC" -eq 0 ] && grep -qF "+ chmod 0750 $ROOT/perms-plan/runway-data" "$OUT" && grep -qF "+ chmod -R o-rwx $ROOT/perms-plan/runway-data" "$OUT" && [ "$(grep -nF "+ chown -R" "$OUT" | head -1 | cut -d: -f1)" -lt "$(grep -nF "+ chmod 0750" "$OUT" | cut -d: -f1)" ]'
+check "11: an install plans both commands, after the ownership" '[ "$RC" -eq 0 ] && grep -qF "+ chmod 0750 $ROOT/perms-plan/runway-data" "$OUT" && grep -qF "+ chmod o-rwx <everything below $ROOT/perms-plan/runway-data on its own file system" "$OUT" && [ "$(grep -nF "+ chown -R" "$OUT" | head -1 | cut -d: -f1)" -lt "$(grep -nF "+ chmod 0750" "$OUT" | cut -d: -f1)" ]'
 check "11: an install says it closes the data dir" 'grep -qF "closing the data dir to other accounts: $ROOT/perms-plan/runway-data" "$OUT"'
-grep -q '^UMask=0027$' "$HERE/runway.service" && pass || fail "11: the unit sets UMask=0027"
-grep -q '^umask 027$' "$HERE/runway.sh" && pass || fail "11: the launcher sets umask 027"
+# The unit as it is installed, not only the template: rendered for a layout of its own.
+( . "$ROOT/perm-fns.sh"; render_unit "$HERE/runway.service" /srv/rw/runway /opt/jre rwuser /srv/rw/data ) > "$ROOT/unit"
+unit_has() { grep -qxF "$1" "$ROOT/unit" && pass || fail "11: the installed unit has $1"; }
+unit_has 'UMask=0027'
+unit_has 'User=rwuser'
+unit_has 'Group=rwuser'
+unit_has 'ReadWritePaths=/srv/rw/data'
+unit_has 'Environment=RUNWAY_HOME=/srv/rw/runway'
+unit_has 'Environment=JAVA_HOME=/opt/jre'
+unit_has 'ExecStart=/srv/rw/runway/bin/runway.sh -f'
+grep -q '/opt/runway/' "$ROOT/unit" && fail "11: no path of the template is left in the installed unit" || pass
+# The launcher, by what it does: a file made by the JVM it starts. A stub java stands in for the JVM.
+L="$ROOT/launch"; mkdir -p "$L/bin" "$L/jre/bin"; cp "$HERE/runway.sh" "$L/bin/"; : > "$L/bin/runway-app-9.9.9-exec.jar"
+printf '#!/bin/sh\n: > "%s/made"\nmkdir "%s/made-dir"\n' "$L" "$L" > "$L/jre/bin/java"; chmod +x "$L/jre/bin/java" "$L/bin/runway.sh"
+( umask 022; RUNWAY_HOME="$L" JAVA_HOME="$L/jre" "$L/bin/runway.sh" -f ) > "$OUT" 2>&1 || true
+check "11: what the launched process makes is closed to other accounts" '[ "$(mode "$L/made")" = 640 ] && [ "$(mode "$L/made-dir")" = 750 ]'
+# Another file system below the data dir keeps its modes (needs an unprivileged mount namespace; skipped without one).
+M="$ROOT/mounted"; mkdir -p "$M/share"; chmod 0755 "$M" "$M/share"; : > "$M/own"; chmod 0644 "$M/own"
+if unshare -rm true 2>/dev/null; then
+    unshare -rm bash -c '. "$1"; mount -t tmpfs none "$2/share" && : > "$2/share/theirs" && chmod 0644 "$2/share/theirs" \
+        && chmod 0777 "$2/share" && DRY_RUN=no && restrict_data_dir "$2" && stat -c %a "$2/share" "$2/share/theirs" | xargs' _ "$ROOT/perm-fns.sh" "$M" > "$OUT" 2>&1 || true
+    check "11: a file system mounted below keeps its modes" '[ "$(tail -1 "$OUT")" = "777 644" ] && [ "$(mode "$M/own")" = 640 ]'
+else
+    printf 'install-config: no unprivileged mount namespace here, the mounted-share check is skipped\n'
+fi
 
 printf 'install-config: %d passed, %d failed\n' "$PASSES" "$FAILS"
 [ "$FAILS" -eq 0 ]

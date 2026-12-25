@@ -59,7 +59,7 @@ class BackupFormatVersionTest {
         sites = new SiteStore(layout, new YamlStore());
         svc = new BackupService(layout, sites, new BackupParticipantRegistry(List.of()), event -> { });
         siteDir = layout.siteDir("demo");
-        write(siteDir.resolve("site.yml"), "id: demo\nname: Demo\n");
+        write(siteDir.resolve("site.yml"), "id: demo\nname: Demo\ndefaultLocale: en\n");
         write(siteDir.resolve("templates/home.html"), "LIVE");
     }
 
@@ -78,7 +78,7 @@ class BackupFormatVersionTest {
         if (!manifestLast) {
             entries.put("manifest.yml", manifest);
         }
-        entries.put("site/site.yml", "id: demo\nname: Demo\n");
+        entries.put("site/site.yml", "id: demo\nname: Demo\ndefaultLocale: en\n");
         entries.put("site/templates/home.html", marker);
         if (manifestLast) {
             entries.put("manifest.yml", manifest);

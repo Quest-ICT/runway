@@ -148,9 +148,19 @@ class AppSiteHostsScreenTest {
         assertFalse(html.contains("/__app/sites/gamma/suspend") || html.contains("/__app/sites/gamma/delete")
                 || html.contains("/__app/sites/create"), "no lifecycle affordance for a host editor");
 
-        mvc.perform(post("/__app/sites/gamma/hosts").session(session).with(csrf()).param("hosts", "gamma.example"))
+        mvc.perform(post("/__app/sites/gamma/hosts").session(session).with(csrf())
+                        .param("hosts", "gamma.test, gamma.example").param("baseUrl", ""))
                 .andExpect(status().is3xxRedirection());
-        assertEquals(List.of("gamma.example"), siteStore.find("gamma").orElseThrow().hosts());
+        assertEquals(List.of("gamma.test", "gamma.example"), siteStore.find("gamma").orElseThrow().hosts());
+        // Not where the site's own links point: password-reset mails link there.
+        for (String[] move : new String[][] {{"gamma.example", ""}, {"gamma.test", "https://evil.example"}}) {
+            mvc.perform(post("/__app/sites/gamma/hosts").session(session).with(csrf())
+                            .param("hosts", move[0]).param("baseUrl", move[1]))
+                    .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash()
+                            .attribute("error", org.hamcrest.Matchers.containsString("password-reset links")));
+        }
+        assertEquals(List.of("gamma.test", "gamma.example"), siteStore.find("gamma").orElseThrow().hosts());
+        assertEquals(null, siteStore.find("gamma").orElseThrow().baseUrl());
         mvc.perform(post("/__app/sites/gamma/suspend").session(session).with(csrf()))
                 .andExpect(status().isForbidden());
     }

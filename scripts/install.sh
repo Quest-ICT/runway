@@ -246,11 +246,34 @@ write_tuning_dropins() {
 # The root becomes 0750, which alone makes nothing below it reachable for anyone but the service account, its group
 # and root; every file and folder below loses its bits for others too, so they stay closed if the root is ever
 # opened again. Group bits are left as they are (the group is the service account's own; give a log reader an ACL
-# on logs/ rather than reopening the tree). Symbolic links below are not followed. Idempotent.
+# on logs/ rather than reopening the tree). Symbolic links below are not followed. Another file system mounted below
+# (a share for the backups, say) keeps its modes: it may belong to another machine or have users of its own, and the
+# closed root already keeps other accounts out of it here. Idempotent.
 restrict_data_dir() {  # <data-dir>
     log "closing the data dir to other accounts: $1 (0750, nothing for others below it)"
     run chmod 0750 "$1"
-    run chmod -R o-rwx "$1"
+    if [ "$DRY_RUN" = "yes" ]; then
+        printf '  + chmod o-rwx <everything below %s on its own file system that others can use>\n' "$1"
+        return 0
+    fi
+    # -xdev keeps find out of what is mounted below but still names the mount point itself: its device tells it apart.
+    local dev; dev="$(stat -c %d "$1")"
+    find "$1" -xdev ! -type l -perm /007 -printf '%D %p\0' | while IFS= read -r -d '' entry; do
+        if [ "${entry%% *}" = "$dev" ]; then printf '%s\0' "${entry#* }"; fi
+    done | xargs -0 -r chmod o-rwx --
+}
+
+# Render the systemd unit for this installation from the template: its paths and its account, every other line (the
+# sandbox, the umask) as the template has it.
+render_unit() {  # <template> <link> <java-home> <user> <data-dir>
+    sed -E \
+        -e "s#^Environment=RUNWAY_HOME=.*#Environment=RUNWAY_HOME=$2#" \
+        -e "s#^Environment=JAVA_HOME=.*#Environment=JAVA_HOME=$3#" \
+        -e "s#^ExecStart=.*#ExecStart=$2/bin/runway.sh -f#" \
+        -e "s#^User=.*#User=$4#" \
+        -e "s#^Group=.*#Group=$4#" \
+        -e "s#^ReadWritePaths=.*#ReadWritePaths=$5#" \
+        "$1"
 }
 
 java_major() {  # <java-home> -> major version, or empty
@@ -615,14 +638,7 @@ if [ -f "$UNIT_SRC" ]; then
         printf '  + install unit with RUNWAY_HOME=%s JAVA_HOME=%s User=%s ReadWritePaths=%s net-bind-cap=%s\n' \
             "$LINK" "${JAVA_HOME_USE:-<unset>}" "$APP_USER" "$DATA" "$NEEDS_NET_BIND"
     else
-        sed -E \
-            -e "s#^Environment=RUNWAY_HOME=.*#Environment=RUNWAY_HOME=${LINK}#" \
-            -e "s#^Environment=JAVA_HOME=.*#Environment=JAVA_HOME=${JAVA_HOME_USE:-/usr/lib/jvm/java-25-openjdk}#" \
-            -e "s#^ExecStart=.*#ExecStart=${LINK}/bin/runway.sh -f#" \
-            -e "s#^User=.*#User=${APP_USER}#" \
-            -e "s#^Group=.*#Group=${APP_USER}#" \
-            -e "s#^ReadWritePaths=.*#ReadWritePaths=${DATA}#" \
-            "$UNIT_SRC" > "$UNIT_DST"
+        render_unit "$UNIT_SRC" "$LINK" "${JAVA_HOME_USE:-/usr/lib/jvm/java-25-openjdk}" "$APP_USER" "$DATA" > "$UNIT_DST"
         # Uncomment the capability the template ships commented, but only when binding a privileged port.
         if [ "$NEEDS_NET_BIND" = "yes" ]; then
             sed -i -E 's/^#[[:space:]]*(AmbientCapabilities=CAP_NET_BIND_SERVICE)/\1/; s/^#[[:space:]]*(CapabilityBoundingSet=CAP_NET_BIND_SERVICE)/\1/' "$UNIT_DST"

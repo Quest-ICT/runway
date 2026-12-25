@@ -1,6 +1,7 @@
 package mx.quest.runway.api.sites;
 
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -31,7 +32,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * Site superadmins in the admin API: an adapter over
@@ -132,7 +132,7 @@ public class ApiSiteSuperadminsController {
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
                     schema = @Schema(implementation = EditDoc.class))))
     @ApiResponse(responseCode = "200", description = "The superadmin as changed.")
-    public SuperadminView edit(@Parameter(description = ID) @PathVariable String id, @RequestBody JsonNode body,
+    public SuperadminView edit(@Parameter(description = ID) @PathVariable String id, @RequestBody PatchBody body,
                                @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "displayName", "email");

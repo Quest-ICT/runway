@@ -10,11 +10,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import mx.quest.runway.api.ApiListener;
 import mx.quest.runway.api.token.ApiTokenService;
+import mx.quest.runway.bandwidth.BandwidthService;
+import mx.quest.runway.ops.platform.PlatformActivityOperations;
 import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
@@ -28,9 +31,11 @@ import mx.quest.runway.security.PasswordEncoders;
 import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.RunwayUserDetails;
+import mx.quest.runway.security.SiteUserStore;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserStore;
 import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteCspService;
 import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.Realm;
@@ -52,10 +57,11 @@ import org.springframework.test.context.DynamicPropertySource;
 class ApiPlatformConfigEndToEndTest {
 
     private static final String PW = "Secret-Pass-7";
+    private static Path external;
 
     @DynamicPropertySource
     static void config(DynamicPropertyRegistry registry) throws IOException {
-        Path external = Files.createTempDirectory("runway-api-config");
+        external = Files.createTempDirectory("runway-api-config");
         StorageProperties props = new StorageProperties();
         props.setExternal(external);
         StorageLayout layout = StorageLayout.from(props);
@@ -68,10 +74,13 @@ class ApiPlatformConfigEndToEndTest {
                 Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
         users.save(external.resolve("app-users.yml"), new User("app-op", "operator", hash, "Op", "", true, false,
                 Realm.APPLICATION, Set.of(Roles.SYSTEM_OPERATOR), List.of()));
+        users.save(layout.siteDir("acme").resolve("users.yml"), new User("acme-admin", "acmeadmin", hash, "A", "",
+                true, false, Realm.TENANT, Set.of(Roles.ADMIN), List.of()));
         registry.add("runway.storage.external", () -> external.toString());
         registry.add("runway.security.app-master-id", () -> "app-master");
         registry.add("runway.security.secret-key", () -> "api-config-test-master-key-0123456789");
         registry.add("runway.csp.strict-dynamic", () -> "true"); // set on the host, equal to the default
+        registry.add("runway.csp.font-src", () -> "'self'; script-src x"); // one the console would refuse
         registry.add("logging.level.mx.quest.hostset", () -> "WARN"); // a logger the host sets
     }
 
@@ -91,6 +100,14 @@ class ApiPlatformConfigEndToEndTest {
     private EmbedHostOperations embeds;
     @Autowired
     private LogLevelOperations levels;
+    @Autowired
+    private PlatformActivityOperations records;
+    @Autowired
+    private BandwidthService bandwidth;
+    @Autowired
+    private SiteCspService siteCsp;
+    @Autowired
+    private SiteUserStore siteUsers;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -114,6 +131,9 @@ class ApiPlatformConfigEndToEndTest {
         HttpResponse<String> screen = get(reader, "/__api/v1/app/kernel-settings?screen=backups&limit=500");
         assertThat(screen.body()).contains("\"screen\":\"backups\"").doesNotContain("\"screen\":\"server\"");
 
+        HttpResponse<String> noScreen = get(reader, "/__api/v1/app/kernel-settings?screen=servers");
+        assertThat(noScreen.statusCode()).isEqualTo(400);
+        assertThat(noScreen.body()).contains("request.invalid-parameter", "\"field\":\"screen\"", "server, ");
         assertThat(get(token("ks-blind", Set.of("VIEW_AUDIT")), "/__api/v1/app/kernel-settings").statusCode())
                 .isEqualTo(403);
     }
@@ -225,6 +245,18 @@ class ApiPlatformConfigEndToEndTest {
                 .isEqualTo(404);
     }
 
+    /** The dry run refuses what the copy refuses. */
+    @Test
+    void aHostValueTheConsoleCannotStoreIsRefusedInADryRunToo() throws Exception {
+        String writer = token("ks-adopt-bad", Set.of("CONFIGURE_PLATFORM"));
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> refused = post(writer,
+                    "/__api/v1/app/kernel-settings/runway.csp.font-src/adopt" + query);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(400);
+            assertThat(refused.body()).contains("settings.invalid", "\"field\":\"runway.csp.font-src\"");
+        }
+    }
+
     // ---- embed hosts ---------------------------------------------------------------------------------------
 
     @Test
@@ -246,7 +278,22 @@ class ApiPlatformConfigEndToEndTest {
 
         HttpResponse<String> list = get(token("embed-reader", Set.of("READ_SETTINGS")), "/__api/v1/app/embed-hosts");
         assertThat(list.statusCode()).isEqualTo(200);
-        assertThat(list.body()).contains("\"id\":\"video\"", "\"sites\":[]");
+        assertThat(list.body()).contains("\"id\":\"video\"", "\"sites\":[]", "\"siteCount\":0");
+        siteCsp.save("acme", List.of("video"));
+        try {
+            assertThat(get(token("embed-counter", Set.of("READ_SETTINGS")), "/__api/v1/app/embed-hosts").body())
+                    .as("how many, for whoever may read the hosts").contains("\"siteCount\":1", "\"sites\":[]")
+                    .doesNotContain("acme");
+            for (String key : List.of("VIEW_TENANCIES", "MANAGE_SITE_HOSTS")) {
+                assertThat(get(token("embed-" + key, Set.of("READ_SETTINGS", key)), "/__api/v1/app/embed-hosts")
+                        .body()).as("which, with " + key).contains("\"siteCount\":1", "\"sites\":[\"acme\"]");
+            }
+            assertThat(put(writer, "/__api/v1/app/embed-hosts/video?dryRun=true",
+                    "{\"label\":\"Video\",\"source\":\"https://video.example\",\"directives\":[\"frame-src\"]}").body())
+                    .contains("\"siteCount\":1").doesNotContain("acme");
+        } finally {
+            siteCsp.save("acme", List.of());
+        }
 
         HttpResponse<String> duplicate = put(writer, "/__api/v1/app/embed-hosts/video2",
                 "{\"label\":\"Again\",\"source\":\"https://video.example\",\"directives\":[\"frame-src\"]}");
@@ -308,6 +355,19 @@ class ApiPlatformConfigEndToEndTest {
         assertThat(locked.body()).contains("log-level.locked-by-host");
     }
 
+    @Test
+    void aStoredLevelThatIsNotAppliedIsReportedWithTheOneThatIs() throws Exception {
+        platform.update(p -> p.withLogLevels(java.util.Map.of("runway.access", "OFF")));
+        try {
+            assertThat(get(token("levels-raised", Set.of("READ_SETTINGS")), "/__api/v1/app/log-levels?limit=500")
+                    .body()).containsPattern("\\{\"logger\":\"runway.access\",[^}]*\"chosen\":\"OFF\",[^}]*"
+                            + "\"raisedTo\":\"INFO\"\\}")
+                    .containsPattern("\\{\"logger\":\"runway.protect\",[^}]*\"raisedTo\":null\\}");
+        } finally {
+            platform.update(p -> p.withLogLevels(java.util.Map.of()));
+        }
+    }
+
     // ---- activity and bandwidth ----------------------------------------------------------------------------
 
     @Test
@@ -321,9 +381,18 @@ class ApiPlatformConfigEndToEndTest {
         HttpResponse<String> page = get(auditor, "/__api/v1/app/activity?actor=" + actor + "&limit=1");
         assertThat(page.statusCode()).isEqualTo(200);
         assertThat(page.body()).contains("\"actor\":\"" + actor + "\"", "\"action\":\"platform.log-level-changed\"",
-                "\"next\":\"1\"", "\"truncated\":false");
-        HttpResponse<String> second = get(auditor, "/__api/v1/app/activity?actor=" + actor + "&limit=1&cursor=1");
-        assertThat(second.body()).contains("mx.quest.activitytest INFO");
+                "mx.quest.activitytest default", "\"truncated\":false");
+        String next = page.body().replaceAll(".*\"next\":\"([^\"]+)\".*", "$1");
+        // More entries of the same actor arrive between the two pages: they do not push the first page's into it.
+        put(writer.token(), "/__api/v1/app/log-levels/mx.quest.activitytest", "{\"level\":\"WARN\"}");
+        put(writer.token(), "/__api/v1/app/log-levels/mx.quest.activitytest", "{\"level\":null}");
+        HttpResponse<String> second = get(auditor, "/__api/v1/app/activity?actor=" + actor + "&limit=1&cursor=" + next);
+        assertThat(second.body()).contains("mx.quest.activitytest INFO", "\"next\":null");
+        for (String bad : List.of("1", "abc", "2026-12-23.x", LocalDate.now() + ".1", LocalDate.now() + ".999999999")) {
+            HttpResponse<String> refused = get(auditor, "/__api/v1/app/activity?cursor=" + bad);
+            assertThat(refused.statusCode()).as(bad + " -> " + refused.body()).isEqualTo(400);
+            assertThat(refused.body()).contains("request.invalid-parameter", "\"field\":\"cursor\"");
+        }
 
         HttpResponse<String> csv = get(auditor, "/__api/v1/app/activity.csv?action=log-level");
         assertThat(csv.statusCode()).isEqualTo(200);
@@ -340,6 +409,41 @@ class ApiPlatformConfigEndToEndTest {
         assertThat(get(token("activity-blind", Set.of("READ_SETTINGS")), "/__api/v1/app/activity").statusCode())
                 .isEqualTo(403);
     }
+
+    /** Both ways a file can hold fewer rows than match: the row cap, and a log larger than one scan may read. */
+    @Test
+    void aCsvWithFewerRowsThanMatchSaysSo() throws Exception {
+        Path log = external.resolve("activity");
+        Files.createDirectories(log);
+        Path capped = log.resolve("activity-" + LocalDate.now().minusDays(1) + ".log");
+        Path clipped = log.resolve("activity-" + LocalDate.now().minusDays(2) + ".log");
+        String auditor = token("csv-auditor", Set.of("VIEW_AUDIT"));
+        int max = PlatformActivityOperations.MAX_EXPORT_ROWS;
+        try {
+            Files.writeString(capped, (LocalDate.now().minusDays(1) + " 10:00:00\ta\tbulk.entry\t\n").repeat(max));
+            String bulk = "/__api/v1/app/activity.csv?action=bulk.entry";
+            HttpResponse<String> whole = get(auditor, bulk);
+            assertThat(whole.body().lines().count()).isEqualTo(max + 1);
+            assertThat(whole.headers().firstValue(INCOMPLETE)).as("exactly as many as fit").isEmpty();
+            Files.writeString(capped, LocalDate.now().minusDays(1) + " 11:00:00\ta\tbulk.entry\t\n",
+                    java.nio.file.StandardOpenOption.APPEND);
+            HttpResponse<String> cut = get(auditor, bulk);
+            assertThat(cut.body().lines().count()).isEqualTo(max + 1);
+            assertThat(cut.headers().firstValue(INCOMPLETE)).as("one more than fit").contains("true");
+
+            String day = LocalDate.now().minusDays(2) + " 10:00:00\ta\t";
+            Files.writeString(clipped, day + "rare.entry\t\n"
+                    + (day + "noise\t" + "x".repeat(1000) + "\n").repeat(5000) + day + "rare.entry\t\n");
+            HttpResponse<String> scanned = get(auditor, "/__api/v1/app/activity.csv?action=rare.entry");
+            assertThat(scanned.body().lines().count()).as("the older one was not reached").isEqualTo(2);
+            assertThat(scanned.headers().firstValue(INCOMPLETE)).contains("true");
+        } finally {
+            Files.deleteIfExists(capped);
+            Files.deleteIfExists(clipped);
+        }
+    }
+
+    private static final String INCOMPLETE = "X-Runway-Audit-Incomplete";
 
     @Test
     void csvCellsCannotRunAsFormulas() {
@@ -359,10 +463,56 @@ class ApiPlatformConfigEndToEndTest {
                 .isEqualTo(403);
     }
 
+    @Test
+    void bandwidthPagesHoldWhileTheTrafficChanges() throws Exception {
+        for (String site : List.of("bw-a", "bw-b", "bw-c", "bw-d")) {
+            bandwidth.record(site, 1, 1000 - site.charAt(3)); // bw-a the busiest, bw-d the quietest
+        }
+        String token = token("bw-pager", Set.of("VIEW_BANDWIDTH"));
+        List<String> read = new java.util.ArrayList<>();
+        String cursor = null;
+        do {
+            String body = get(token, "/__api/v1/app/bandwidth?limit=1" + (cursor == null ? "" : "&cursor=" + cursor))
+                    .body();
+            java.util.regex.Matcher site = java.util.regex.Pattern.compile("\"siteId\":\"([^\"]+)\"").matcher(body);
+            while (site.find()) {
+                read.add(site.group(1));
+            }
+            // The quietest site becomes the busiest between the pages, then the one before it.
+            bandwidth.record(read.size() == 1 ? "bw-d" : "bw-c", 1, 1_000_000L * read.size());
+            java.util.regex.Matcher next = java.util.regex.Pattern.compile("\"next\":\"([^\"]+)\"").matcher(body);
+            cursor = next.find() ? next.group(1) : null;
+        } while (cursor != null);
+        assertThat(read).doesNotHaveDuplicates().contains("bw-a", "bw-b", "bw-c", "bw-d").isSorted();
+    }
+
     // ---- who -------------------------------------------------------------------------------------------------
 
     @Test
-    void anOperatorPersonMayNotChangeAndTheOperationsRefuseASiteCaller() {
+    void theOperationsRefuseASiteCaller() {
+        // The site's own administrator, who holds every permission there is in the site.
+        RunwayUserDetails admin = new RunwayUserDetails(siteUsers.findByPrincipalId("acme", "acme-admin").orElseThrow());
+        Caller site = Caller.person(admin, "acme");
+        for (Runnable call : List.<Runnable>of(
+                () -> kernel.list(site),
+                () -> kernel.update(site, java.util.Map.of("runway.csp.mode", "off"), Mode.APPLY),
+                () -> kernel.adopt(site, "runway.csp.strict-dynamic", Mode.APPLY),
+                () -> embeds.list(site),
+                () -> embeds.save(site, "x", "X", "https://x.example", List.of("frame-src"), Mode.APPLY),
+                () -> embeds.remove(site, "x", Mode.APPLY),
+                () -> levels.list(site),
+                () -> levels.set(site, "mx.quest.x", "DEBUG", Mode.APPLY),
+                () -> records.activity(site, null, null, null, null, null, 10),
+                () -> records.bandwidth(site))) {
+            assertThatThrownBy(call::run).isInstanceOf(OperationException.class)
+                    .hasFieldOrPropertyWithValue("code", "auth.wrong-realm");
+        }
+        assertThat(platform.get().embedHosts()).noneMatch(host -> host.id().equals("x"));
+        assertThat(platform.get().logLevels()).doesNotContainKey("mx.quest.x");
+    }
+
+    @Test
+    void anOperatorPersonMayNotChange() {
         RunwayUserDetails operator = new RunwayUserDetails(appUsers.findByPrincipalId("app-op").orElseThrow());
         Caller op = Caller.person(operator, null);
         for (Runnable call : List.<Runnable>of(

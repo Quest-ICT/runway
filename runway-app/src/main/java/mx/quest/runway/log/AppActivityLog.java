@@ -127,6 +127,17 @@ public class AppActivityLog {
     }
 
     /**
+     * At most {@code limit} matching entries older than {@code after} ({@code null}: from the newest), newest first:
+     * reading on from {@link AuditPage#last()} neither skips nor repeats an entry, whatever is written meanwhile.
+     *
+     * @throws IllegalArgumentException when {@code after} is not the place of an entry
+     */
+    public AuditPage queryAfter(AuditQuery query, AuditJournal.Position after, int limit) {
+        return AuditJournal.queryAfter(layout.external().resolve(DIR), PREFIX, query, after, limit,
+                AuditJournal.Limits.DEFAULT, ZONE);
+    }
+
+    /**
      * The most recent {@code maxLines} activity lines, oldest-first. Reads the newest day-files only (bounded),
      * tolerating an unreadable file — the viewer never throws.
      */

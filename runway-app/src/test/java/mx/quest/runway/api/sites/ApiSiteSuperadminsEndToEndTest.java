@@ -1,6 +1,10 @@
 package mx.quest.runway.api.sites;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 
 import java.io.IOException;
 import java.net.URI;
@@ -37,6 +41,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 /**
  * Site superadmins over HTTP on the loopback listener: the extra
@@ -77,7 +82,7 @@ class ApiSiteSuperadminsEndToEndTest {
     private TenantMasterStore masters;
     @Autowired
     private AppActivityLog activity;
-    @Autowired
+    @MockitoSpyBean
     private SiteLogService siteLog;
 
     private final HttpClient client = HttpClient.newHttpClient();
@@ -102,7 +107,7 @@ class ApiSiteSuperadminsEndToEndTest {
         assertThat(masters.findByUsername("boss1")).isPresent();
         String actor = "api:" + issued.record().id();
         assertThat(activity.tail(50)).anyMatch(line -> line.contains("master.created") && line.contains(actor));
-        awaitSiteAudit("alpha", "master.assigned", "boss1");
+        assertSiteAudit("alpha", "master.assigned", "boss1");
     }
 
     @Test
@@ -129,13 +134,14 @@ class ApiSiteSuperadminsEndToEndTest {
 
         HttpResponse<String> assigned = send(full, "POST", BASE + "/" + id + "/assign", "{\"siteId\":\"charlie\"}");
         assertThat(assigned.body()).contains("\"sites\":[\"bravo\",\"charlie\"]");
-        awaitSiteAudit("charlie", "master.assigned", "roamer");
+        assertSiteAudit("charlie", "master.assigned", "roamer");
 
         assertCode(send(full, "POST", BASE + "/" + id + "/unassign", "{\"siteId\":\"charlie\"}"), 409,
                 "superadmin.sole");
         String other = idOf(send(full, "POST", BASE, create("keeper", "charlie")));
         assertThat(send(full, "POST", BASE + "/" + id + "/unassign", "{\"siteId\":\"charlie\"}").body())
                 .contains("\"sites\":[\"bravo\"]");
+        assertSiteAudit("charlie", "master.unassigned", "roamer");
         assertCode(send(full, "DELETE", BASE + "/" + id, null), 409, "superadmin.sole");
         assertThat(other).isNotBlank();
     }
@@ -152,7 +158,23 @@ class ApiSiteSuperadminsEndToEndTest {
         assertThat(reset.statusCode()).isEqualTo(200);
         assertThat(reset.body()).doesNotContain("New-Pass-9", "$argon2");
         assertThat(masters.findByPrincipalId(id).orElseThrow().passwordHash()).isNotEqualTo(before);
-        awaitSiteAudit("alpha", "master.password-reset", "resetme");
+        assertSiteAudit("alpha", "master.password-reset", "resetme");
+    }
+
+    @Test
+    void aRefusalForTheMissingCredentialsKeyChangesNothing() throws Exception {
+        String id = idOf(send(token("sa-keep-full", "MANAGE_TENANT_MASTERS", "SET_CREDENTIALS"), "POST", BASE,
+                create("untouched", "alpha")));
+        User before = masters.findByPrincipalId(id).orElseThrow();
+        String blind = token("sa-keep-blind", "MANAGE_TENANT_MASTERS");
+        assertCode(send(blind, "POST", BASE + "/" + id + "/reset-password", "{\"password\":\"New-Pass-9\"}"), 403,
+                "SET_CREDENTIALS");
+        assertThat(masters.findByPrincipalId(id)).as("after the refused reset").contains(before);
+        assertCode(send(blind, "POST", BASE + "/" + id + "/assign", "{\"siteId\":\"bravo\"}"), 403,
+                "SET_CREDENTIALS");
+        assertThat(masters.findByPrincipalId(id)).as("after the refused assignment").contains(before);
+        assertCode(send(blind, "PATCH", BASE + "/" + id, "{\"email\":\"me@evil.test\"}"), 403, "SET_CREDENTIALS");
+        assertThat(masters.findByPrincipalId(id)).as("after the refused address").contains(before);
     }
 
     @Test
@@ -175,15 +197,11 @@ class ApiSiteSuperadminsEndToEndTest {
 
     // --- helpers ---
 
-    private void awaitSiteAudit(String site, String action, String detail) throws InterruptedException {
-        for (int i = 0; i < 200; i++) {
-            if (siteLog.tail(site, LogKind.AUDIT, 50).stream()
-                    .anyMatch(line -> line.contains(action) && line.contains(detail) && line.contains("via=api"))) {
-                return;
-            }
-            Thread.sleep(25);
-        }
-        throw new AssertionError("no '" + action + "' line for " + detail + " in " + site + "'s audit log");
+    /** The line was written with {@code auditNow}, not queued, and is in the site's file without waiting for it. */
+    private void assertSiteAudit(String site, String action, String detail) {
+        verify(siteLog).auditNow(eq(site), anyString(), eq(action), contains(detail + " via=api"));
+        assertThat(siteLog.tail(site, LogKind.AUDIT, 50)).anyMatch(line -> line.contains(action)
+                && line.contains(detail + " via=api"));
     }
 
     private static String create(String username, String siteId) {

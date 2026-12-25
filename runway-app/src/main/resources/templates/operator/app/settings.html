@@ -172,6 +172,20 @@
                 </div>
             </div>
 
+            <div class="card mt-3" id="ps-mail-pending">
+                <div class="card-body">
+                    <div class="form-label" id="ps-l-pending">Mail account to confirm</div>
+                    <small class="form-hint d-block mb-2" id="ps-h-pending">
+                        Someone else changed the mail account.</small>
+                    <form method="post" action="/__app/settings/confirm-mail" id="ps-confirm-form">
+                        <input id="ps-confirm-csrf" type="hidden" name="_csrf" value="">
+                        <input id="ps-confirm-account" type="hidden" name="account" value="">
+                        <button type="submit" class="btn" id="ps-confirm-btn">
+                            <i class="fa-solid fa-check me-1"></i><span id="ps-confirm-btn-lbl">Confirm the account</span></button>
+                    </form>
+                </div>
+            </div>
+
             <div class="card mt-3">
                 <div class="card-body">
                     <div class="form-label" id="ps-l-test">Send test email</div>

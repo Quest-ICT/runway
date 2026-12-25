@@ -2,7 +2,9 @@ package mx.quest.runway.storage;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
@@ -138,5 +140,52 @@ class YamlStoreTest {
         assertNotNull(result);
         assertEquals("writer", result.name());
         assertTrue(result.count() >= 0 && result.count() < threads);
+    }
+
+    @Test
+    void whatIsNotTheRecordIsMalformedAndADiskFailureIsNot(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("s.yml");
+        for (byte[] content : List.of("name: [[[".getBytes(), "name: x\ncount: many\n".getBytes(),
+                "- a\n- b\n".getBytes(), "name: \"open".getBytes(), "name: a\0b\n".getBytes(),
+                new byte[] {'n', 'a', 'm', 'e', ':', ' ', (byte) 0xE9, 't', '\n'})) {
+            Files.write(file, content);
+            MalformedYamlException refused = assertThrows(MalformedYamlException.class,
+                    () -> store.read(file, Simple.class), new String(content));
+            assertTrue(refused.getMessage().startsWith("s.yml is not a readable Simple: "), refused.getMessage());
+        }
+        // The message names the place but never quotes the file: it goes to logs, and the line may hold a secret.
+        Files.writeString(file, "count: 1\nname: \"hunter2\nother: 3\n");
+        MalformedYamlException refused = assertThrows(MalformedYamlException.class,
+                () -> store.read(file, Simple.class));
+        assertTrue(refused.getMessage().contains("line 2"), refused.getMessage());
+        java.io.StringWriter trace = new java.io.StringWriter();
+        refused.printStackTrace(new java.io.PrintWriter(trace));
+        assertFalse(trace.toString().contains("hunter2"), trace.toString());
+        java.io.IOException unreadable = assertThrows(java.io.IOException.class, () -> {
+            java.util.Set<java.nio.file.attribute.PosixFilePermission> none = java.util.Set.of();
+            Files.setPosixFilePermissions(file, none);
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isReadable(file), "running as root");
+            store.read(file, Simple.class);
+        });
+        assertFalse(unreadable instanceof MalformedYamlException);
+    }
+
+    @Test
+    void aFileSetAsideIsKeptUnderANameOfItsOwnWithItsPermissions(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("protection.yml");
+        Files.writeString(file, "first: [");
+        Files.setPosixFilePermissions(file, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r-----"));
+        Path one = store.setAside(file);
+        Files.writeString(file, "second: [");
+        Path two = store.setAside(file);
+        assertNotEquals(one, two);
+        assertEquals("first: [", Files.readString(one));
+        assertEquals("second: [", Files.readString(two));
+        assertTrue(Files.exists(file));
+        assertEquals(Files.getPosixFilePermissions(file), Files.getPosixFilePermissions(one));
+        assertTrue(one.getFileName().toString().matches("protection\\.yml\\.malformed-\\d{8}T\\d{6}Z"), one.toString());
+        assertTrue(YamlStore.isSetAside("plugins/" + two.getFileName()));
+        assertFalse(YamlStore.isSetAside("plugins/protection.yml"));
+        assertFalse(YamlStore.isSetAside("a.yml.malformed-x/logo.png"));
     }
 }

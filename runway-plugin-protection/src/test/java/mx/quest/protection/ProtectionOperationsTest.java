@@ -3,18 +3,23 @@ package mx.quest.protection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.lang.reflect.Method;
+import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -35,8 +40,11 @@ import mx.quest.runway.ops.Patch;
 import mx.quest.runway.security.RunwayUserDetails;
 import mx.quest.runway.security.User;
 import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.web.CidrSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -44,8 +52,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 
 /**
  * {@link ProtectionOperations}: what a change keeps and saves, the audit lines (none for a change that changes
- * nothing), the safety rails on a block (malformed, catch-all alone or with the blocks in force, wide ranges, the
- * limits, own or allowlisted address), the site's lockout refusal, dry runs, the exact permission keys and realm of
+ * nothing), the ranges of the lockout values, the safety rails on a block (malformed, catch-all alone or with the
+ * blocks in force, wide ranges, the share of each family, the limits, own or allowlisted address), the site's lockout refusal, dry runs, the exact permission keys and realm of
  * every operation, and that every protection screen route has its admin API counterpart.
  *
  * <p>The guard is the real {@link OperationGuard}; only the authorization answer is stubbed, from the set of
@@ -94,7 +102,16 @@ class ProtectionOperationsTest {
             return new ProtectionConfigStore.Update(current, after);
         });
         when(blocklist.block(anyString(), anyLong(), anyString(), anyBoolean())).thenReturn(true);
-        when(blocklist.list()).thenReturn(List.of());
+        when(blocklist.page(any(), anyInt(), any())).thenReturn(new IpBlocklist.Page(List.of(), null, 0, 0));
+    }
+
+    /** The manual blocks in force, as the blocklist reports them. */
+    private void inForce(List<IpBlocklist.Entry> manual) {
+        when(blocklist.manualBlocks()).thenReturn(manual);
+    }
+
+    private static IpBlocklist.Entry manual(String ip) {
+        return new IpBlocklist.Entry(ip, "x", 0, true);
     }
 
     private static ProtectionOperations.Change change(Patch<Boolean> honeypot, Patch<Integer> maxAttempts,
@@ -153,10 +170,44 @@ class ProtectionOperationsTest {
     }
 
     @Test
-    void aThresholdOfZeroFallsBackSoNoChangeLocksEveryoneOut() {
+    void aThresholdOfZeroIsItsDefault() {
         operations.updateApp(operator, change(Patch.keep(), Patch.of(0), Patch.keep(), Patch.keep(), Patch.keep()),
                 Mode.APPLY);
         assertThat(savedApp.get(0).maxAttempts()).isEqualTo(ProtectionSettings.DEFAULT_MAX_ATTEMPTS);
+    }
+
+    private static ProtectionOperations.Change lockout(Patch<Integer> attempts, Patch<Integer> window,
+                                                       Patch<Integer> lockout) {
+        return new ProtectionOperations.Change(Patch.keep(), attempts, window, lockout, Patch.keep(), Patch.keep(),
+                Patch.keep(), Patch.keep(), Patch.keep());
+    }
+
+    /** No change locks a client out after one typo or for years, and none switches the lockout off. */
+    @Test
+    void aLockoutValueOutOfItsRangeIsRefused() {
+        Map<String, ProtectionOperations.Change> refused = new LinkedHashMap<>();
+        for (int attempts : new int[] {1, 2, 101, Integer.MAX_VALUE}) {
+            refused.put("maxAttempts " + attempts, lockout(Patch.of(attempts), Patch.keep(), Patch.keep()));
+        }
+        for (int window : new int[] {9, 86_401, Integer.MAX_VALUE}) {
+            refused.put("windowSeconds " + window, lockout(Patch.keep(), Patch.of(window), Patch.keep()));
+        }
+        for (int seconds : new int[] {86_401, Integer.MAX_VALUE}) {
+            refused.put("lockoutSeconds " + seconds, lockout(Patch.keep(), Patch.keep(), Patch.of(seconds)));
+        }
+        refused.forEach((what, change) -> {
+            for (Mode mode : List.of(Mode.APPLY, Mode.DRY_RUN)) {
+                assertThatThrownBy(() -> operations.updateApp(operator, change, mode)).as(what)
+                        .isInstanceOf(OperationException.class)
+                        .hasFieldOrPropertyWithValue("code", "protection.invalid-lockout")
+                        .hasFieldOrPropertyWithValue("field", what.substring(0, what.indexOf(' ')))
+                        .hasFieldOrPropertyWithValue("consoleKey", "protection.screen.invalidLockout");
+            }
+        });
+        assertThat(savedApp).isEmpty();
+        operations.updateApp(operator, lockout(Patch.of(3), Patch.of(10), Patch.of(1)), Mode.APPLY);
+        operations.updateApp(operator, lockout(Patch.of(100), Patch.of(86_400), Patch.of(86_400)), Mode.APPLY);
+        assertThat(savedApp).extracting(ProtectionSettings::maxAttempts).containsExactly(3, 100);
     }
 
     @Test
@@ -237,8 +288,7 @@ class ProtectionOperationsTest {
     @Test
     void rangesThatTogetherCoverEveryAddressAreRefused() {
         grantOnly(Permissions.MANAGE_PROTECTION); // so the width rule does not answer first
-        when(blocklist.list()).thenReturn(List.of(new IpBlocklist.Entry("0.0.0.0/1", "x", 0, true),
-                new IpBlocklist.Entry("::/1", "x", 0, true)));
+        inForce(List.of(manual("0.0.0.0/1"), manual("::/1")));
         assertThatThrownBy(() -> operations.block(operator, "128.0.0.0/1", 0, null, "2001:db8::1", Mode.APPLY))
                 .as("the other IPv4 half").isInstanceOf(OperationException.class)
                 .hasFieldOrPropertyWithValue("code", "protection.invalid-address").hasMessageContaining("everyone");
@@ -256,14 +306,16 @@ class ProtectionOperationsTest {
 
     @Test
     void aWideRangeNeedsManageProtection() {
-        for (String wide : List.of("10.0.0.0/7", "0.0.0.0/1", "2001:d00::/15", "::ffff:10.0.0.0/103")) {
+        for (String wide : List.of("10.0.0.0/7", "0.0.0.0/1", "2a00::/16", "2001:db8::/31", "[2001:DB8::]/31",
+                "::ffff:10.0.0.0/103")) {
             assertThatThrownBy(() -> operations.block(operator, wide, 900, null, "198.51.100.1", Mode.DRY_RUN))
                     .as(wide).isInstanceOf(OperationException.class)
                     .hasFieldOrPropertyWithValue("code", "protection.range-too-wide")
                     .hasFieldOrPropertyWithValue("kind", OperationException.Kind.FORBIDDEN)
                     .hasMessageContaining("MANAGE_PROTECTION");
         }
-        for (String narrow : List.of("10.0.0.0/8", "2001:db8::/16", "::ffff:10.0.0.0/104", "203.0.113.7")) {
+        for (String narrow : List.of("10.0.0.0/8", "2001:db8::/32", "2001:db8:42::/48", "::ffff:10.0.0.0/104",
+                "203.0.113.7")) {
             assertThatCode(() -> operations.block(operator, narrow, 900, null, "198.51.100.1", Mode.DRY_RUN))
                     .as(narrow).doesNotThrowAnyException();
         }
@@ -274,17 +326,17 @@ class ProtectionOperationsTest {
     }
 
     /**
-     * Without {@code MANAGE_PROTECTION}, the ranges in force together cover at most a sixteenth of each family:
-     * sixteen {@code /8}s side by side are allowed, a seventeenth is refused; a range inside one already blocked
-     * adds nothing.
+     * Without {@code MANAGE_PROTECTION}, the ranges in force together cover at most a sixteenth of the IPv4
+     * addresses: sixteen {@code /8}s side by side are allowed, a seventeenth is refused; a range inside one already
+     * blocked adds nothing.
      */
     @Test
     void theShareOfAddressesBlockedTogetherIsCapped() {
         List<IpBlocklist.Entry> sixteen = new ArrayList<>();
         for (int i = 0; i < 16; i++) {
-            sixteen.add(new IpBlocklist.Entry((20 + i) + ".0.0.0/8", "x", 0, false));
+            sixteen.add(manual((20 + i) + ".0.0.0/8"));
         }
-        when(blocklist.list()).thenReturn(sixteen);
+        inForce(sixteen);
         assertThatThrownBy(() -> operations.block(operator, "60.0.0.0/8", 900, null, "198.51.100.1", Mode.DRY_RUN))
                 .isInstanceOf(OperationException.class)
                 .hasFieldOrPropertyWithValue("code", "protection.coverage-too-wide")
@@ -294,32 +346,91 @@ class ProtectionOperationsTest {
                 .as("inside a /8 already blocked").doesNotThrowAnyException();
         assertThatCode(() -> operations.block(operator, "60.0.0.7", 900, null, "198.51.100.1", Mode.DRY_RUN))
                 .as("one more address").doesNotThrowAnyException();
-        assertThatCode(() -> operations.block(operator, "2001:db8::/16", 900, null, "198.51.100.1", Mode.DRY_RUN))
+        assertThatCode(() -> operations.block(operator, "2001:db8::/32", 900, null, "198.51.100.1", Mode.DRY_RUN))
                 .as("the other family has its own share").doesNotThrowAnyException();
         grantOnly(Permissions.MANAGE_PROTECTION);
         assertThatCode(() -> operations.block(operator, "60.0.0.0/8", 900, null, "198.51.100.1", Mode.DRY_RUN))
                 .doesNotThrowAnyException();
 
-        assertThat(ProtectionOperations.coverage(List.of("10.0.0.0/8", "10.0.0.0/8", "::ffff:10.0.0.0/104",
-                "10.1.0.0/16"), true)).isEqualTo(1.0 / 256);
-        assertThat(ProtectionOperations.coverage(List.of("2001:db8::/16", "not an address"), false))
-                .isEqualTo(1.0 / 65536);
+        assertThat(ProtectionOperations.coverage(List.of("10.1.0.0/16", "10.0.0.0/8", "10.0.0.0/8", "10.255.0.0/16",
+                "11.0.0.0/9", "12.0.0.1"), true)).isEqualTo(1.0 / 256 + 1.0 / 512);
+        assertThat(ProtectionOperations.coverage(List.of("2001:db8::/32", "not/an address", "10.0.0.0/8"), false))
+                .isEqualTo(Math.pow(2, -32));
+    }
+
+    /** The registries' pools in use: every IPv6 visitor's address is in one of them. */
+    private static final List<String> REGIONAL_POOLS = List.of("2001::/16", "2002::/16", "2003::/16", "2400::/12",
+            "2410::/12", "2600::/12", "2610::/16", "2620::/16", "2630::/12", "2800::/12", "2a00::/12", "2a10::/12",
+            "2c00::/12");
+
+    /**
+     * Without {@code MANAGE_PROTECTION} no set of blocks shuts out IPv6 visitors: the pools they come from cannot be
+     * covered, not in the {@code /16} pieces that a hundred or so calls would cover them with, and of the widest
+     * pieces allowed only a small part of one pool. The blocks stay in a real blocklist between the calls.
+     */
+    @Test
+    void theRegionalIpv6PoolsCannotBeCoveredWithoutManageProtection(@TempDir Path dir) {
+        IpBlocklist real = new IpBlocklist(dir.resolve("b.yml"), new YamlStore(), CidrSet.of(List.of()), () -> 1_000L);
+        ProtectionOperations over = new ProtectionOperations(guard, store, real, limiter, activity, siteLog);
+        for (String pool : REGIONAL_POOLS) {
+            int slash = pool.indexOf('/');
+            int first = Integer.parseInt(pool.substring(0, 4), 16);
+            int pieces = 1 << (16 - Integer.parseInt(pool.substring(slash + 1)));
+            for (int i = 0; i < pieces; i++) {
+                String piece = Integer.toHexString(first + i) + "::/16";
+                assertThatThrownBy(() -> over.block(operator, piece, 0, null, "198.51.100.1", Mode.APPLY)).as(piece)
+                        .isInstanceOf(OperationException.class)
+                        .hasFieldOrPropertyWithValue("code", "protection.range-too-wide");
+            }
+        }
+        assertThat(real.manualBlocks()).isEmpty();
+
+        int accepted = 0;
+        String refusal = null;
+        while (refusal == null && accepted < ProtectionOperations.MAX_RANGES) {
+            try {
+                over.block(operator, "2a00:" + Integer.toHexString(accepted) + "::/32", 0, null, "198.51.100.1",
+                        Mode.APPLY);
+                accepted++;
+            } catch (OperationException refused) {
+                refusal = refused.code();
+            }
+        }
+        assertThat(refusal).as("the share is reached before the number of ranges")
+                .isEqualTo("protection.coverage-too-wide");
+        assertThat(accepted).as("of the 1,048,576 such networks in this one pool").isEqualTo(256);
+        assertThat(real.isBlocked("2a00:ff::1")).isTrue();
+        assertThat(real.isBlocked("2a00:100::1")).as("the visitors next to them").isFalse();
+
+        // What an operator needs while the share is used up: more of what is blocked, single hosts, the other family.
+        for (String fine : List.of("2a00:7:42::/48", "2c0f:f248::7", "203.0.113.0/24")) {
+            assertThatCode(() -> over.block(operator, fine, 0, null, "198.51.100.1", Mode.APPLY)).as(fine)
+                    .doesNotThrowAnyException();
+        }
+        assertThatThrownBy(() -> over.block(operator, "2c0f:f248:1::/48", 0, null, "198.51.100.1", Mode.APPLY))
+                .as("a new range past the share").hasFieldOrPropertyWithValue("code", "protection.coverage-too-wide");
+        grantOnly(Permissions.MANAGE_PROTECTION);
+        assertThatCode(() -> over.block(operator, "2c0f:f248:1::/48", 0, null, "198.51.100.1", Mode.APPLY))
+                .doesNotThrowAnyException();
+    }
+
+    /** A wide range set with {@code MANAGE_PROTECTION} does not use up what the others may block. */
+    @Test
+    void aRangeOnlyTheCapabilityCanSetDoesNotCountAgainstTheOthers() {
+        inForce(List.of(manual("2400::/12"), manual("0.0.0.0/3")));
+        for (String fine : List.of("2a00:42::/32", "2001:db8::7", "45.0.0.0/8", "203.0.113.7")) {
+            assertThatCode(() -> operations.block(operator, fine, 0, null, "198.51.100.1", Mode.DRY_RUN)).as(fine)
+                    .doesNotThrowAnyException();
+        }
     }
 
     @Test
     void theNumberOfBlocksInForceIsCapped() {
         List<IpBlocklist.Entry> full = new ArrayList<>();
         for (int i = 0; i < ProtectionOperations.MAX_BLOCKS; i++) {
-            full.add(new IpBlocklist.Entry("10." + (i / 65536) + "." + (i / 256 % 256) + "." + (i % 256), "x", 0,
-                    true));
+            full.add(manual("10." + (i / 65536) + "." + (i / 256 % 256) + "." + (i % 256)));
         }
-        List<IpBlocklist.Entry> automatic = full.stream()
-                .map(entry -> new IpBlocklist.Entry(entry.ip(), "rate-limit", 0, false)).toList();
-        when(blocklist.list()).thenReturn(automatic);
-        assertThatCode(() -> operations.block(operator, "203.0.113.7", 900, null, "198.51.100.1", Mode.DRY_RUN))
-                .as("automatic blocks (an attack in progress) never use up the manual ones")
-                .doesNotThrowAnyException();
-        when(blocklist.list()).thenReturn(full);
+        inForce(full);
         assertThatThrownBy(() -> operations.block(operator, "203.0.113.7", 900, null, "198.51.100.1", Mode.APPLY))
                 .isInstanceOf(OperationException.class)
                 .hasFieldOrPropertyWithValue("code", "protection.too-many-blocks");
@@ -328,15 +439,75 @@ class ProtectionOperationsTest {
 
         List<IpBlocklist.Entry> ranges = new ArrayList<>();
         for (int i = 0; i < ProtectionOperations.MAX_RANGES; i++) {
-            ranges.add(new IpBlocklist.Entry("10." + (i / 256) + "." + (i % 256) + ".0/24", "x", 0, true));
+            ranges.add(manual("10." + (i / 256) + "." + (i % 256) + ".0/24"));
         }
-        when(blocklist.list()).thenReturn(ranges);
+        inForce(ranges);
         assertThatThrownBy(() -> operations.block(operator, "203.0.113.0/24", 900, null, "198.51.100.1",
                 Mode.APPLY)).isInstanceOf(OperationException.class)
                 .hasFieldOrPropertyWithValue("code", "protection.too-many-blocks");
         assertThatCode(() -> operations.block(operator, "203.0.113.7", 900, null, "198.51.100.1", Mode.APPLY))
                 .as("an address is not a range").doesNotThrowAnyException();
         verify(blocklist, never()).block(eq("203.0.113.0/24"), anyLong(), anyString(), anyBoolean());
+    }
+
+    /**
+     * Automatic blocks (an attack in progress) neither use up the manual ones nor are read while a block is checked:
+     * the work under the lock depends on the manual blocks alone.
+     */
+    @Test
+    void automaticBlocksPlayNoPartInBlockingAnAddress(@TempDir Path dir) {
+        IpBlocklist real = spy(new IpBlocklist(dir.resolve("b.yml"), new YamlStore(), CidrSet.of(List.of()),
+                () -> 1_000L));
+        for (int i = 0; i < IpBlocklist.MAX_AUTOMATIC; i++) {
+            real.block("10." + (i / 65536) + "." + (i / 256 % 256) + "." + (i % 256), 900, "auto", false);
+        }
+        ProtectionOperations over = new ProtectionOperations(guard, store, real, limiter, activity, siteLog);
+        over.block(operator, "203.0.113.0/24", 0, null, "198.51.100.1", Mode.APPLY);
+        assertThat(over.unblock(operator, "203.0.113.0/24", Mode.APPLY).removed()).isTrue();
+        verify(real, never()).list();
+        verify(real, never()).page(any(), anyInt(), any());
+    }
+
+    /** The same address in any form is one block: the answer, the activity line and the self check agree on it. */
+    @Test
+    void aTargetIsTakenInAnyWrittenForm() {
+        assertThat(operations.block(operator, "2001:DB8:0:0::42", 900, null, "198.51.100.1", Mode.APPLY).ip())
+                .isEqualTo("2001:db8::42");
+        verify(blocklist).block("2001:db8::42", 900, "manual", true);
+        verify(activity).record("op", "protection.ip-blocked", "2001:db8::42 900s");
+        assertThat(operations.block(operator, "203.0.113.9/24", 900, null, "198.51.100.1", Mode.APPLY).ip())
+                .as("host bits are cleared").isEqualTo("203.0.113.0/24");
+        for (String own : List.of("2001:db8::9", "[2001:db8::9]", "2001:DB8::/32", "2001:db8:0:0:0:0:0:9/128")) {
+            assertThatThrownBy(() -> operations.block(operator, own, 900, null, "[2001:db8:0:0:0:0:0:9]",
+                    Mode.APPLY)).as(own + " from the same address as Jetty writes it")
+                    .hasFieldOrPropertyWithValue("code", "protection.refused");
+        }
+        inForce(List.of(manual("2001:db8::42")));
+        assertThatCode(() -> operations.block(operator, "2001:db8:0::0042", 1, null, null, Mode.APPLY))
+                .doesNotThrowAnyException();
+    }
+
+    @Test
+    void theBlocksAnswerIsAPage() {
+        Instant end = Instant.ofEpochSecond(5_000);
+        when(blocklist.page(true, 2, "c1")).thenReturn(new IpBlocklist.Page(List.of(manual("203.0.113.7"),
+                new IpBlocklist.Entry("203.0.113.8", "y", 5_000, true)), "5000.203.0.113.8", 7, 9_000));
+        ProtectionOperations.Blocks page = operations.blocks(operator, true, 2, "c1");
+        assertThat(page.blocks()).extracting(ProtectionOperations.Block::ip, ProtectionOperations.Block::until)
+                .containsExactly(tuple("203.0.113.7", null), tuple("203.0.113.8", end));
+        assertThat(List.of(page.next(), page.manualTotal(), page.automaticTotal()))
+                .isEqualTo(List.of("5000.203.0.113.8", 7, 9_000));
+
+        operations.blocks(operator, null, null, null);
+        verify(blocklist).page(null, ProtectionOperations.MAX_PAGE, null); // no limit asked: still a bounded answer
+        for (int limit : new int[] {0, -1, 501}) {
+            assertThatThrownBy(() -> operations.blocks(operator, null, limit, null)).as("limit " + limit)
+                    .hasFieldOrPropertyWithValue("code", "request.invalid-parameter");
+        }
+        when(blocklist.page(any(), anyInt(), eq("junk"))).thenThrow(new IllegalArgumentException());
+        assertThatThrownBy(() -> operations.blocks(operator, null, null, "junk"))
+                .hasFieldOrPropertyWithValue("code", "request.invalid-parameter")
+                .hasFieldOrPropertyWithValue("field", "cursor");
     }
 
     @Test
@@ -365,7 +536,7 @@ class ProtectionOperationsTest {
 
     @Test
     void anUnblockSaysWhetherABlockWasInForce() {
-        when(blocklist.list()).thenReturn(List.of(new IpBlocklist.Entry("203.0.113.7", "x", 0, true)));
+        when(blocklist.named("203.0.113.7")).thenReturn(manual("203.0.113.7"));
         assertThat(operations.unblock(operator, "203.0.113.9", Mode.APPLY).removed()).isFalse();
         verify(blocklist, never()).unblock(anyString());
         assertThat(operations.unblock(operator, "203.0.113.7", Mode.APPLY).removed()).isTrue();
@@ -385,7 +556,7 @@ class ProtectionOperationsTest {
         Map<String, Runnable> calls = new LinkedHashMap<>();
         calls.put("app", () -> operations.app(operator));
         calls.put("updateApp", () -> operations.updateApp(operator, honeypotOff(), Mode.DRY_RUN));
-        calls.put("blocks", () -> operations.blocks(operator));
+        calls.put("blocks", () -> operations.blocks(operator, null, null, null));
         calls.put("block", () -> operations.block(operator, "203.0.113.7", 1, null, null, Mode.DRY_RUN));
         calls.put("unblock", () -> operations.unblock(operator, "203.0.113.7", Mode.DRY_RUN));
         calls.put("site", () -> operations.site(siteManager, "acme"));
@@ -435,7 +606,7 @@ class ProtectionOperationsTest {
     void everyOperationChecksTheRealmAndTheSite() throws Exception {
         granted.addAll(CANDIDATES);
         List<Runnable> platformCalls = List.of(() -> operations.app(siteManager),
-                () -> operations.blocks(siteManager),
+                () -> operations.blocks(siteManager, null, null, null),
                 () -> operations.updateApp(siteManager, honeypotOff(), Mode.APPLY),
                 () -> operations.block(siteManager, "203.0.113.7", 1, null, null, Mode.APPLY),
                 () -> operations.unblock(siteManager, "203.0.113.7", Mode.APPLY));
@@ -497,5 +668,45 @@ class ProtectionOperationsTest {
             }
         }
         return out;
+    }
+
+    /** A wider range that ends does not leave behind what it hid: the ranges under it count from the start. */
+    @Test
+    void theShareCannotBePassedUnderATemporaryWiderRange(@TempDir Path dir) {
+        for (List<String> family : List.of(List.of("0.0.0.0/1", "%d.0.0.0/8", "16"),
+                List.of("2000::/4", "2a00:%x::/32", "256"))) {
+            long[] now = {1_000L};
+            IpBlocklist real = new IpBlocklist(dir.resolve(family.get(2) + ".yml"), new YamlStore(),
+                    CidrSet.of(List.of()), () -> now[0]);
+            ProtectionOperations over = new ProtectionOperations(guard, store, real, limiter, activity, siteLog);
+            real.block(family.get(0), 60, "by a holder of the capability", true);
+            int most = Integer.parseInt(family.get(2));
+            for (int i = 1; i <= most; i++) {
+                over.block(operator, family.get(1).formatted(i), 0, null, "2001:db8::1", Mode.APPLY);
+            }
+            assertThatThrownBy(() -> over.block(operator, family.get(1).formatted(most + 1), 0, null,
+                    "198.51.100.1", Mode.APPLY)).as(family.get(0))
+                    .hasFieldOrPropertyWithValue("code", "protection.coverage-too-wide");
+            now[0] += 60;
+            assertThat(real.manualBlocks()).hasSize(most);
+        }
+    }
+
+    /** The answer and the activity line say when a change applies here but is not stored. */
+    @Test
+    void aChangeThatCouldNotBeStoredIsAnsweredAsUnsaved() {
+        assertThat(operations.block(operator, "203.0.113.7", 0, null, "198.51.100.1", Mode.APPLY).unsaved()).isFalse();
+        when(blocklist.isUnsaved("203.0.113.7")).thenReturn(true);
+        assertThat(operations.block(operator, "203.0.113.7", 60, null, "198.51.100.1", Mode.APPLY).unsaved()).isTrue();
+        verify(activity).record("op", "protection.ip-blocked", "203.0.113.7 60s (not saved yet)");
+        assertThat(operations.block(operator, "203.0.113.7", 60, null, "198.51.100.1", Mode.DRY_RUN).unsaved())
+                .as("a dry run stores nothing by design").isFalse();
+        when(blocklist.named("203.0.113.7")).thenReturn(manual("203.0.113.7"));
+        assertThat(operations.unblock(operator, "203.0.113.7", Mode.APPLY).unsaved()).isTrue();
+        verify(activity).record("op", "protection.ip-unblocked", "203.0.113.7 (not saved yet)");
+        when(blocklist.page(any(), anyInt(), any())).thenReturn(new IpBlocklist.Page(List.of(manual("203.0.113.7"),
+                manual("203.0.113.8")), null, 2, 0));
+        assertThat(operations.blocks(operator, null, null, null).blocks())
+                .extracting(ProtectionOperations.Block::unsaved).containsExactly(true, false);
     }
 }

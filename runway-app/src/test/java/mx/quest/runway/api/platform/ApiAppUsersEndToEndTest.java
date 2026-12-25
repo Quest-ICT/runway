@@ -298,6 +298,104 @@ class ApiAppUsersEndToEndTest {
                 .isEqualTo(422);
     }
 
+    /**
+     * The bound that counts for an ordinary user: every key they hold, whichever way they came by it, must be on the
+     * token. Otherwise a token that may set credentials would sign in as someone who may do more.
+     */
+    @Test
+    void aTokenReachesAnOperatorOnlyWhileItHoldsEveryKeyTheyHold() throws Exception {
+        RunwayUserDetails root = new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow());
+        Caller person = Caller.person(root, null);
+        String narrow = token("r-narrow", Set.of("MANAGE_APP_USERS", "SET_CREDENTIALS", "VIEW_AUDIT"));
+        String wide = token("r-wide", Set.of("MANAGE_APP_USERS", "SET_CREDENTIALS", "VIEW_AUDIT", "MANAGE_SITE_HOSTS"));
+        String direct = id(post(narrow, USERS, newUser("reach-direct", "SYSTEMOPERATOR")).body());
+        String viaRole = id(post(narrow, USERS, newUser("reach-role", "SYSTEMOPERATOR")).body());
+        permissions.grantPermission(person, direct, "MANAGE_SITE_HOSTS", Mode.APPLY);
+        permissions.createRole(person, "reach-base", List.of(), Mode.APPLY);
+        permissions.createRole(person, "reach-hosts", List.of("reach-base"), Mode.APPLY);
+        permissions.grantToRole(person, "reach-base", "MANAGE_SITE_HOSTS", Mode.APPLY);
+        permissions.assignRole(person, viaRole, "reach-hosts", Mode.APPLY); // the key comes through an inherited role
+
+        for (String id : List.of(direct, viaRole)) {
+            User before = appUsers.findByPrincipalId(id).orElseThrow();
+            String user = USERS + "/" + id;
+            for (HttpResponse<String> refused : List.of(
+                    patch(narrow, user, "{\"displayName\":\"Mine\"}"),
+                    post(narrow, user + "/reset-password", "{\"password\":\"Taken-over-1\"}"),
+                    post(narrow, user + "/suspend", "{}"),
+                    delete(narrow, user),
+                    put(narrow, user + "/permissions/VIEW_AUDIT"),
+                    put(narrow, user + "/roles/reach-base"))) {
+                assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+                assertThat(refused.body()).contains("user.beyond-authority");
+            }
+            assertThat(appUsers.findByPrincipalId(id)).contains(before);
+            assertThat(post(wide, user + "/reset-password", "{\"password\":\"Agreed-new-1\"}").statusCode())
+                    .as("a token that holds the key too reaches them").isEqualTo(200);
+        }
+    }
+
+    /** A change of a role reaches everyone who holds it, so it is refused while one of them is beyond the token. */
+    @Test
+    void aTokenChangesARoleOnlyWhileEveryHolderIsWithinItsReach() throws Exception {
+        Caller person = Caller.person(new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow()),
+                null);
+        String token = token("r-roles", Set.of("MANAGE_APP_USERS", "SET_CREDENTIALS", "VIEW_AUDIT"));
+        String roles = "/__api/v1/app/roles/";
+        for (String name : List.of("shared", "shared-parent", "shared-child")) {
+            assertThat(post(token, "/__api/v1/app/roles", "{\"name\":\"" + name + "\"}").statusCode()).isEqualTo(201);
+        }
+        assertThat(put(token, roles + "shared/permissions/VIEW_AUDIT").statusCode()).isEqualTo(200);
+        assertThat(put(token, roles + "shared-child/inherits/shared").statusCode()).isEqualTo(200);
+        assertThat(put(token, roles + "shared/inherits/shared-parent").statusCode()).isEqualTo(200);
+        String holder = id(post(token, USERS, newUser("role-holder", "SYSTEMOPERATOR")).body());
+        permissions.assignRole(person, holder, "shared-child", Mode.APPLY); // holds `shared` through `shared-child`
+        permissions.grantPermission(person, holder, "VIEW_BANDWIDTH", Mode.APPLY); // and more than the token
+
+        for (String query : List.of("?dryRun=true", "")) {
+            for (HttpResponse<String> refused : List.of(
+                    delete(token, roles + "shared/permissions/VIEW_AUDIT" + query),
+                    put(token, roles + "shared/permissions/VIEW_AUDIT" + query),
+                    delete(token, roles + "shared/inherits/shared-parent" + query),
+                    put(token, roles + "shared/inherits/shared-parent" + query),
+                    delete(token, roles + "shared-child" + query),
+                    delete(token, roles + "SYSTEMOPERATOR/permissions/VIEW_AUDIT" + query))) {
+                assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+                assertThat(refused.body()).contains("role.beyond-authority", "role-holder");
+            }
+        }
+        permissions.revokePermission(person, holder, "VIEW_BANDWIDTH", Mode.APPLY);
+        assertThat(delete(token, roles + "shared/permissions/VIEW_AUDIT").statusCode())
+                .as("every holder is within reach again").isEqualTo(200);
+        permissions.revokeRole(person, holder, "shared-child", Mode.APPLY);
+        for (String name : List.of("shared-child", "shared", "shared-parent")) {
+            permissions.deleteRole(person, name, Mode.APPLY);
+        }
+    }
+
+    /** A permission can be planted on no name that is not a role, nor wait in the file for a role of that name. */
+    @Test
+    void aRoleThatDoesNotExistTakesNoPermissionAndANewOneStartsWithNone() throws Exception {
+        String token = token("r-ghost", Set.of("MANAGE_APP_USERS", "VIEW_AUDIT"));
+        var before = grants.appGrants();
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> put = put(token, "/__api/v1/app/roles/ghost/permissions/VIEW_AUDIT" + query);
+            assertThat(put.statusCode()).as(put.body()).isEqualTo(422);
+            assertThat(put.body()).contains("permissions.invalid", "no such role");
+            assertThat(delete(token, "/__api/v1/app/roles/ghost/permissions/VIEW_AUDIT" + query).statusCode())
+                    .isEqualTo(422);
+        }
+        assertThat(grants.appGrants()).isEqualTo(before);
+
+        grants.updateAppGrants(file -> file.withRoleGrant("late", "VIEW_AUDIT").withUserRole("app-op", "late"));
+        assertThat(post(token, "/__api/v1/app/roles?dryRun=true", "{\"name\":\"late\"}").statusCode()).isEqualTo(201);
+        assertThat(grants.appGrants().roleGrantsOf("late")).as("a dry run cleans nothing").isNotEmpty();
+        assertThat(post(token, "/__api/v1/app/roles", "{\"name\":\"late\"}").statusCode()).isEqualTo(201);
+        assertThat(grants.appGrants().roleGrantsOf("late")).isEmpty();
+        assertThat(grants.appGrants().rolesOf("app-op")).doesNotContain("late");
+        assertThat(delete(token, "/__api/v1/app/roles/late").statusCode()).isEqualTo(200);
+    }
+
     @Test
     void aSiteCallerReachesNone() throws Exception {
         RunwayUserDetails siteAdmin = new RunwayUserDetails(siteUsers.findByPrincipalId("acme", "acme-admin")

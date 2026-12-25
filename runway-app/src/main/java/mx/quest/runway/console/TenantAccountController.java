@@ -3,7 +3,9 @@ package mx.quest.runway.console;
 import mx.quest.runway.log.SiteLogService;
 
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.function.Consumer;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.security.LoginAttemptGate;
 import mx.quest.runway.security.RunwayUserDetails;
 import mx.quest.runway.security.SiteUserStore;
@@ -96,8 +98,8 @@ public class TenantAccountController {
                 wrongPasswords, onWrong);
     }
 
-    /** The signed-in user's own record and how to save it. */
-    private record Self(User user, Consumer<User> save) {
+    /** The signed-in user's own record and how to change it. */
+    private record Self(User user, Function<UnaryOperator<User>, Optional<User>> update) {
     }
 
     /**
@@ -106,24 +108,23 @@ public class TenantAccountController {
      */
     private Self self(RunwayUserDetails principal) {
         if (principal.master()) {
-            return new Self(byId(masters.list(), principal.principalId()), masters::save);
+            return new Self(byId(masters.list(), principal.principalId()),
+                    change -> masters.update(principal.principalId(), change));
         }
         String tenancyId = siteResolver.current()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "no bound tenancy")).id();
         return new Self(byId(siteUsers.list(tenancyId), principal.principalId()),
-                user -> siteUsers.save(tenancyId, user));
+                change -> siteUsers.update(tenancyId, principal.principalId(), change));
     }
 
     /**
-     * The save, journaled in the site the request was made on, as the app console does for its accounts. The
-     * consumer runs only after the change was accepted, so only a successful change is recorded.
+     * The update, journaled in the site the request was made on, as the app console does for its accounts, and only
+     * when it changed something.
      */
-    private Consumer<User> journaled(Self self, String action) {
+    private Function<UnaryOperator<User>, Optional<User>> journaled(Self self, String action) {
         String siteId = siteResolver.current().map(site -> site.id()).orElse(null);
-        return siteId == null ? self.save() : user -> {
-            self.save().accept(user);
-            siteLog.audit(siteId, self.user().username(), action, "");
-        };
+        return siteId == null ? self.update() : change -> AccountSupport.journaled(self.update(), change,
+                () -> siteLog.audit(siteId, self.user().username(), action, ""));
     }
 
     private static User byId(java.util.List<User> candidates, String principalId) {

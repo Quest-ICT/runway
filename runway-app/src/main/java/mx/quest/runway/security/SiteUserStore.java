@@ -48,7 +48,22 @@ public class SiteUserStore {
     }
 
     /**
-     * Upserts a sub-user into {@code siteId}'s store.
+     * Changes the stored sub-user with {@code principalId} ({@link UserStore#update}: {@code change} sees the record as
+     * it is now, and nothing is written when the user is gone).
+     *
+     * @return the record now stored, or empty when no user of the site has this id
+     * @throws UsernameTakenException if the change would introduce a login name already in use on this site
+     */
+    public Optional<User> update(String siteId, String principalId, java.util.function.UnaryOperator<User> change) {
+        return users.update(file(siteId), principalId, stored -> {
+            User next = change.apply(stored);
+            requireNotASuperadminsName(siteId, Optional.of(stored), next);
+            return next;
+        });
+    }
+
+    /**
+     * Stores a new sub-user in {@code siteId}'s store; to change one, use {@link #update}.
      *
      * <p>A site user and the tenant superadmins assigned to the site sign in on the same form, so a login name
      * is refused when the save introduces it ({@link UserStore#claimsNewName}: a new user, or a rename) and it is
@@ -63,19 +78,29 @@ public class SiteUserStore {
     public void save(String siteId, User user) {
         Objects.requireNonNull(user, "user");
         Path file = file(siteId);
-        if (UserStore.claimsNewName(users.findByPrincipalId(file, user.principalId()), user)) {
+        requireNotASuperadminsName(siteId, users.findByPrincipalId(file, user.principalId()), user);
+        users.save(file, user);
+    }
+
+    /** Refuses a login name {@code user} introduces when a superadmin assigned to the site already signs in with it. */
+    private void requireNotASuperadminsName(String siteId, Optional<User> previous, User user) {
+        if (UserStore.claimsNewName(previous, user)) {
             boolean superadminHoldsIt = users.list(TenantMasterStore.file(layout)).stream()
                     .anyMatch(master -> master.assignedTo(siteId) && master.username().equalsIgnoreCase(user.username()));
             if (superadminHoldsIt) {
                 throw new UsernameTakenException(user.username());
             }
         }
-        users.save(file, user);
     }
 
     /** Removes a sub-user from {@code siteId}'s store. */
     public boolean delete(String siteId, String principalId) {
         return users.delete(file(siteId), principalId);
+    }
+
+    /** {@link #delete(String, String)}, provided {@code check} accepts the record as stored now (refusing by throwing). */
+    public boolean delete(String siteId, String principalId, java.util.function.Consumer<User> check) {
+        return users.delete(file(siteId), principalId, check);
     }
 
     private Path file(String siteId) {

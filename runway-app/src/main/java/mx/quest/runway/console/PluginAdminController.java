@@ -5,6 +5,9 @@ import java.io.InputStream;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.plugins.PluginOperations;
 import mx.quest.runway.plugin.PluginAdminService;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.MessageSource;
+import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
@@ -44,10 +47,13 @@ public class PluginAdminController {
     private final mx.quest.runway.ops.system.SystemOperations system;
     private final PluginOperations pluginOps;
     private final mx.quest.runway.web.UploadLimits uploadLimits;
+    private final MessageSource messages;
 
     public PluginAdminController(PluginAdminService plugins, PlatformAuthority platformAuthority,
                                  mx.quest.runway.ops.system.SystemOperations system, PluginOperations pluginOps,
-                                 mx.quest.runway.web.UploadLimits uploadLimits) {
+                                 mx.quest.runway.web.UploadLimits uploadLimits,
+                                 @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+        this.messages = messages;
         this.uploadLimits = uploadLimits;
         this.plugins = plugins;
         this.platformAuthority = platformAuthority;
@@ -80,10 +86,13 @@ public class PluginAdminController {
         try (InputStream in = file.getInputStream()) {
             PluginOperations.Installed installed = pluginOps.install(ConsoleCallers.platform(authentication), in,
                     mx.quest.runway.ops.Mode.APPLY);
-            redirect.addFlashAttribute("flash",
-                    "Installed " + installed.id() + " v" + installed.version() + " — restart to apply.");
+            redirect.addFlashAttribute("flash", installed.enabled()
+                    ? "Installed " + installed.id() + " v" + installed.version() + " — restart to apply."
+                    : messages.getMessage("op.plugins.installedDisabled",
+                            new Object[] {installed.id(), installed.version()}, LocaleContextHolder.getLocale()));
         } catch (OperationException e) {
-            redirect.addFlashAttribute("error", "Install failed: " + PluginOperations.consoleMessage(e));
+            redirect.addFlashAttribute("error", e.consoleKey() != null ? refusal(e)
+                    : "Install failed: " + PluginOperations.consoleMessage(e));
         } catch (IOException | RuntimeException e) {
             redirect.addFlashAttribute("error", "Install failed: " + rootMessage(e));
         }
@@ -107,7 +116,7 @@ public class PluginAdminController {
             redirect.addFlashAttribute("flash",
                     "Plugin '" + id + "' " + (enabled ? "enabled" : "disabled") + " — restart to apply.");
         } catch (OperationException e) {
-            redirect.addFlashAttribute("error", PluginOperations.consoleMessage(e));
+            redirect.addFlashAttribute("error", refusal(e));
         }
         return "redirect:/__app/plugins";
     }
@@ -128,7 +137,7 @@ public class PluginAdminController {
                 redirect.addFlashAttribute("flash", "'" + id + "' was not quarantined.");
             }
         } catch (OperationException e) {
-            redirect.addFlashAttribute("error", PluginOperations.consoleMessage(e));
+            redirect.addFlashAttribute("error", refusal(e));
         }
         return "redirect:/__app/plugins";
     }
@@ -140,7 +149,7 @@ public class PluginAdminController {
             pluginOps.uninstall(ConsoleCallers.platform(authentication), id, mx.quest.runway.ops.Mode.APPLY);
             redirect.addFlashAttribute("flash", "Uninstalled '" + id + "' — restart to apply.");
         } catch (OperationException e) {
-            redirect.addFlashAttribute("error", PluginOperations.consoleMessage(e));
+            redirect.addFlashAttribute("error", refusal(e));
         }
         return "redirect:/__app/plugins";
     }
@@ -152,6 +161,12 @@ public class PluginAdminController {
         system.restart(ConsoleCallers.platform(authentication), mx.quest.runway.ops.Mode.APPLY);
         model.addAttribute("pageTitleKey", "op.plugins.restart.title");
         return "operator/restarting";
+    }
+
+    /** The refusal in the operator's language when it has a message of its own, else the cause's own words. */
+    private String refusal(OperationException refused) {
+        return refused.consoleKey() != null ? ConsoleCallers.message(messages, refused)
+                : PluginOperations.consoleMessage(refused);
     }
 
     private static String rootMessage(Throwable t) {

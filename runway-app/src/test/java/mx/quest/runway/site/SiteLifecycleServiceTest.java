@@ -237,6 +237,50 @@ class SiteLifecycleServiceTest {
         }
     }
 
+    /** Editing hosts claims them too: of several edits and a create at one moment, one gets the host. */
+    @Test
+    void concurrentHostEditsNeverBothClaimOneHost(@TempDir Path tmp) throws Exception {
+        Fixture f = fixture(tmp);
+        int editors = 6;
+        for (int i = 0; i < editors; i++) {
+            f.service.create("s" + i, "s" + i, List.of("s" + i + ".test"), EN, List.of(EN));
+        }
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(editors + 1);
+        try {
+            for (int round = 0; round < 20; round++) {
+                String host = "race" + round + ".test";
+                String born = "born" + round;
+                java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+                List<java.util.concurrent.Future<Boolean>> results = new ArrayList<>();
+                for (int i = 0; i <= editors; i++) {
+                    int n = i;
+                    results.add(pool.submit(() -> {
+                        start.await();
+                        try {
+                            if (n == editors) {
+                                f.service.create(born, born, List.of(host), EN, List.of(EN));
+                            } else {
+                                f.service.updateHosts("s" + n, List.of("s" + n + ".test", host));
+                            }
+                            return true;
+                        } catch (IllegalArgumentException taken) {
+                            return false;
+                        }
+                    }));
+                }
+                start.countDown();
+                int claimed = 0;
+                for (var result : results) {
+                    claimed += result.get() ? 1 : 0;
+                }
+                assertEquals(1, claimed, "exactly one gets " + host);
+                assertEquals(1, f.store.findAll().stream().filter(s -> s.hosts().contains(host)).count());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
     @Test
     void updateHostsUnknownSiteThrows(@TempDir Path tmp) {
         assertThrows(IllegalArgumentException.class, () -> fixture(tmp).service.updateHosts("ghost", List.of("x.test")));

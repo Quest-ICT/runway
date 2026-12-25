@@ -405,12 +405,12 @@ runway:
 # Swagger UI is shipped. The YAML copy is at /__api/v1/app/openapi.yaml (ApiDescriptionYamlController).
 # enabled is stated on purpose: the endpoint is on either way, but springdoc logs a start-up WARN ("enabled by
 # default ... disable it in production") unless the property is set, and this description is meant to be served.
+# Every handler under /__api is described, a plugin's too while it runs: do not add packages-to-scan.
 springdoc:
   api-docs:
     enabled: true
     path: /__api/v1/app/openapi.json
     version: openapi_3_1
   paths-to-match: /__api/**
-  packages-to-scan: mx.quest.runway.api
   show-actuator: false
   writer-with-order-by-keys: true

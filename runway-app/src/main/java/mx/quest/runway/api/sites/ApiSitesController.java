@@ -1,6 +1,7 @@
 package mx.quest.runway.api.sites;
 
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.ArraySchema;
@@ -34,7 +35,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * The Sites group of the admin API: an adapter over {@link SiteOperations}, which checks
@@ -192,7 +192,7 @@ public class ApiSitesController {
                     + "own hosts.")) List<String> hosts,
             @Schema(description = "Its superadmin; the username defaults to the demo's, the password is required.")
             SuperadminBody superadmin,
-            @Schema(description = "Also make it the default site.") Boolean makeDefault) {
+            @Schema(description = "Also make it the default site; needs `MANAGE_TENANCIES` too.") Boolean makeDefault) {
     }
 
     // ---- change --------------------------------------------------------------------------------------------
@@ -231,7 +231,7 @@ public class ApiSitesController {
     @ApiResponse(responseCode = "409", description = "`site.quota-host-set`: the server's configuration sets this "
             + "site's cap.", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> update(@Parameter(description = SITE_ID) @PathVariable String siteId,
-                                    @RequestBody JsonNode body,
+                                    @RequestBody PatchBody body,
                                     @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                     Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "name", "defaultLocale", "locales", "bandwidthQuotaBytes",
@@ -254,17 +254,21 @@ public class ApiSitesController {
     @PutMapping(ApiPaths.APP + "/sites/{siteId}/hosts")
     @Operation(summary = "Set a site's hosts", description = "Replaces the hosts a site answers on and, when "
             + "`baseUrl` is present, its base URL. Applies on the next request. Needs `MANAGE_SITE_HOSTS`; the "
-            + "default site's hosts also need `MANAGE_TENANCIES`. Written to the activity log as "
-            + "`site.hosts-updated`.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            + "default site's hosts also need `MANAGE_TENANCIES`, and so does, for any site, a change of where its "
+            + "links point: its base URL or, without one, its first host (password-reset mails link there). Written "
+            + "to the activity log as `site.hosts-updated`, with the hosts and the base URL.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = HostsDoc.class))))
     @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
     @ApiResponse(responseCode = "400", description = "`site.invalid-host`, `site.invalid-base-url`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`site.link-origin`: the change moves the site's links and the "
+            + "caller lacks `MANAGE_TENANCIES`; `auth.forbidden`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`site.host-taken`, with the hosts in `hosts`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> hosts(@Parameter(description = SITE_ID) @PathVariable String siteId,
-                                   @RequestBody JsonNode body,
+                                   @RequestBody PatchBody body,
                                    @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                    Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "hosts", "baseUrl");
@@ -357,9 +361,13 @@ public class ApiSitesController {
 
     @PutMapping(ApiPaths.APP + "/default-site")
     @Operation(summary = "Set the default site", description = "Makes a site the default, which answers every host "
-            + "no site claims; `siteId: null` clears it. Needs `CONFIGURE_PLATFORM`. Written to the activity log as "
+            + "no site claims; `siteId: null` clears it. Needs `CONFIGURE_PLATFORM`, and `MANAGE_TENANCIES` to change it: "
+            + "unless the server lists its console hosts, the console's password-reset links go to this site. Written to the activity log as "
             + "`platform.default-site-changed`.")
     @ApiResponse(responseCode = "200", description = "The default site after the change.")
+    @ApiResponse(responseCode = "403", description = "`site.link-origin`: it would change and the caller lacks "
+            + "`MANAGE_TENANCIES`; `auth.forbidden`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "404", description = "`site.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public DefaultSite setDefaultSite(@RequestBody DefaultSite body,

@@ -8,7 +8,7 @@ import java.util.List;
 /**
  * An immutable set of IPv4/IPv6 address prefixes (CIDR blocks) with O(n) membership testing — the backing
  * structure for the trusted-proxy set and (later) the abuse allowlist. Parsing is DNS-free (it uses
- * {@link InetAddress#ofLiteral}, never name resolution), tolerant of a trailing IPv6 zone id, and treats a
+ * {@link InetAddress#ofLiteral}, never name resolution), tolerant of brackets and of an IPv6 zone id, and treats a
  * bare address as a host prefix ({@code /32} for IPv4, {@code /128} for IPv6).
  *
  * <p>Two parse entry points: {@link #of(List)} is lenient (malformed entries are dropped), while
@@ -145,6 +145,9 @@ public final class CidrSet {
             return null;
         }
         String text = ip.trim();
+        if (text.startsWith("[") && text.endsWith("]")) {
+            text = text.substring(1, text.length() - 1); // Jetty's form of an IPv6 peer: [fe80:0:0:0:0:0:0:1%eth0]
+        }
         int zone = text.indexOf('%');
         if (zone >= 0) {
             text = text.substring(0, zone); // drop the IPv6 zone id (e.g. fe80::1%eth0)

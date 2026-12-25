@@ -466,4 +466,27 @@ class AppSettingsScreenTest {
         mvc.perform(post("/__app/settings/clear-template-cache").session(sessionFor("admin")))
                 .andExpect(status().isForbidden());
     }
+
+    @Test
+    void aMailAccountSomeoneElseChangedWaitsForTheSuperadminToConfirmIt() throws Exception {
+        mvc.perform(get("/__app/settings").session(sessionFor("admin")))
+                .andExpect(content().string(Matchers.not(Matchers.containsString("ps-mail-pending"))));
+        platform.update(current -> current.withMailChangedBy("deputy"));
+        mvc.perform(get("/__app/settings").session(sessionFor("admin")))
+                .andExpect(content().string(Matchers.containsString("deputy changed the platform mail account")))
+                .andExpect(content().string(Matchers.containsString("/__app/settings/confirm-mail")));
+        mvc.perform(post("/__app/settings/confirm-mail").session(sessionFor("operator")).with(csrf()))
+                .andExpect(status().isForbidden());
+        assertEquals("deputy", platform.get().mailChangedBy());
+        mvc.perform(post("/__app/settings/confirm-mail").session(sessionFor("admin")).with(csrf()))
+                .andExpect(status().is3xxRedirection());
+        assertEquals("deputy", platform.get().mailChangedBy(), "not without saying which account was shown");
+        String html = mvc.perform(get("/__app/settings").session(sessionFor("admin"))).andReturn().getResponse()
+                .getContentAsString();
+        var shown = java.util.regex.Pattern.compile("id=\"ps-confirm-account\"[^>]*value=\"([0-9a-f]{64})\"").matcher(html);
+        assertTrue(shown.find(), "the form says which account it shows");
+        mvc.perform(post("/__app/settings/confirm-mail").session(sessionFor("admin")).with(csrf())
+                        .param("account", shown.group(1))).andExpect(status().is3xxRedirection());
+        assertNull(platform.get().mailChangedBy());
+    }
 }

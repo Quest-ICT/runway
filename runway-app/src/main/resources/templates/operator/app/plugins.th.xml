@@ -73,7 +73,9 @@
     <!-- An essential (security-floor) plugin can never be disabled or uninstalled — hidden here + rejected server-side. -->
     <attr sel="#pl-row//.f-disable" th:if="${row.present() and row.wellFormed() and row.enabledOnDisk() and not row.essential()}"
           th:attr="action='/__app/plugins/' + ${row.id()} + '/disable'"/>
-    <!-- Retry: only for a plugin a quarantine marker blocks (it broke a boot). -->
+    <attr sel="#pl-row//.c-disable-btn"
+          th:attr="data-confirm=${row.requiredBy().isEmpty()} ? #{op.plugins.disable.confirm(${row.id()})} : #{op.plugins.disable.confirmRequired(${row.id()}, ${#strings.listJoin(row.requiredBy(), ', ')})}"/>
+    <!-- Retry: only for the build a quarantine marker names (it broke a boot), disabled or not. -->
     <attr sel="#pl-row//.f-retry" th:if="${row.quarantined()}"
           th:attr="action='/__app/plugins/' + ${row.id()} + '/retry'"/>
     <attr sel="#pl-row//.c-retry-btn" th:attr="data-confirm=#{op.plugins.retry.confirm}"/>
@@ -83,7 +85,7 @@
     <attr sel="#pl-row//.c-essential" th:if="${row.essential()}" th:attr="title=#{op.plugins.essential.tip}"/>
     <attr sel="#pl-row//.c-essential-text" th:text="#{op.plugins.essential}"/>
     <attr sel="#pl-row//.c-uninstall-btn"
-          th:attr="data-confirm=${row.requiredBy().isEmpty() ? ('Uninstall ' + row.id() + '?') : ('Warning — ' + row.id() + ' is required by ' + #strings.listJoin(row.requiredBy(), ', ') + '. Uninstall anyway?')}"/>
+          th:attr="data-confirm=${row.requiredBy().isEmpty()} ? #{op.plugins.uninstall.confirm(${row.id()})} : #{op.plugins.uninstall.confirmRequired(${row.id()}, ${#strings.listJoin(row.requiredBy(), ', ')})}"/>
     <!-- The screen's own policy settings (kernel settings card), for whoever may change them. -->
     <attr sel="#pl-config" th:if="${platformAdmin}"/>
     <attr sel="#pl-config-label" th:text="#{op.config.open}"/>

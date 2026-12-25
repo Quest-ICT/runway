@@ -13,6 +13,7 @@ import mx.quest.runway.api.ApiPage;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.api.ApiProblem;
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.platform.EmbedHostOperations;
 import mx.quest.runway.ops.platform.LogLevelOperations;
@@ -24,7 +25,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * Embed hosts and log levels in the admin API: adapters over {@link EmbedHostOperations} and
@@ -52,8 +52,8 @@ public class ApiEmbedHostsController {
     @Tag(name = "Embed hosts", description = "The sources a site may add to its own public pages' Content Security "
             + "Policy, each limited to the directives approved here (Settings → Embed hosts).")
     @Operation(summary = "List the approved embed hosts", description = "Lists the approved hosts in the order they "
-            + "were added, each with the sites that switched it on. Needs `READ_SETTINGS` or `CONFIGURE_PLATFORM`. "
-            + "Changes nothing.")
+            + "were added, each with how many sites switched it on. Needs `READ_SETTINGS` or `CONFIGURE_PLATFORM`; "
+            + "the ids of those sites also need `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`. Changes nothing.")
     @ApiResponse(responseCode = "200", description = "A page of hosts.")
     @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
@@ -94,7 +94,7 @@ public class ApiEmbedHostsController {
             schema = @Schema(implementation = ApiProblem.class)))
     public EmbedHostOperations.EmbedHostView save(
             @Parameter(description = "The host's id: lowercase letters, digits and dashes.") @PathVariable String id,
-            @RequestBody JsonNode body,
+            @RequestBody PatchBody body,
             @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
             Authentication authentication) {
         JsonPatch fields = JsonPatch.of(body, "label", "source", "directives");
@@ -168,7 +168,7 @@ public class ApiEmbedHostsController {
             schema = @Schema(implementation = ApiProblem.class)))
     public LogLevelOperations.LevelView setLevel(
             @Parameter(description = "The logger's name, such as `mx.quest.runway`.") @PathVariable String logger,
-            @RequestBody JsonNode body,
+            @RequestBody PatchBody body,
             @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
             Authentication authentication) {
         String level = JsonPatch.of(body, "level").text("level").or(null);

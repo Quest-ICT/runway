@@ -25,6 +25,7 @@ import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserStore;
+import mx.quest.runway.site.SearchEngines;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
@@ -128,6 +129,21 @@ class AppConsolePermissionsTest {
         assertFalse(html.contains("id=\"home-minimal\""), "and the minimal landing does not");
         assertFalse(html.contains("href=\"/__app/sites\" class=\"card"),
                 "the Sites tile does not link to a list this operator may not open");
+    }
+
+    @Test
+    void theHiddenSitesCardNamesThemOnlyToAViewerWhoMayListSites() throws Exception {
+        Site acme = siteStore.find("acme").orElseThrow();
+        siteStore.save(acme.withSearchEngines(SearchEngines.HIDDEN));
+        try {
+            String blind = okPage("/__app", login("dash"));
+            assertTrue(blind.contains("id=\"home-count-hidden\">1<"), "the count is for everyone: " + blind);
+            assertFalse(blind.contains(">acme<") || blind.contains("Search engines may index every site."), blind);
+            String root = okPage("/__app", login("root"));
+            assertTrue(root.contains("id=\"home-count-hidden\">1<") && root.contains(">acme<"), root);
+        } finally {
+            siteStore.save(acme);
+        }
     }
 
     @Test

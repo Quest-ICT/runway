@@ -7,9 +7,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.crypto.SecretCipher;
 import mx.quest.runway.plugin.PluginSettingDef;
 import mx.quest.runway.plugin.PluginSettingsService.RenderedSetting;
+import mx.quest.runway.plugin.SettingSubmission;
 import mx.quest.runway.plugin.SettingType;
 import mx.quest.runway.plugin.SettingValidationException;
 import mx.quest.runway.web.CidrSet;
@@ -217,11 +219,23 @@ public class KernelSettingsService {
      * @throws SettingValidationException naming {@code key} when the value is refused; nothing is written then
      */
     public synchronized Adopted adopt(String key) {
+        return adopt(key, true);
+    }
+
+    /**
+     * {@link #adopt(String)}; with {@code apply} false every check runs and nothing is written, and the answer is
+     * what a copy would do.
+     */
+    public synchronized Adopted adopt(String key, boolean apply) {
         PluginSettingDef def = KernelSettings.find(key).orElseThrow(() -> new NotSetOnHost(key));
         if (!host.setOnHost(key)) {
             throw new NotSetOnHost(key);
         }
         String value = live(key);
+        if (!apply) {
+            return adopted(def, value == null ? "" : value, platform.get().settings()).containsKey(key)
+                    ? Adopted.STORED : Adopted.DEFAULT;
+        }
         PlatformSettings saved = platform.update(current -> current.withSettings(
                 adopted(def, value == null ? "" : value, current.settings())));
         log.info("copied the server's value of {} into the console's settings (it binds once the host's line is "
@@ -247,7 +261,7 @@ public class KernelSettingsService {
         } else {
             apply(def, type, enumChoice(def, type, value.trim()), next);
         }
-        crossCheck(next, def.key());
+        crossCheck(stored, next, def.key());
         return next;
     }
 
@@ -273,9 +287,10 @@ public class KernelSettingsService {
 
     /**
      * Validates and saves {@code submitted} for {@code screen}. Host-set keys are skipped; a blank value restores the
-     * default (removes the key); a blank secret keeps the stored one. A value containing <code>${</code> is refused
-     * ({@link PlaceholderRefused}): the stored text is bound by Spring, which would replace a {@code ${...}} with
-     * another property, such as the master key, and send it out in a public header.
+     * default (removes the key); a blank secret keeps the stored one; a value that is still the stored one is left
+     * alone, neither checked nor rewritten ({@link SettingSubmission}). A new value containing <code>${</code> is
+     * refused ({@link PlaceholderRefused}): the stored text is bound by Spring, which would replace a
+     * {@code ${...}} with another property, such as the master key, and send it out in a public header.
      *
      * <p>One atomic change of {@code platform.yml} ({@link PlatformSettingsStore#update}): the values are merged into
      * the latest stored settings, so a save made at the same moment on another screen is not lost.
@@ -299,28 +314,45 @@ public class KernelSettingsService {
      * @throws SettingValidationException naming the first invalid key; nothing is written then
      */
     public synchronized List<String> change(Map<String, Map<String, String>> byScreen, boolean apply) {
+        return write(stored -> {
+            Map<String, String> next = new LinkedHashMap<>(stored);
+            byScreen.forEach((screen, submitted) -> merge(KernelSettings.forScreen(screen),
+                    SettingSubmission.form(submitted), next));
+            crossCheck(stored, next, null);
+            return next;
+        }, apply);
+    }
+
+    /**
+     * {@link #change(Map, boolean)} for the settings {@code values} names only, by full property name; a blank or
+     * {@code null} value is the default (for a secret: keep it). Every other stored value stays exactly as it is, and
+     * is not checked: one a later release's checks refuse does not stop a change of another setting.
+     */
+    public synchronized List<String> changeNamed(Map<String, String> values, boolean apply) {
+        SettingSubmission submission = SettingSubmission.named(values);
+        return write(stored -> {
+            Map<String, String> next = new LinkedHashMap<>(stored);
+            merge(KernelSettings.all().values(), submission, next);
+            crossCheck(stored, next, null);
+            return next;
+        }, apply);
+    }
+
+    private List<String> write(UnaryOperator<Map<String, String>> merged, boolean apply) {
         if (!apply) {
             Map<String, String> stored = platform.get().settings();
-            return changedKeys(stored, mergedAll(byScreen, stored));
+            return changedKeys(stored, merged.apply(stored));
         }
         List<String> changed = new ArrayList<>();
         PlatformSettings saved = platform.update(current -> {
-            Map<String, String> next = mergedAll(byScreen, current.settings());
+            Map<String, String> next = merged.apply(current.settings());
             changed.clear();
             changed.addAll(changedKeys(current.settings(), next));
             return current.withSettings(next);
         });
-        log.info("saved {} console-managed kernel setting(s) of {} (applies on restart)", saved.settings().size(),
-                byScreen.keySet());
+        log.info("saved the console-managed kernel settings: {} changed, {} stored (applies on restart)",
+                changed.size(), saved.settings().size());
         return List.copyOf(changed);
-    }
-
-    private Map<String, String> mergedAll(Map<String, Map<String, String>> byScreen, Map<String, String> stored) {
-        Map<String, String> next = stored;
-        for (Map.Entry<String, Map<String, String>> screen : byScreen.entrySet()) {
-            next = merged(screen.getKey(), screen.getValue(), next);
-        }
-        return next;
     }
 
     private static List<String> changedKeys(Map<String, String> before, Map<String, String> after) {
@@ -333,22 +365,23 @@ public class KernelSettingsService {
         return out;
     }
 
-    /** {@code stored} with the submitted values of {@code screen} applied, all checked; throws before any change. */
-    private Map<String, String> merged(String screen, Map<String, String> submitted, Map<String, String> stored) {
-        Map<String, String> next = new LinkedHashMap<>(stored);
-        for (PluginSettingDef def : KernelSettings.forScreen(screen)) {
+    /** {@code submission} applied to {@code next} over {@code defs}, each new value checked; the rest untouched. */
+    private void merge(java.util.Collection<PluginSettingDef> defs, SettingSubmission submission,
+                       Map<String, String> next) {
+        for (PluginSettingDef def : defs) {
             if (host.setOnHost(def.key())) {
                 continue; // the host's value wins; the console neither writes nor clears it
             }
-            String raw = submitted == null ? null : submitted.get(def.key());
+            if (submission.keeps(def, next.get(def.key()))) {
+                continue;
+            }
+            String raw = submission.value(def.key());
             if (raw != null && raw.contains(PLACEHOLDER)) {
                 throw new PlaceholderRefused(def.key());
             }
             requireOneDirective(def, raw);
             apply(def, SettingType.of(def.type()), raw, next);
         }
-        crossCheck(next, null);
-        return next;
     }
 
     /**
@@ -525,8 +558,26 @@ public class KernelSettingsService {
     /**
      * The checks across keys. {@code handedOver} is a host-set key being copied into the console ({@link #adopt}): it
      * is read from {@code next}, as it will bind once the host's line is removed; {@code null} on a save.
+     *
+     * <p>A pair is checked only when this change moves one of its values: a pair that already disagrees (the host's
+     * line of one changed since) is no reason to refuse a change of something else.
      */
-    private void crossCheck(Map<String, String> next, String handedOver) {
+    private void crossCheck(Map<String, String> before, Map<String, String> next, String handedOver) {
+        if (moves("server.jetty.threads.min", before, next, handedOver)
+                || moves("server.jetty.threads.max", before, next, handedOver)) {
+            checkThreads(next, handedOver);
+        }
+        if (moves("runway.operator.default-language", before, next, handedOver)
+                || moves("runway.operator.ui-languages", before, next, handedOver)) {
+            checkLanguage(next, handedOver);
+        }
+    }
+
+    private boolean moves(String key, Map<String, String> before, Map<String, String> next, String handedOver) {
+        return key.equals(handedOver) || !Objects.equals(effective(key, before, null), effective(key, next, null));
+    }
+
+    private void checkThreads(Map<String, String> next, String handedOver) {
         long min = effectiveLong("server.jetty.threads.min", next, handedOver);
         long max = effectiveLong("server.jetty.threads.max", next, handedOver);
         if (min > max) {
@@ -534,6 +585,9 @@ public class KernelSettingsService {
                     "the fewest request threads (" + min + ") is above the most (" + max + ")",
                     "op.config.invalid.threads", String.valueOf(min), String.valueOf(max));
         }
+    }
+
+    private void checkLanguage(Map<String, String> next, String handedOver) {
         String language = effective("runway.operator.default-language", next, handedOver);
         String offered = effective("runway.operator.ui-languages", next, handedOver);
         if (language != null && offered != null && !split(offered).contains(language)) {

@@ -123,12 +123,58 @@ public final class AuditJournal {
      */
     public static AuditPage query(Path dir, String prefix, AuditQuery query, int offset, int limit, Limits limits,
                                   ZoneId legacyZone) {
-        int skip = Math.max(0, offset);
+        return query(dir, prefix, query, Math.max(0, offset), null, limit, limits, legacyZone);
+    }
+
+    /**
+     * Returns at most {@code limit} matching entries strictly older than {@code after}, newest first: the entries a
+     * reader that stopped there has not seen, however many were written since. Otherwise as
+     * {@link #query(Path, String, AuditQuery, int, int, Limits, ZoneId)}; the read budget starts at {@code after}, so
+     * a reader that follows {@link AuditPage#last()} gets past what one request may read.
+     *
+     * @param after where to continue, from {@link AuditPage#last()}; {@code null} starts at the newest entry
+     * @throws IllegalArgumentException when {@code after} is not the start of a line in its day-file. A day whose
+     *                                  file the retention has removed is not an error: older days, if any, follow
+     */
+    public static AuditPage queryAfter(Path dir, String prefix, AuditQuery query, Position after, int limit,
+                                       Limits limits, ZoneId legacyZone) {
+        return query(dir, prefix, query, 0, after, limit, limits, legacyZone);
+    }
+
+    /**
+     * A line's place in a journal: its day-file and where the line starts in it. Journals are only appended to, so
+     * the place of a line never changes.
+     *
+     * @param day    the day of the file
+     * @param offset the line's first byte
+     */
+    public record Position(LocalDate day, long offset) {
+
+        /** The position as text, for {@link #parse}. */
+        @Override
+        public String toString() {
+            return DAY.format(day) + "." + offset;
+        }
+
+        /** Reads {@link #toString()} back; empty for anything else. */
+        public static Optional<Position> parse(String text) {
+            int dot = text == null ? -1 : text.indexOf('.');
+            LocalDate day = dot < 0 ? null : dayOf(text.substring(0, dot));
+            if (day == null || !text.substring(dot + 1).matches("[0-9]{1,18}")) {
+                return Optional.empty();
+            }
+            return Optional.of(new Position(day, Long.parseLong(text.substring(dot + 1))));
+        }
+    }
+
+    private static AuditPage query(Path dir, String prefix, AuditQuery query, int skip, Position after, int limit,
+                                   Limits limits, ZoneId legacyZone) {
         int want = Math.max(1, limit);
         if (dir == null || !Files.isDirectory(dir)) {
             return AuditPage.empty(skip);
         }
         List<Path> dayFiles = dayFilesNewestFirst(dir, prefix, query);
+        Position last = null;
         List<AuditEntry> rows = new ArrayList<>(Math.min(want, 512));
         int matched = 0;
         long scanned = 0;
@@ -137,6 +183,10 @@ public final class AuditJournal {
         boolean hasMore = false;
         files:
         for (Path file : dayFiles) {
+            LocalDate day = dayOf(file, prefix);
+            if (after != null && day.isAfter(after.day())) {
+                continue;
+            }
             long remaining = limits.maxTotalBytes() - bytes;
             if (remaining <= 0) {
                 truncated = true;
@@ -144,20 +194,23 @@ public final class AuditJournal {
             }
             Chunk chunk;
             try {
-                chunk = readNewestEnd(file, Math.min(limits.maxBytesPerFile(), remaining));
+                chunk = readNewestEnd(file, Math.min(limits.maxBytesPerFile(), remaining),
+                        after != null && day.equals(after.day()) ? after.offset() : Long.MAX_VALUE);
+            } catch (NoSuchPosition unknown) {
+                throw new IllegalArgumentException("no line starts at " + after, unknown);
             } catch (IOException | RuntimeException e) {
                 log.warn("could not read audit journal file {}: {}", file, e.toString());
                 continue;
             }
             bytes += chunk.bytesRead();
-            List<String> lines = chunk.lines();
+            List<Line> lines = chunk.lines();
             for (int i = lines.size() - 1; i >= 0; i--) { // newest line last in the file → walk backwards
                 if (scanned >= limits.maxLinesScanned()) {
                     truncated = true;
                     break files;
                 }
                 scanned++;
-                Optional<AuditEntry> parsed = parse(lines.get(i), legacyZone);
+                Optional<AuditEntry> parsed = parse(lines.get(i).text(), legacyZone);
                 if (parsed.isEmpty() || !query.matches(parsed.get())) {
                     continue;
                 }
@@ -167,6 +220,7 @@ public final class AuditJournal {
                 }
                 if (matched >= skip) {
                     rows.add(parsed.get());
+                    last = new Position(day, lines.get(i).start());
                 }
                 matched++;
             }
@@ -175,7 +229,7 @@ public final class AuditJournal {
                 break;
             }
         }
-        return new AuditPage(rows, skip, hasMore, truncated, scanned);
+        return new AuditPage(rows, skip, hasMore, truncated, scanned, last);
     }
 
     /** The {@code <prefix>-YYYY-MM-DD.log} files in range, newest first (ascending name == ascending date). */
@@ -188,7 +242,7 @@ public final class AuditJournal {
                         if (!name.startsWith(head) || !name.endsWith(".log")) {
                             return false;
                         }
-                        LocalDate day = dayOf(name.substring(head.length(), name.length() - 4));
+                        LocalDate day = dayOf(p, prefix);
                         return day != null && query.coversDay(day);
                     })
                     .sorted((a, b) -> b.getFileName().toString().compareTo(a.getFileName().toString()))
@@ -199,6 +253,11 @@ public final class AuditJournal {
         }
     }
 
+    private static LocalDate dayOf(Path dayFile, String prefix) {
+        String name = dayFile.getFileName().toString();
+        return dayOf(name.substring(prefix.length() + 1, name.length() - ".log".length()));
+    }
+
     private static LocalDate dayOf(String date) {
         try {
             return LocalDate.parse(date, DAY);
@@ -207,30 +266,73 @@ public final class AuditJournal {
         }
     }
 
+    /** One line and where it starts in its file. */
+    private record Line(long start, String text) {
+    }
+
     /** A file's lines as read, how many bytes that cost, and whether its older start was left unread. */
-    private record Chunk(List<String> lines, long bytesRead, boolean clipped) {
+    private record Chunk(List<Line> lines, long bytesRead, boolean clipped) {
+    }
+
+    /** A position that is not the start of a line of its file. */
+    private static final class NoSuchPosition extends IOException {
+        private static final long serialVersionUID = 1L;
     }
 
     /**
-     * Reads a day-file whole when it fits {@code cap}, else only its newest {@code cap} bytes (dropping the
-     * partial first line) — so one bloated day can never pull an unbounded amount into the heap.
+     * Reads the part of a day-file before {@code end} (or all of it) whole when it fits {@code cap}, else only its
+     * newest {@code cap} bytes (dropping the partial first line) — so one bloated day can never pull an unbounded
+     * amount into the heap.
+     *
+     * @throws NoSuchPosition when {@code end} is given and no line starts there
      */
-    private static Chunk readNewestEnd(Path file, long cap) throws IOException {
-        long size = Files.size(file);
-        if (size <= cap) {
-            return new Chunk(Files.readAllLines(file, StandardCharsets.UTF_8), size, false);
-        }
-        int window = (int) Math.max(0, Math.min(cap, Integer.MAX_VALUE - 16));
+    private static Chunk readNewestEnd(Path file, long cap, long end) throws IOException {
         try (SeekableByteChannel channel = Files.newByteChannel(file, StandardOpenOption.READ)) {
-            channel.position(size - window);
-            ByteBuffer buffer = ByteBuffer.allocate(window);
-            while (buffer.hasRemaining() && channel.read(buffer) > 0) {
-                // fill the window
+            long size = channel.size();
+            if (end != Long.MAX_VALUE) {
+                if (end > size || (end > 0 && read(channel, end - 1, 1)[0] != '\n')) {
+                    throw new NoSuchPosition();
+                }
+                size = end;
             }
-            String text = new String(buffer.array(), 0, buffer.position(), StandardCharsets.UTF_8);
-            int firstNewline = text.indexOf('\n');
-            text = firstNewline >= 0 ? text.substring(firstNewline + 1) : "";
-            return new Chunk(text.lines().toList(), window, true);
+            int window = (int) Math.max(0, Math.min(size, Math.min(cap, Integer.MAX_VALUE - 16)));
+            boolean clipped = window < size;
+            long base = size - window;
+            byte[] bytes = read(channel, base, window);
+            List<Line> lines = new ArrayList<>();
+            int start = 0;
+            if (clipped) {
+                while (start < bytes.length && bytes[start++] != '\n') {
+                    // the partial first line
+                }
+            }
+            for (int i = start; i < bytes.length; i++) {
+                if (bytes[i] == '\n') {
+                    lines.add(line(bytes, start, i, base));
+                    start = i + 1;
+                }
+            }
+            if (start < bytes.length) {
+                lines.add(line(bytes, start, bytes.length, base));
+            }
+            return new Chunk(lines, window, clipped);
         }
+    }
+
+    /** The line in {@code bytes[from, to)}, without the carriage return an editor may have left. */
+    private static Line line(byte[] bytes, int from, int to, long base) {
+        int end = to > from && bytes[to - 1] == '\r' ? to - 1 : to;
+        return new Line(base + from, new String(bytes, from, end - from, StandardCharsets.UTF_8));
+    }
+
+    /** The {@code length} bytes at {@code from}; fewer when the file ends first. */
+    private static byte[] read(SeekableByteChannel channel, long from, int length) throws IOException {
+        channel.position(from);
+        ByteBuffer buffer = ByteBuffer.allocate(length);
+        while (buffer.hasRemaining() && channel.read(buffer) > 0) {
+            // fill the window
+        }
+        return buffer.position() == length ? buffer.array() : java.util.Arrays.copyOf(buffer.array(),
+                buffer.position());
     }
 }

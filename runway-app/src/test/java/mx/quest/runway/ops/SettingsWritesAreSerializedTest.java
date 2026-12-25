@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Test;
  * The settings writes that read the stored values, merge a change of some keys and save the whole set must run one
  * at a time: two changes of different keys at the same moment would otherwise each save the other's keys at their
  * old values, and both would answer success. Each public write opens a host write scope and calls its
- * {@code synchronized} {@code …Locked} twin, so plugin callbacks run after the lock is released, never under it.
- * Pinned by modifier, so a refactor that drops the lock fails here.
+ * {@code synchronized} {@code …Locked} twin. The lock is pinned here by modifier, so a refactor that drops it fails;
+ * that plugin callbacks run after it is released is {@link SettingsCallbacksOutsideTheLockTest}'s.
  */
 class SettingsWritesAreSerializedTest {
 

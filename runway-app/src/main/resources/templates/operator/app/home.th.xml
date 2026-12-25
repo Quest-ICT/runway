@@ -18,12 +18,13 @@
     <attr sel="#home-count-plugins" th:text="${countPlugins}"/>
     <!-- Iterate on the OUTER slot; the INNER child does the replace (th:replace outranks th:each on the same
          element, so they must be separate). Name from a MODEL VARIABLE — safe for the preprocessing trap. -->
-    <!-- Sites hidden from search engines: the count in the warning colour when any is hidden, and their ids. -->
+    <!-- Sites hidden from search engines: the count in the warning colour when any is hidden, and their ids
+         for a viewer who may list sites (the controller leaves them out for the others). -->
     <attr sel="#home-link-search" th:attr="href=${nav == null or nav['sites'] ? '/__app/sites' : null}"/>
     <attr sel="#home-lbl-search" th:text="#{op.app.home.hidden.label}"/>
-    <attr sel="#home-count-hidden" th:text="${hiddenSites == null ? 0 : hiddenSites.size()}"
-          th:classappend="${hiddenSites != null and !hiddenSites.isEmpty()} ? 'text-warning' : ''"/>
-    <attr sel="#home-hidden-none" th:if="${hiddenSites == null or hiddenSites.isEmpty()}"
+    <attr sel="#home-count-hidden" th:text="${hiddenCount}"
+          th:classappend="${hiddenCount != null and hiddenCount > 0} ? 'text-warning' : ''"/>
+    <attr sel="#home-hidden-none" th:if="${hiddenCount == null or hiddenCount == 0}"
           th:text="#{op.app.home.hidden.none}"/>
     <attr sel="#home-hidden-list" th:if="${hiddenSites != null and !hiddenSites.isEmpty()}"/>
     <attr sel="#home-hidden-site" th:each="hiddenSite : ${hiddenSites}" th:id="${null}" th:text="${hiddenSite}"/>

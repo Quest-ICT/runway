@@ -42,6 +42,19 @@ public record ProtectionSettings(
     /** See {@link #DEFAULT_MAX_ATTEMPTS}. */
     public static final int DEFAULT_LOCKOUT_SECONDS = 900;
 
+    /** The range of {@link #maxAttempts} a change may set: fewer would lock a client out after a typo or two. */
+    public static final int FEWEST_ATTEMPTS = 3;
+    /** See {@link #FEWEST_ATTEMPTS}. More would leave the lockout without effect. */
+    public static final int MOST_ATTEMPTS = 100;
+    /** The range of {@link #windowSeconds} a change may set. */
+    public static final int SHORTEST_WINDOW_SECONDS = 10;
+    /** See {@link #SHORTEST_WINDOW_SECONDS}: a day. */
+    public static final int LONGEST_WINDOW_SECONDS = 86_400;
+    /** The range of {@link #lockoutSeconds} a change may set. */
+    public static final int SHORTEST_LOCKOUT_SECONDS = 1;
+    /** See {@link #SHORTEST_LOCKOUT_SECONDS}: a day. */
+    public static final int LONGEST_LOCKOUT_SECONDS = 86_400;
+
     /** Normalizes: a non-null captcha and positive thresholds (a hand-edited non-positive value falls back). */
     public ProtectionSettings {
         if (captcha == null) {
@@ -79,6 +92,18 @@ public record ProtectionSettings(
         public boolean active() {
             return enabled && siteKey != null && !siteKey.isBlank() && secretKey != null && !secretKey.isBlank();
         }
+    }
+
+    /**
+     * These settings with each lockout value above its range brought down to the top of it. For values that reached
+     * the stored file or the properties without the check a change passes: they can then neither lock a client out
+     * for years nor switch the lockout off. A value below its range is kept: it was a deliberate choice, and an
+     * upgrade must not loosen it unasked.
+     */
+    public ProtectionSettings capped() {
+        return new ProtectionSettings(honeypotEnabled, Math.min(maxAttempts, MOST_ATTEMPTS),
+                Math.min(windowSeconds, LONGEST_WINDOW_SECONDS), Math.min(lockoutSeconds, LONGEST_LOCKOUT_SECONDS),
+                captcha);
     }
 
     /** The fail-safe baseline: honeypot on, captcha off, 5 failures in 5 min → 15 min lockout. */

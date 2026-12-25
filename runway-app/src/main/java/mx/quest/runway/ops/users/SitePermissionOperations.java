@@ -37,8 +37,9 @@ import org.springframework.stereotype.Service;
  * ({@link SiteUserAuthorityRules}): a role only when it holds every key the role carries, a permission (to a user or
  * a role) only when it holds it, an inheritance edge only when it holds every key of the inherited role; it takes
  * them away (deleting a role, removing an edge) on the same terms; and it changes a user's roles or grants only for a
- * user within its reach. Every change is written to the site's audit log
- * with the console's action names ({@code permissions.*}).
+ * user within its reach. A change of a role changes what every holder of it may do, so a token changes a role (its
+ * permissions, its inheritance, deleting it) only while everyone who holds it is within its reach. Every change is
+ * written to the site's audit log with the console's action names ({@code permissions.*}).
  *
  * <p>Each change is an edge set or removed, so repeating it changes nothing (PUT and DELETE in the API). A dry run
  * checks the caller and the input and stores nothing; the store's own graph checks (a cycle, a role still inherited)
@@ -166,6 +167,7 @@ public class SitePermissionOperations {
     public void grantToRole(Caller caller, String siteId, String role, String key, Mode mode) {
         require(caller, siteId);
         Permission permission = permission(caller, siteId, key);
+        rules.requireHoldersInReach(caller, siteId, role);
         change(caller, siteId, mode, () -> admin.grantToRole(caller.actingPerson(), siteId, role, permission),
                 "permissions.role-permission-granted", "role=" + role + " permission=" + key);
     }
@@ -174,6 +176,7 @@ public class SitePermissionOperations {
     public void revokeFromRole(Caller caller, String siteId, String role, String key, Mode mode) {
         require(caller, siteId);
         Permission permission = permission(caller, siteId, key);
+        rules.requireHoldersInReach(caller, siteId, role);
         change(caller, siteId, mode, () -> admin.revokeFromRole(caller.actingPerson(), siteId, role, permission),
                 "permissions.role-permission-revoked", "role=" + role + " permission=" + key);
     }
@@ -197,6 +200,7 @@ public class SitePermissionOperations {
     public void deleteRole(Caller caller, String siteId, String role, Mode mode) {
         require(caller, siteId);
         requireCovers(caller, siteId, role); // its holders lose what it carries: a token takes away only what it holds
+        rules.requireHoldersInReach(caller, siteId, role);
         change(caller, siteId, mode, () -> admin.deleteRole(caller.actingPerson(), siteId, role),
                 "permissions.role-deleted", "role=" + role);
     }
@@ -205,6 +209,7 @@ public class SitePermissionOperations {
     public void addInherit(Caller caller, String siteId, String role, String parent, Mode mode) {
         require(caller, siteId);
         requireCovers(caller, siteId, parent);
+        rules.requireHoldersInReach(caller, siteId, role);
         change(caller, siteId, mode, () -> admin.addRoleInherit(caller.actingPerson(), siteId, role, parent),
                 "permissions.role-inherit-added", "role=" + role + " inherits=" + parent);
     }
@@ -213,6 +218,7 @@ public class SitePermissionOperations {
     public void removeInherit(Caller caller, String siteId, String role, String parent, Mode mode) {
         require(caller, siteId);
         requireCovers(caller, siteId, parent);
+        rules.requireHoldersInReach(caller, siteId, role);
         change(caller, siteId, mode, () -> admin.removeRoleInherit(caller.actingPerson(), siteId, role, parent),
                 "permissions.role-inherit-removed", "role=" + role + " inherits=" + parent);
     }

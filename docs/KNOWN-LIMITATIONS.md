@@ -33,15 +33,25 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
 - **An interrupted call keeps its `Idempotency-Key`.** If the server stops while a call with a key is running, a
   retry with the same key answers `409 idempotency.in-flight` until the record is pruned (7 days): retry with a new
   key after a restart.
-- **A restore and a concurrent suspension.** A site's own restore keeps the site's suspension and maintenance
-  state as they were when the restore began; a suspension or maintenance change made by someone else while a large
-  restore is being prepared is undone when it finishes. Check the site's state after a restore that overlapped one.
+- **The limit of `Idempotency-Key`s per token counts whole days.** A token may hold 50,000 of them. Each is kept for 7
+  days, but the count goes down at midnight UTC, when a whole day of them has expired, so a token at its limit can wait
+  up to a day longer than its oldest key lives.
+- **An edit saved in the same instant a restore replaces the site.** What a restore keeps of the site's record (hosts,
+  suspension, search engines) is safe from this. Another file of the site (its users, a page, a setting) that someone
+  saves at the very moment the restored files are put in place can land in the restored site as it was before. The moment
+  is the swap at the end, not the time the backup takes to unpack. Restore when nobody is editing the site, and check
+  **Users** after a restore meant to change who can sign in.
 - **Clustering is single-writer.** Multi-node works and is opt-in (`runway.cluster.enabled=true`): HTTP
   sessions live in a Hazelcast `IMap` and cache-invalidation events are relayed over a Hazelcast topic, so
   instances behind a load balancer share sessions and evict in step. The default is **off** (no Hazelcast
   member, the container's own `HttpSession`). Not built (**after 1.0**): **read-only edge/replica nodes**
   and a **distributed write lock**. The filesystem/YAML stores serialize writes per site within one JVM only,
   so two nodes writing the same site are last-writer-wins at file granularity: keep authoring on one node.
+- **Protection changes reach the other nodes after a few seconds, and some state is per node.** The operator
+  sign-in's protection settings and manual blocks are taken over from the stored file, which each node looks at every
+  5 seconds; until then a blocked address can still reach the other nodes. Automatic blocks, rate-limit counts and
+  login-lockout counts are each node's own, so behind a load balancer a client gets a limit per node. Two changes
+  saved on two nodes in the same instant are last-writer-wins, like any other file.
 - **Clearing the template cache acts on one node.** *Platform settings → Clear template cache* empties the
   cache of the node that answered the request. On a cluster, a site **reload** evicts that site's templates
   on every node (its change event is relayed); a cluster-wide clear-all needs a relay message type that does

@@ -144,6 +144,7 @@ class ApiSiteTemplatesEndToEndTest {
         assertThat(chunk.statusCode()).as(chunk.body()).isEqualTo(200);
         assertThat(send(token, "POST", "/__api/v1/app/uploads/" + uploadId + "/complete", "").statusCode())
                 .isEqualTo(200);
+        assertCode(send(token, "GET", "/__api/v1/app/uploads/" + uploadId, null), 200, "\"complete\":true");
 
         HttpResponse<String> imported = send(token, "POST", BASE + "/import",
                 "{\"id\":\"copied\",\"name\":\"Copied\",\"uploadId\":\"" + uploadId + "\"}");
@@ -151,6 +152,40 @@ class ApiSiteTemplatesEndToEndTest {
         assertThat(catalog.readText("copied", "about.html")).isEqualTo("<p>About us</p>");
         assertThat(send(token, "GET", "/__api/v1/app/uploads/" + uploadId, null).statusCode())
                 .as("the upload is deleted once imported").isEqualTo(404);
+    }
+
+    @Test
+    void anImportBeforeTheUploadIsCompleteIsRefusedAndItsKeyStillWorksAfterwards() throws Exception {
+        String token = token("tpl-hasty", "MANAGE_STYLES");
+        assertThat(send(token, "POST", BASE, "{\"id\":\"hasty-source\"}").statusCode()).isEqualTo(201);
+        byte[] zip = client.send(HttpRequest.newBuilder(uri(BASE + "/hasty-source/export"))
+                .header("Authorization", "Bearer " + token).GET().build(), HttpResponse.BodyHandlers.ofByteArray())
+                .body();
+        HttpResponse<String> opened = send(token, "POST", "/__api/v1/app/uploads", "{\"kind\":\"site-template\","
+                + "\"size\":" + zip.length + ",\"sha256\":\"" + HexFormat.of().formatHex(MessageDigest
+                .getInstance("SHA-256").digest(zip)) + "\"}");
+        String uploadId = opened.body().replaceAll(".*\"id\":\"(u_[A-Za-z0-9]+)\".*", "$1");
+        HttpRequest keyed = HttpRequest.newBuilder(uri(BASE + "/import")).header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", "import-hasty-1").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"id\":\"hasty\",\"uploadId\":\"" + uploadId + "\"}"))
+                .build();
+        assertCode(client.send(keyed, HttpResponse.BodyHandlers.ofString()), 409, "upload.not-complete");
+        assertCode(send(token, "POST", BASE + "/import", "{\"id\":\"hasty\",\"uploadId\":\"" + uploadId + "\"}"), 409,
+                "upload.not-complete");
+        assertCode(send(token, "POST", BASE + "/import", "{\"id\":\"hasty\",\"uploadId\":\"u_x\"}"), 404,
+                "upload.not-found");
+
+        assertThat(client.send(HttpRequest.newBuilder(uri("/__api/v1/app/uploads/" + uploadId))
+                .header("Authorization", "Bearer " + token).header("Content-Type", "application/octet-stream")
+                .header("Content-Range", "bytes 0-" + (zip.length - 1) + "/" + zip.length)
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(zip)).build(), HttpResponse.BodyHandlers.ofString())
+                .statusCode()).isEqualTo(200);
+        assertThat(send(token, "POST", "/__api/v1/app/uploads/" + uploadId + "/complete", "").statusCode())
+                .isEqualTo(200);
+        HttpResponse<String> imported = client.send(keyed, HttpResponse.BodyHandlers.ofString());
+        assertThat(imported.statusCode()).as(imported.body()).isEqualTo(201);
+        assertThat(imported.headers().firstValue("Idempotent-Replayed")).as("run, not replayed").isEmpty();
+        assertThat(catalog.templateExists("hasty")).isTrue();
     }
 
     // --- helpers ---

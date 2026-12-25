@@ -28,18 +28,18 @@
             <h4 class="mb-2" id="pr-l-lockout-card">Per-IP lockout</h4>
             <div class="mb-3">
                 <label class="form-label" id="pr-l-attempts" for="pr-attempts">Max attempts</label>
-                <input class="form-control" id="pr-attempts" name="maxAttempts" type="number" min="1" value="">
-                <small class="form-hint" id="pr-h-attempts">Failed logins within the window before the IP is locked.</small>
+                <input class="form-control" id="pr-attempts" name="maxAttempts" type="number" min="1" max="100" value="">
+                <small class="form-hint" id="pr-h-attempts">Failed logins within the window before the IP is locked: 3 to 100.</small>
             </div>
             <div class="mb-3">
                 <label class="form-label" id="pr-l-window" for="pr-window">Window (seconds)</label>
-                <input class="form-control" id="pr-window" name="windowSeconds" type="number" min="1" value="">
-                <small class="form-hint" id="pr-h-window">The sliding window over which failures accumulate.</small>
+                <input class="form-control" id="pr-window" name="windowSeconds" type="number" min="1" max="86400" value="">
+                <small class="form-hint" id="pr-h-window">The sliding window over which failures accumulate: 10 seconds to a day (86400).</small>
             </div>
             <div class="mb-4">
                 <label class="form-label" id="pr-l-lockout" for="pr-lockout">Lockout (seconds)</label>
-                <input class="form-control" id="pr-lockout" name="lockoutSeconds" type="number" min="1" value="">
-                <small class="form-hint" id="pr-h-lockout">How long an IP stays locked once the threshold is reached.</small>
+                <input class="form-control" id="pr-lockout" name="lockoutSeconds" type="number" min="1" max="86400" value="">
+                <small class="form-hint" id="pr-h-lockout">How long an IP stays locked once the threshold is reached: 1 second to a day (86400).</small>
             </div>
 
             <h4 class="mb-2" id="pr-l-captcha-card">External CAPTCHA</h4>

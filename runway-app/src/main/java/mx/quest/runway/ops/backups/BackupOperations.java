@@ -23,6 +23,8 @@ import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.ops.sites.LinkOrigin;
+import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.site.SiteHosts;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.Realm;
@@ -49,8 +51,10 @@ import org.springframework.stereotype.Service;
  *   <tr><td>live archive, transfer</td><td>{@code MANAGE_TENANCIES} or {@code DOWNLOAD_FULL_BACKUPS}</td>
  *       <td>{@code MANAGE_BACKUPS}</td></tr>
  *   <tr><td>live archive, full</td><td>{@code DOWNLOAD_FULL_BACKUPS}</td><td>{@code DOWNLOAD_FULL_BACKUP}</td></tr>
- *   <tr><td>restore</td><td>{@code RESTORE_SITES}</td><td>{@code RESTORE_SITE}</td></tr>
- *   <tr><td>create a site from a backup</td><td>{@code CREATE_SITES}</td><td>—</td></tr>
+ *   <tr><td>restore</td><td>{@code RESTORE_SITES}; also {@code MANAGE_TENANCIES} when it takes a base URL or first
+ *       host from the archive that moves the site's links ({@link LinkOrigin})</td><td>{@code RESTORE_SITE}</td></tr>
+ *   <tr><td>create a site from a backup</td><td>{@code CREATE_SITES}; the archive's base URL comes along only with
+ *       {@code MANAGE_TENANCIES}</td><td>—</td></tr>
  * </table>
  * A full archive carries password hashes and encrypted secrets, so it has keys of its own. Restoring replaces the
  * site's accounts unless told to keep them, so the restore keys are account control too.
@@ -67,9 +71,11 @@ public class BackupOperations {
     private final SiteStore sites;
     private final AppActivityLog activity;
     private final SiteLogService siteLog;
+    private final PlatformSettingsStore platform;
 
     public BackupOperations(OperationGuard guard, BackupService backups, SiteStore sites, AppActivityLog activity,
-                            SiteLogService siteLog) {
+                            SiteLogService siteLog, PlatformSettingsStore platform) {
+        this.platform = platform;
         this.guard = guard;
         this.backups = backups;
         this.sites = sites;
@@ -223,8 +229,11 @@ public class BackupOperations {
         if (caller.realm() == Realm.TENANT) {
             return RestoreOptions.site(accounts);
         }
+        // The archive's hosts and base URL are its uploader's to write, so taking them is held to the same rule as
+        // setting them.
         return RestoreOptions.platform(accounts, choice(RestoreOptions.Routing.class, routing, "routing",
-                "keep or archive"));
+                "keep or archive")).withRoutingCheck((before, after) -> LinkOrigin.require(guard, caller, before, after,
+                        platform.get().defaultSite().filter(site::equals).isPresent()));
     }
 
     /**
@@ -322,10 +331,11 @@ public class BackupOperations {
         String id = newId.trim();
         try (InputStream in = Files.newInputStream(upload)) {
             if (!mode.applies()) {
-                return backups.inspectCreate(id, hosts == null ? List.of() : hosts, in, accounts, engines);
+                return backups.inspectCreate(id, hosts == null ? List.of() : hosts, in, accounts, engines,
+                        guard.may(caller, Permissions.MANAGE_TENANCIES));
             }
             RestoreReport report = backups.createFromBackup(id, name, hosts == null ? List.of() : hosts, in,
-                    accounts, engines);
+                    accounts, engines, guard.may(caller, Permissions.MANAGE_TENANCIES));
             activity.record(caller.auditActor(), "site.created-from-backup",
                     caller.withAuditDetail(id + " users=" + lower(accounts) + " searchEngines="
                             + report.searchEngines().result()));

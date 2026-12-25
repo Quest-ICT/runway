@@ -67,7 +67,8 @@ public class HostSettings {
                 || name.contains("class path resource [application.properties]");
     }
 
-    private static String describe(PropertySource<?> source) {
+    /** Where {@code source} comes from, described for the operator. */
+    public static String describe(PropertySource<?> source) {
         String name = source.getName();
         if (name.contains("application.yml") || name.contains("application.properties")) {
             return "external/application.yml";

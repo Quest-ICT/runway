@@ -127,11 +127,88 @@ class DosScreenGatingTest {
                 "the authorized unblock removed the IP");
         verify(activity).record("op", "protection.ip-unblocked", "203.0.113.7");
 
+        // An IPv6 address typed the short way lifts the block the rate limiter set on its network.
+        blocklist.block("[2001:db8:42:0:0:0:0:7]", 900, "auto", false);
+        mvc.perform(post("/__app/dos/unblock").param("ip", "2001:db8:42::7"))
+                .andExpect(flash().attribute("flash", "Address unblocked."));
+        org.junit.jupiter.api.Assertions.assertFalse(blocklist.isBlocked("[2001:db8:42:0:0:0:0:7]"));
+
         // Unblocking an address that is not blocked changes nothing and writes nothing.
         clearInvocations(activity);
         mvc.perform(post("/__app/dos/unblock").param("ip", "203.0.113.7"))
-                .andExpect(status().is3xxRedirection());
+                .andExpect(status().is3xxRedirection())
+                .andExpect(flash().attribute("error", "That address was not blocked."))
+                .andExpect(flash().attributeCount(1));
         verify(activity, never()).record(any(), any(), any());
+    }
+
+    /** A block that applies but could not be stored is not reported as simply done. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theScreenSaysWhenABlockCouldNotBeStored() throws Exception {
+        IpBlocklist blocklist = mock(IpBlocklist.class);
+        AuthorizationService all = mock(AuthorizationService.class);
+        when(all.mayAccess(any(), any(), any())).thenReturn(true);
+        when(blocklist.block(any(), org.mockito.ArgumentMatchers.anyLong(), any(),
+                org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(true);
+        when(blocklist.isUnsaved("203.0.113.7")).thenReturn(true);
+        IpBlocklist.Entry entry = new IpBlocklist.Entry("203.0.113.7", "x", 0, true);
+        when(blocklist.named("203.0.113.7")).thenReturn(entry);
+        when(blocklist.page(any(), org.mockito.ArgumentMatchers.anyInt(), any()))
+                .thenReturn(new IpBlocklist.Page(List.of(entry), null, 1, 0));
+        TokenBucketRateLimiter limiter = mock(TokenBucketRateLimiter.class);
+        DosController screen = new DosController(limiter, blocklist, new ProtectionOperations(
+                new mx.quest.runway.ops.OperationGuard(all), mock(ProtectionConfigStore.class), blocklist, limiter,
+                activity, mock(mx.quest.runway.log.SiteLogService.class)),
+                new org.springframework.context.support.StaticMessageSource());
+        signIn();
+        var blocked = new org.springframework.web.servlet.mvc.support.RedirectAttributesModelMap();
+        screen.block("203.0.113.7", 0, null, new org.springframework.mock.web.MockHttpServletRequest(), blocked);
+        var lifted = new org.springframework.web.servlet.mvc.support.RedirectAttributesModelMap();
+        screen.unblock("203.0.113.7", lifted);
+        for (var flash : List.of(blocked.getFlashAttributes(), lifted.getFlashAttributes())) {
+            org.junit.jupiter.api.Assertions.assertEquals(Set.of("error"), flash.keySet());
+            org.junit.jupiter.api.Assertions.assertTrue(String.valueOf(flash.get("error")).contains("not be saved"));
+        }
+        var model = new org.springframework.ui.ExtendedModelMap();
+        screen.view(null, model);
+        org.junit.jupiter.api.Assertions.assertEquals("manual, not saved yet",
+                ((List<DosController.BlockRow>) model.get("blocks")).get(0).source());
+    }
+
+    /** During a flood the screen shows a page of the blocks, says how many there are and links to the rest. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void theScreenShowsTheBlocksAPageAtATime() throws Exception {
+        signIn();
+        when(authorization.mayAccess(any(), eq(APP_SETTINGS), any())).thenReturn(true);
+        IpBlocklist blocklist = context.getBean(IpBlocklist.class);
+        int blocks = 2 * DosController.PAGE + 1;
+        for (int i = 0; i < blocks; i++) {
+            blocklist.block("198.18." + i / 256 + "." + i % 256, 600, "auto", false);
+        }
+        try {
+            Set<String> seen = new java.util.HashSet<>();
+            java.net.URI next = java.net.URI.create("/__app/dos");
+            int pages = 0;
+            while (next != null) {
+                java.util.Map<String, Object> model = mvc.perform(get(next)).andReturn().getModelAndView().getModel();
+                List<DosController.BlockRow> rows = (List<DosController.BlockRow>) model.get("blocks");
+                org.junit.jupiter.api.Assertions.assertTrue(rows.size() <= DosController.PAGE);
+                rows.forEach(row -> seen.add(row.ip()));
+                org.junit.jupiter.api.Assertions.assertEquals("Showing " + rows.size() + " of " + blocks + " blocks.",
+                        model.get("blocksShown"));
+                org.junit.jupiter.api.Assertions.assertEquals(pages > 0, model.get("blocksFirst") != null);
+                next = model.get("blocksNext") == null ? null
+                        : java.net.URI.create(String.valueOf(model.get("blocksNext")));
+                pages++;
+            }
+            org.junit.jupiter.api.Assertions.assertEquals(3, pages);
+            org.junit.jupiter.api.Assertions.assertEquals(blocks, seen.size());
+            mvc.perform(get("/__app/dos").param("cursor", "junk")).andExpect(status().isOk());
+        } finally {
+            blocklist.list().forEach(entry -> blocklist.unblock(entry.ip()));
+        }
     }
 
     @Test

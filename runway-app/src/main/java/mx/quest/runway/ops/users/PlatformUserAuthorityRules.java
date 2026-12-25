@@ -11,6 +11,7 @@ import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.security.AppUserStore;
 import mx.quest.runway.security.RunwaySecurityProperties;
 import mx.quest.runway.security.RunwayUserDetails;
 import mx.quest.runway.security.User;
@@ -41,9 +42,12 @@ public class PlatformUserAuthorityRules {
     private final AuthorizationService authorization;
     private final PermissionCatalog catalog;
     private final RunwaySecurityProperties security;
+    private final AppUserStore users;
 
     public PlatformUserAuthorityRules(OperationGuard guard, AuthorizationService authorization,
-                                      PermissionCatalog catalog, RunwaySecurityProperties security) {
+                                      PermissionCatalog catalog, RunwaySecurityProperties security,
+                                      AppUserStore users) {
+        this.users = users;
         this.guard = guard;
         this.authorization = authorization;
         this.catalog = catalog;
@@ -107,6 +111,25 @@ public class PlatformUserAuthorityRules {
         if (!coversRole(caller, role)) {
             throw new OperationException(Kind.FORBIDDEN, "role.beyond-authority", "The role '" + role + "' carries a "
                     + "permission this token does not hold.", field, Map.of());
+        }
+    }
+
+    /**
+     * Refuses a token's change of {@code role} while a user beyond its reach holds the role, as an access tier,
+     * assigned or through a role that inherits it: {@code 403 role.beyond-authority}. A change of a role changes what
+     * every holder may do, so without this a token could do to such a user through the role what it is refused on the
+     * user directly. A person is not bounded here.
+     */
+    public void requireHoldersInReach(Caller caller, String role) {
+        if (caller instanceof Caller.Person) {
+            return;
+        }
+        for (User user : users.list()) {
+            if (authorization.holdsRole(new RunwayUserDetails(user), null, role) && !mayActOn(caller, user)) {
+                throw new OperationException(Kind.FORBIDDEN, "role.beyond-authority", "'" + user.username() + "' holds "
+                        + "the role '" + role + "' and more than this token does, so the token cannot change that role; "
+                        + "only the application's superadmin or a wildcard administrator can.", "role", Map.of());
+            }
         }
     }
 

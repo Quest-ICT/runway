@@ -26,6 +26,9 @@
     <attr sel="#ll-row//.ll-save" th:text="#{op.loglevels.set}"/>
     <attr sel="#ll-row//.ll-locked" th:if="${r.lockedBy() != null}" th:text="#{op.settings.locked(${r.lockedBy()})}"/>
 
+    <attr sel="#ll-row//.ll-raised" th:if="${r.raisedTo() != null}"
+          th:text="#{op.loglevels.raised(${r.chosen()},${r.raisedTo()})}"/>
+
     <attr sel="#ll-l-other" th:text="#{op.loglevels.other}"/>
     <attr sel="#ll-other-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>

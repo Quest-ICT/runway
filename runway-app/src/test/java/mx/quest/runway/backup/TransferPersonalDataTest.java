@@ -55,7 +55,7 @@ class TransferPersonalDataTest {
         props.setBackups(external.resolve("backups"));
         layout = StorageLayout.from(props);
         siteDir = layout.siteDir("acme");
-        write("site.yml", "id: acme\nname: Acme\n");
+        write("site.yml", "id: acme\nname: Acme\ndefaultLocale: en\n");
         write("templates/index.html", "<p>content</p>");
         write("plugins/contact.yml", "recipient: owner@acme.test\n");
         write("plugins/contact/submissions.tsv", "1\tAna\tana@x.test\tHello\n");
@@ -168,6 +168,23 @@ class TransferPersonalDataTest {
         assertEquals(manifest(entries).omitted(), svc.transferOmissions("acme"));
         assertThrows(IllegalArgumentException.class, () -> svc.transferOmissions("../acme"));
         assertEquals(List.of(), svc.transferOmissions("nosuchsite"));
+    }
+
+    /** Settings nobody can read hold secrets nobody can blank: the file stays behind, and the manifest says so. */
+    @Test
+    void aPluginSettingsFileThatCannotBeReadIsLeftOut() throws IOException {
+        write("plugins/contact.yml", "host: mail.test\npassword: \"S3cret-Value\nto: [unclosed\n");
+        write("plugins/search.yml", "- S3cret-Value\n");
+        write("plugins/empty.yml", "# S3cret-Value in a note\n");
+        BackupService svc = service(loaded(), List.of());
+        Map<String, String> entries = entries(archive(svc, BackupService.BackupPurpose.TRANSFER));
+        assertFalse(entries.containsKey("site/plugins/contact.yml"));
+        assertFalse(entries.containsKey("site/plugins/search.yml"));
+        assertTrue(entries.values().stream().noneMatch(text -> text.contains("S3cret-Value")), "nowhere in the copy");
+        assertTrue(manifest(entries).omitted().containsAll(List.of("plugins/contact.yml", "plugins/search.yml")));
+        assertEquals(manifest(entries).omitted(), svc.transferOmissions("acme"));
+        Map<String, String> full = entries(archive(svc, BackupService.BackupPurpose.RESTORE));
+        assertTrue(full.get("site/plugins/contact.yml").contains("S3cret-Value"), "a full backup carries it as it is");
     }
 
     @Test

@@ -70,9 +70,10 @@ class AccountScreenTest {
     @BeforeEach
     void setUp() {
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
-        // Re-seed the master at the known password so each test starts from a clean credential (the store
-        // reads fresh from disk, so a prior test's change does not leak).
-        seedMaster();
+        // Re-seed the master at the known password so each test starts from a clean credential, through the running
+        // store, as an administrator's change would come.
+        String hash = passwordEncoder.encode(PASSWORD);
+        appUsers.update("app-master", master -> master.withPasswordHash(hash));
     }
 
     private MockHttpSession login() throws Exception {

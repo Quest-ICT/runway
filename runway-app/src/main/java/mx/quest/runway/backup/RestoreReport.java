@@ -94,6 +94,7 @@ public record RestoreReport(
      * @param archive what the archive records: {@code visible} or {@code hidden} ({@code visible} for an archive taken
      *                before the setting existed)
      * @param result  the site's setting after the restore: {@code visible} or {@code hidden}
+     * @param before  the site's setting before the restore, or {@code null} for a new site or an unreadable record
      */
     public record SearchEnginesOutcome(
             @Schema(description = "`from-backup` (the archive's setting) or `keep` (the site's own stays) for a "
@@ -101,7 +102,21 @@ public record RestoreReport(
             String mode,
             @Schema(description = "What the archive records: `visible` or `hidden` (`visible` for an archive taken "
                     + "before the setting existed).") String archive,
-            @Schema(description = "The site's setting after the restore: `visible` or `hidden`.") String result) {
+            @Schema(description = "The site's setting after the restore: `visible` or `hidden`.") String result,
+            @Schema(description = "The site's setting before the restore, or `null` for a new site or when its record "
+                    + "could not be read. `hidden` before and `visible` after: the restore made the site visible to "
+                    + "search engines again.") String before) {
+
+        /** An outcome with no setting before it: a new site. */
+        public SearchEnginesOutcome(String mode, String archive, String result) {
+            this(mode, archive, result, null);
+        }
+
+        /** Whether the restore made a site hidden from search engines visible again. */
+        @com.fasterxml.jackson.annotation.JsonIgnore
+        public boolean exposed() {
+            return "hidden".equals(before) && "visible".equals(result);
+        }
     }
 
     /**

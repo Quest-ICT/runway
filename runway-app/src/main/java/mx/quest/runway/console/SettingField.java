@@ -40,11 +40,14 @@ import mx.quest.runway.plugin.PluginSettingsService;
  *                      {@code none}); {@code null} when not locked or not known
  * @param adoptLabel    for a locked field the console can take over, the message key of the button that copies the
  *                      server's value into the console; {@code null}: no button
+ * @param shownFrom     where the server sets the value shown, when a value saved here would replace it ({@code null}:
+ *                      it does not); a field where the server's value wins is locked instead
  */
 public record SettingField(String key, String label, String inputKind, String value, boolean secretSet,
                            String hint, String type, String range, String defaultValue, String help,
                            String helpLink, String showWhen, boolean hidden, List<SettingOption> options,
-                           boolean platformOff, String lockedBy, String lockState, String adoptLabel) {
+                           boolean platformOff, String lockedBy, String lockState, String adoptLabel,
+                           String shownFrom) {
 
     public SettingField {
         options = options == null ? List.of() : List.copyOf(options);
@@ -55,7 +58,7 @@ public record SettingField(String key, String label, String inputKind, String va
                         String type, String range, String defaultValue, String help, String helpLink,
                         String showWhen, boolean hidden, List<SettingOption> options, boolean platformOff) {
         this(key, label, inputKind, value, secretSet, hint, type, range, defaultValue, help, helpLink, showWhen,
-                hidden, options, platformOff, null, null, null);
+                hidden, options, platformOff, null, null, null, null);
     }
 
     /**
@@ -74,7 +77,7 @@ public record SettingField(String key, String label, String inputKind, String va
      */
     public SettingField lockedBy(String origin, String state, String adoptLabel) {
         return new SettingField(key, label, inputKind, value, secretSet, hint, type, range, defaultValue, help,
-                helpLink, showWhen, hidden, options, platformOff, origin, state, adoptLabel);
+                helpLink, showWhen, hidden, options, platformOff, origin, state, adoptLabel, null);
     }
 
     /**
@@ -96,14 +99,15 @@ public record SettingField(String key, String label, String inputKind, String va
         String range = def.range() == null || def.range().isBlank() ? null : def.range();
         return new SettingField(def.key(), label, kind, rendered.value(), rendered.secretSet(), hint(def, type),
                 type, range, defaultText, def.help() == null || def.help().isBlank() ? null : def.help(), null, null,
-                false, List.of(), false);
+                false, List.of(), false, rendered.overridden() ? rendered.onServer() : null, null, null,
+                rendered.overridden() ? null : rendered.onServer());
     }
 
     /** This field with the presentation keys applied (see {@link SettingsForm}). */
     SettingField present(String inputKind, String help, String helpLink, String showWhen, boolean hidden,
                          List<SettingOption> options, boolean platformOff) {
         return new SettingField(key, label, inputKind, value, secretSet, hint, type, range, defaultValue, help,
-                helpLink, showWhen, hidden, options, platformOff);
+                helpLink, showWhen, hidden, options, platformOff, lockedBy, lockState, adoptLabel, shownFrom);
     }
 
     /** Whether the facts line shows the declared range (a select already lists its choices). */

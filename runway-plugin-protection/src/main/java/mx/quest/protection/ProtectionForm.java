@@ -24,9 +24,9 @@ final class ProtectionForm {
 
     /**
      * Builds the new settings from the posted fields, layered over {@code current} so a <b>blank</b> secret field
-     * <b>keeps</b> the currently-stored secret (only a non-blank value replaces it). Thresholds are passed through
-     * as-is; {@link ProtectionSettings}'s canonical constructor floors any non-positive value to a sane default,
-     * so a save can never persist a lock-everyone-out config. The provider is normalized to a known value.
+     * <b>keeps</b> the currently-stored secret (only a non-blank value replaces it). Lockout values are passed
+     * through as-is: {@link ProtectionOperations} has checked their range, and {@link ProtectionSettings}'s canonical
+     * constructor makes any non-positive value its default. The provider is normalized to a known value.
      *
      * @param current        the settings currently in force (its captcha secret is the fallback for a blank field)
      * @param honeypotEnabled the honeypot switch

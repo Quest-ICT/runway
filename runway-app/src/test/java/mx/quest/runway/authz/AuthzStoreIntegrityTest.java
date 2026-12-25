@@ -79,4 +79,16 @@ class AuthzStoreIntegrityTest {
         assertTrue(w.integrity().isQuarantined("acme"));
         assertFalse(w.integrity().isQuarantined("beta"), "a healthy tenancy is unaffected");
     }
+
+    @Test
+    void aSiteWhoseRecordIsNoSiteDoesNotStopTheServer(@TempDir Path tmp) throws IOException {
+        Wiring w = wire(tmp);
+        w.sites().save(site("acme"));
+        w.sites().save(site("beta"));
+        java.nio.file.Files.writeString(w.layout().siteDir("acme").resolve("site.yml"), "id: acme\nname: Acme\n"
+                + "defaultLocale: en\nstatus: PAUSED\n");
+        w.sites().evict("acme");
+        w.integrity().validateOnStartup(); // must NOT throw
+        assertEquals(Set.of(), w.integrity().quarantined());
+    }
 }

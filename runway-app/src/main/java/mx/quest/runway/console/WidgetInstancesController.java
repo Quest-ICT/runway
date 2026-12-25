@@ -105,10 +105,15 @@ public class WidgetInstancesController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "widget type '" + type + "' is not configurable");
         }
         try {
-            sitePluginOps.saveWidgetForm(ConsoleCallers.person(authentication, siteId), siteId, type, instance,
-                    PluginSettingsController.submittedValues(request, schema));
+            List<String> dropped = sitePluginOps.saveWidgetForm(ConsoleCallers.person(authentication, siteId), siteId,
+                    type, instance, PluginSettingsController.submittedValues(request, schema)).dropped();
             redirect.addFlashAttribute("flash",
                     message("op.widgets.saved", "Widget settings saved — applied immediately."));
+            if (!dropped.isEmpty()) {
+                // The screen holds one form per placement, so the note names the placement too.
+                redirect.addFlashAttribute("secretsDropped", String.join(", ", dropped) + " (" + type + "/" + instance
+                        + ")");
+            }
         } catch (OperationException refused) {
             redirect.addFlashAttribute("error", refused.getCause() instanceof SettingValidationException invalid
                     ? refusals.describe(invalid) : message("op.widgets.failed", "Could not save widget settings."));

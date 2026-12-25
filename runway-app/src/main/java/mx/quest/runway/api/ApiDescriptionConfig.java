@@ -7,7 +7,13 @@ import io.swagger.v3.oas.models.security.SecurityRequirement;
 import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.Components;
+import io.swagger.v3.oas.models.media.Content;
+import io.swagger.v3.oas.models.media.MediaType;
+import io.swagger.v3.oas.models.media.Schema;
+import io.swagger.v3.oas.models.responses.ApiResponse;
+import io.swagger.v3.oas.models.responses.ApiResponses;
 import java.util.List;
+import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.info.BuildProperties;
 import org.springframework.context.annotation.Bean;
@@ -40,7 +46,9 @@ public class ApiDescriptionConfig {
                         .title("Runway admin API")
                         .version(version)
                         .description("""
-                                Everything an operator can do in the Runway console, for programs. Every call \
+                                The operations of the Runway console, for programs: the platform's, each site's, and \
+                                those of the protection module while it runs. A few stay with people, such as \
+                                issuing tokens. Every call \
                                 authenticates with an API token issued in the console (Settings → API tokens) and \
                                 sent as `Authorization: Bearer rwt_…`. Platform calls are under `/__api/v1/app`; one \
                                 site's calls are under `/__api/v1/sites/{siteId}`. Errors are RFC 9457 problem \
@@ -57,5 +65,43 @@ public class ApiDescriptionConfig {
                         .description("An API token, `rwt_<12-character id>_<64 hex characters>`, issued in the "
                                 + "console and shown once.")))
                 .addSecurityItem(new SecurityRequirement().addList(BEARER));
+    }
+
+    /**
+     * Adds the refusals any call can meet, which come from the API's own layers and not from one operation, wherever an
+     * operation does not describe that status itself: no valid token, a missing permission or the wrong realm, too many
+     * calls or keys, and for a call that starts a job, a server that is going down. A client generated from the
+     * document then expects them everywhere.
+     */
+    @Bean
+    public OpenApiCustomizer commonRefusals() {
+        return document -> {
+            if (document.getPaths() == null) {
+                return;
+            }
+            document.getPaths().values().stream().flatMap(path -> path.readOperations().stream()).forEach(operation -> {
+                boolean keyed = operation.getParameters() != null && operation.getParameters().stream()
+                        .anyMatch(parameter -> "Idempotency-Key".equals(parameter.getName()));
+                refusal(operation, "401", "`auth.required`, `auth.invalid-token` and the other `auth.*` codes: no token, "
+                        + "or one that does not work.");
+                refusal(operation, "403", "`auth.forbidden`: the token, or its issuer at the moment of the call, lacks "
+                        + "the permission named in the detail; `auth.wrong-realm`.");
+                refusal(operation, "429", "Too many calls from this address: wait for `Retry-After`."
+                        + (keyed ? " `idempotency.too-many-keys`: the token holds as many keys as it may." : ""));
+                if (operation.getResponses().containsKey("202")) {
+                    refusal(operation, "503", "`job.shutting-down`: the server is restarting or stopping; send the call "
+                            + "again once it is back.");
+                }
+            });
+        };
+    }
+
+    private static void refusal(io.swagger.v3.oas.models.Operation operation, String status, String description) {
+        ApiResponses responses = operation.getResponses();
+        if (responses != null && !responses.containsKey(status)) {
+            responses.addApiResponse(status, new ApiResponse().description(description).content(new Content()
+                    .addMediaType(ApiProblem.MEDIA_TYPE, new MediaType().schema(new Schema<>()
+                            .$ref("#/components/schemas/Problem")))));
+        }
     }
 }

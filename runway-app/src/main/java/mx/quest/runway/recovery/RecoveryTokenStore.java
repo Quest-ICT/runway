@@ -120,6 +120,15 @@ public class RecoveryTokenStore {
         return match;
     }
 
+    /** Removes every grant, so no link mailed before now works any more. Returns how many were still valid. */
+    public synchronized int revokeAll() {
+        int live = liveTokens(System.currentTimeMillis()).size();
+        if (live > 0) {
+            write(List.of());
+        }
+        return live;
+    }
+
     /** The stored grants that are still valid at {@code nowEpochMs} (expired ones filtered out). */
     private List<RecoveryToken> liveTokens(long nowEpochMs) {
         return load().tokens().stream().filter(t -> t.isValidAt(nowEpochMs)).toList();

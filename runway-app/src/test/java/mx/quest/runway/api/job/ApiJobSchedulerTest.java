@@ -1,6 +1,7 @@
 package mx.quest.runway.api.job;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -131,6 +132,107 @@ class ApiJobSchedulerTest {
     }
 
     @Test
+    void anAcceptedRestartLetsRunningAndEarlierPlatformJobsFinishAndStartsNothingElse() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> ran = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        ApiJob backup = submit("s1", id -> {
+            running.countDown();
+            release.await();
+            ran.add("backup");
+            return Map.of();
+        });
+        running.await();
+        ApiJob waiting = submit("s1", id -> Map.of("ran", ran.add("waiting")));
+        ApiJob install = scheduler.submit("plugin.install", "platform", null, null, "MANAGE_PLUGINS",
+                ApiJobScheduler.Lane.PLATFORM, id -> Map.of("ran", ran.add("install")));
+        ApiJob behind = submit("s2", id -> Map.of("ran", ran.add("behind")));
+        java.util.concurrent.CompletableFuture<Thread> worker = new java.util.concurrent.CompletableFuture<>();
+        ApiJob restart = scheduler.submitRestart("platform.restart", null, "RESTART", id -> {
+            worker.complete(Thread.currentThread());
+            return Map.of("ran", ran.add("restart"));
+        });
+
+        for (Runnable late : List.<Runnable>of(() -> submit("s3", id -> Map.of()),
+                () -> scheduler.submitRestart("platform.restart", null, "RESTART", id -> Map.of()))) {
+            assertThatThrownBy(late::run).isInstanceOfSatisfying(ApiException.class, refused -> {
+                assertThat(refused.status()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                assertThat(refused.code()).isEqualTo("job.shutting-down");
+            });
+        }
+        release.countDown();
+        // Once the restart's thread is done, whatever it was going to start next is running; and stopping waits for
+        // what runs. So when both are over, every job that was ever going to start has ended.
+        worker.get().join();
+        scheduler.shutdown();
+        assertThat(store.find(restart.id()).orElseThrow().state()).isEqualTo(ApiJob.SUCCEEDED);
+        assertThat(ran).containsExactly("backup", "install", "restart");
+        assertThat(store.find(backup.id()).orElseThrow().state()).isEqualTo(ApiJob.SUCCEEDED);
+        assertThat(store.find(install.id()).orElseThrow().state()).isEqualTo(ApiJob.SUCCEEDED);
+        assertThat(store.find(waiting.id()).orElseThrow().state()).isEqualTo(ApiJob.QUEUED);
+        assertThat(store.find(behind.id()).orElseThrow().state()).isEqualTo(ApiJob.QUEUED);
+
+        // The next start: they ended without running, and the record says so.
+        new ApiJobScheduler(store, new JobLogCapture()).recover();
+        for (ApiJob left : List.of(waiting, behind)) {
+            ApiJob.JobError error = store.find(left.id()).orElseThrow().error();
+            assertThat(error.code()).isEqualTo("job.interrupted");
+            assertThat(error.detail()).contains("before this job started");
+        }
+    }
+
+    @Test
+    void aRestartThatFailsGivesTheQueuesBack() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        submit("s1", id -> {
+            running.countDown();
+            release.await();
+            return Map.of();
+        });
+        running.await();
+        ApiJob waiting = submit("s1", id -> Map.of());
+        ApiJob restart = scheduler.submitRestart("platform.restart", null, "RESTART", id -> {
+            throw new ApiException(HttpStatus.FORBIDDEN, "auth.forbidden", "No longer.");
+        });
+        release.countDown();
+        assertThat(awaitEnd(restart.id()).state()).isEqualTo(ApiJob.FAILED);
+        assertThat(awaitEnd(waiting.id()).state()).as("no restart after all").isEqualTo(ApiJob.SUCCEEDED);
+        assertThat(awaitEnd(submit("s2", id -> Map.of()).id()).state()).isEqualTo(ApiJob.SUCCEEDED);
+    }
+
+    @Test
+    void aStopFinishesWhatRunsAndStartsNothingThatWaits() throws Exception {
+        CountDownLatch running = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        ApiJob first = submit("s1", id -> {
+            running.countDown();
+            release.await();
+            return Map.of();
+        });
+        running.await();
+        ApiJob waiting = submit("s1", id -> Map.of());
+        ApiJob platform = scheduler.submit("plugin.install", "platform", null, null, "MANAGE_PLUGINS",
+                ApiJobScheduler.Lane.PLATFORM, id -> Map.of());
+        Thread stop = Thread.ofPlatform().start(() -> {
+            try {
+                scheduler.shutdown();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        // The stop holds the lock until it waits for the running job: once it waits, it has stopped accepting.
+        while (stop.getState() != Thread.State.TIMED_WAITING) {
+            Thread.onSpinWait();
+        }
+        release.countDown();
+        stop.join();
+        assertThat(store.find(first.id()).orElseThrow().state()).isEqualTo(ApiJob.SUCCEEDED);
+        assertThat(store.find(waiting.id()).orElseThrow().state()).isEqualTo(ApiJob.QUEUED);
+        assertThat(store.find(platform.id()).orElseThrow().state()).isEqualTo(ApiJob.QUEUED);
+    }
+
+    @Test
     void kernelLogLinesOfTheJobThreadAreCapturedAndPluginLinesAreNot() throws Exception {
         ApiJob job = submit("s1", id -> {
             LoggerFactory.getLogger("mx.quest.runway.backup.BackupService").info("restoring {}", "s1");
@@ -152,6 +254,49 @@ class ApiJobSchedulerTest {
         ApiJob after = store.find(orphan.id()).orElseThrow();
         assertThat(after.state()).isEqualTo(ApiJob.FAILED);
         assertThat(after.error().code()).isEqualTo("job.interrupted");
+    }
+
+    /** A full disk keeps the record from saying the job ended; what waits for the job must not wait for ever. */
+    @Test
+    void aJobWhoseEndCannotBeWrittenIsNotPending() throws Exception {
+        java.util.concurrent.atomic.AtomicBoolean full = new java.util.concurrent.atomic.AtomicBoolean();
+        StorageProperties props = new StorageProperties();
+        props.setExternal(tmp);
+        ApiJobStore filling = new ApiJobStore(StorageLayout.from(props), new YamlStore()) {
+            @Override
+            public void save(ApiJob job) {
+                if (full.get()) {
+                    throw new java.io.UncheckedIOException(new java.io.IOException("No space left on device"));
+                }
+                super.save(job);
+            }
+        };
+        ApiJobScheduler onFullDisk = new ApiJobScheduler(filling, new JobLogCapture());
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        ApiJob job = onFullDisk.submit("plugin.install", "platform", null, null, "NONE",
+                ApiJobScheduler.Lane.PLATFORM, id -> {
+                    go.await();
+                    return Map.of();
+                });
+        ApiJob waiting = onFullDisk.submit("plugin.install", "platform", null, null, "NONE",
+                ApiJobScheduler.Lane.PLATFORM, id -> Map.of());
+        assertThat(onFullDisk.pending(job.id())).as("running").isTrue();
+        assertThat(onFullDisk.pending(waiting.id())).as("queued").isTrue();
+        full.set(true);
+        go.countDown();
+        onFullDisk.shutdown(); // waits for what runs
+        assertThat(store.find(job.id()).orElseThrow().ended()).as("the record never learnt it").isFalse();
+        assertThat(onFullDisk.pending(job.id())).isFalse();
+    }
+
+    @Test
+    void anotherNodesJobIsPendingAsItsRecordSays() {
+        for (String state : List.of(ApiJob.QUEUED, ApiJob.RUNNING, ApiJob.SUCCEEDED)) {
+            ApiJob other = new ApiJob("j_CCCCCCCCCCCCCCCCCCCCCC", "plugin.install", "platform", null, state,
+                    "2026-12-17T10:00:00-06:00", null, null, null, List.of(), null, "t1", "another-node", "NONE");
+            store.save(other);
+            assertThat(scheduler.pending(other.id())).as(state).isEqualTo(!ApiJob.SUCCEEDED.equals(state));
+        }
     }
 
     @Test

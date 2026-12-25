@@ -13,6 +13,10 @@ import mx.quest.runway.security.LoginAttemptGate;
  * IP. Implements the kernel's {@link LoginAttemptGate} seam, so {@code LoginProtectionFilter} blocks a locked
  * IP before authentication. Thread-safe; the clock is injectable for deterministic tests.
  *
+ * <p>Failures are counted per client ({@link IpAddresses#client}): the address in its canonical form, however it was
+ * written, and for IPv6 its {@code /64} network, so changing address inside one's own network does not start the
+ * count afresh.
+ *
  * <p><b>Config-driven, read fresh per call.</b> The three thresholds are pulled from a {@link Supplier} of the
  * current {@link ProtectionSettings} (backed by {@link ProtectionConfigStore}) on every failure and lock check,
  * <b>not</b> frozen at construction — so an operator (or the Protection screens) changing the app-level protection
@@ -20,6 +24,8 @@ import mx.quest.runway.security.LoginAttemptGate;
  * <b>application-scope</b> settings for its thresholds; per-site login deterrents that need the request live in
  * the request-aware {@link LoginFormPolicyGuard}. A bad/absent config degrades to the settings' own defaults (fail-safe;
  * {@link ProtectionSettings} normalizes non-positive values), so the lockout never disappears or misbehaves.
+ *
+ * <p><b>Bounded.</b> At most {@code maxIps} clients are remembered, and at most as many failures of each as lock it.
  */
 public final class SlidingWindowLoginGate implements LoginAttemptGate {
 
@@ -42,19 +48,20 @@ public final class SlidingWindowLoginGate implements LoginAttemptGate {
 
     @Override
     public boolean isLocked(String clientIp) {
-        Attempts attempts = byIp.get(clientIp);
+        Attempts attempts = byIp.get(key(clientIp));
         return attempts != null && attempts.lockedUntil() > nowMillis.getAsLong();
     }
 
     @Override
     public void recordFailure(String clientIp) {
+        String client = key(clientIp);
         ProtectionSettings current = current();
-        int maxAttempts = current.maxAttempts();
+        int maxAttempts = Math.min(current.maxAttempts(), ProtectionSettings.MOST_ATTEMPTS);
         long windowMillis = current.windowSeconds() * 1000L;
         long lockoutMillis = current.lockoutSeconds() * 1000L;
 
         long now = nowMillis.getAsLong();
-        if (byIp.size() >= maxIps && !byIp.containsKey(clientIp)) {
+        if (byIp.size() >= maxIps && !byIp.containsKey(client)) {
             // bound memory against a many-IP login flood: reclaim entries with no in-window failures and no
             // active lockout; if still at the cap, clear (a crude floor — better than unbounded heap growth).
             byIp.entrySet().removeIf(entry -> entry.getValue().isDead(now, windowMillis));
@@ -62,12 +69,22 @@ public final class SlidingWindowLoginGate implements LoginAttemptGate {
                 byIp.clear();
             }
         }
-        byIp.computeIfAbsent(clientIp, k -> new Attempts()).onFailure(now, windowMillis, maxAttempts, lockoutMillis);
+        byIp.computeIfAbsent(client, k -> new Attempts()).onFailure(now, windowMillis, maxAttempts, lockoutMillis);
     }
 
     @Override
     public void recordSuccess(String clientIp) {
-        byIp.remove(clientIp);
+        byIp.remove(key(clientIp));
+    }
+
+    private static String key(String clientIp) {
+        return IpAddresses.client(clientIp).key();
+    }
+
+    /** How many failures are remembered for a client, for tests. */
+    int remembered(String clientIp) {
+        Attempts attempts = byIp.get(key(clientIp));
+        return attempts == null ? 0 : attempts.size();
     }
 
     /** The current app-scope thresholds; a null/failing supplier degrades to the settings defaults (fail-safe). */
@@ -92,9 +109,16 @@ public final class SlidingWindowLoginGate implements LoginAttemptGate {
                 failures.pollFirst(); // drop failures older than the window
             }
             failures.addLast(now);
+            while (failures.size() > maxAttempts) {
+                failures.pollFirst(); // as many as lock the client say all there is to know
+            }
             if (failures.size() >= maxAttempts) {
                 lockedUntil = now + lockoutMillis;
             }
+        }
+
+        synchronized int size() {
+            return failures.size();
         }
 
         synchronized long lockedUntil() {

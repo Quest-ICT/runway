@@ -228,7 +228,9 @@ public class ApiBackupsController {
             + "data. **Replaces the whole "
             + "site; only a backup taken before brings the current state back.** An archive of another site is "
             + "refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read "
-            + "once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`. Site: "
+            + "once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`, and "
+            + "`MANAGE_TENANCIES` too when `routing` is `archive` and the archive's base URL or, without one, first "
+            + "host moves where the site's links point (for the default site, when it changes any host). Site: "
             + "`RESTORE_SITE`. Written to the log as `site.restored` with the choices.")
     @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = JobView.class)))
@@ -237,7 +239,12 @@ public class ApiBackupsController {
     @ApiResponse(responseCode = "400", description = "`backup.invalid-option`: `users` or `routing` missing or "
             + "unknown, `searchEngines` unknown, or not exactly one source.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "409", description = "`backup.site-mismatch` (dry run; a job fails with it).",
+    @ApiResponse(responseCode = "403", description = "`auth.forbidden`; `site.link-origin` (dry run; a job fails "
+            + "with it).", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`site.not-found`, `backup.not-found`, `upload.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`backup.site-mismatch` (dry run; a job fails with it); "
+            + "`upload.not-complete`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`backup.invalid`, `backup.newer-format` (dry run).",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
@@ -309,14 +316,17 @@ public class ApiBackupsController {
     @PostMapping(ApiPaths.APP + "/sites/from-backup")
     @Operation(summary = "Create a site from a backup", description = "Creates a new, independent site from an "
             + "uploaded archive of any site (a copy or a migration), as a job on the new site's lane. The archive's "
-            + "routing is not used: the site answers on `hosts`. With `dryRun=true` nothing is created and the report "
+            + "routing is not used: the site answers on `hosts`, and takes the archive's base URL only when the token also "
+            + "holds `MANAGE_TENANCIES` (the report's `warnings` say so when it was left out). With `dryRun=true` nothing is created and the report "
             + "answers at once. Needs `CREATE_SITES`, and `SET_CREDENTIALS` unless `users` is `none` (the archive's "
             + "accounts arrive with its password hashes). Written to the activity log as `site.created-from-backup`.")
     @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.",
             content = @Content(mediaType = "application/json", schema = @Schema(implementation = JobView.class)))
     @ApiResponse(responseCode = "200", description = "Dry run: the report, nothing created.",
             content = @Content(schema = @Schema(implementation = RestoreReport.class)))
-    @ApiResponse(responseCode = "409", description = "`site.exists`, `site.host-taken`.", content = @Content(
+    @ApiResponse(responseCode = "404", description = "`upload.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`site.exists`, `site.host-taken`, `upload.not-complete`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> createFromBackup(@RequestBody CreateBody body,
                                               @Parameter(description = DRY_RUN) @RequestParam(required = false)

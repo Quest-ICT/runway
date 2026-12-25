@@ -219,4 +219,141 @@ class SiteStoreTest {
         store.evict("acme");
         assertTrue(store.find("acme").isPresent());
     }
+
+    /**
+     * One record that is YAML but no site record takes only its own site out: the others stay listed and routed, and
+     * reading the broken one says "cannot tell", never "no such site".
+     */
+    @Test
+    void aRecordThatIsNoSiteLeavesTheOtherSitesListedAndRouted(@TempDir Path tmp) throws IOException {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        store.save(site("beta", "beta.test"));
+        Path file = tmp.resolve("sites").resolve("acme").resolve("site.yml");
+        String good = Files.readString(file);
+        for (String bad : List.of(good.replace("ACTIVE", "SUSPENDE"),
+                good.lines().filter(line -> !line.startsWith("name:")).reduce("", (a, b) -> a + b + "\n"),
+                "id: [unclosed")) {
+            Files.writeString(file, bad);
+            store.evict("acme");
+            assertThrows(java.io.UncheckedIOException.class, () -> store.find("acme"));
+            assertEquals(List.of("beta"), store.findAll().stream().map(Site::id).toList());
+            StorageProperties props = new StorageProperties();
+            props.setExternal(tmp);
+            SiteResolver resolver = new SiteResolver(store, new mx.quest.runway.platform.PlatformSettingsStore(
+                    StorageLayout.from(props), new YamlStore()));
+            assertEquals("beta", resolver.resolve("beta.test").orElseThrow().id());
+            assertTrue(resolver.resolve("acme.test").isEmpty());
+        }
+    }
+
+    /** An update starts from the file: a peer's change made since this node cached the record is kept. */
+    @Test
+    void anUpdateReadsTheFileNotTheCachedRecord(@TempDir Path tmp) {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        assertEquals(SearchEngines.VISIBLE, store.find("acme").orElseThrow().searchEngines()); // cached
+        storeIn(tmp).save(site("acme", "acme.test").withSearchEngines(SearchEngines.HIDDEN)); // a peer, no event yet
+        SiteStore.Change change = store.update("acme", s -> s.withConfig("Renamed", s.defaultLocale(), s.locales()));
+        assertEquals(SearchEngines.HIDDEN, change.before().searchEngines());
+        Site stored = storeIn(tmp).find("acme").orElseThrow();
+        assertEquals("Renamed", stored.name());
+        assertEquals(SearchEngines.HIDDEN, stored.searchEngines());
+    }
+
+    /** An update that meets a deletion waits for it and then finds no site: it never writes one back. */
+    @Test
+    void anUpdateDuringADeletionDoesNotBringTheSiteBack(@TempDir Path tmp) throws Exception {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        java.util.concurrent.atomic.AtomicReference<Throwable> refused = new java.util.concurrent.atomic.AtomicReference<>();
+        Thread edit = new Thread(() -> {
+            try {
+                store.update("acme", s -> s.withSearchEngines(SearchEngines.HIDDEN));
+            } catch (RuntimeException e) {
+                refused.set(e);
+            }
+        });
+        store.locked("acme", () -> {
+            edit.start();
+            // The edit is at the lock: only then is the file removed, so without the lock it would have read it.
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            while (edit.getState() != Thread.State.BLOCKED && edit.isAlive() && System.nanoTime() < deadline) {
+                Thread.onSpinWait();
+            }
+            assertEquals(Thread.State.BLOCKED, edit.getState(), "the update waits for the work under the lock");
+            Files.delete(tmp.resolve("sites").resolve("acme").resolve("site.yml"));
+            return null;
+        });
+        edit.join(10_000);
+        assertTrue(refused.get() instanceof IllegalArgumentException, "no such site");
+        assertFalse(store.exists("acme"));
+    }
+
+    /**
+     * As the application wires it: a site event from a peer reaches the store before the host index, so the next
+     * request is answered from the peer's record.
+     */
+    @Test
+    void theContextDeliversASiteEventToTheStoreBeforeTheHostIndex(@TempDir Path tmp) {
+        StorageProperties props = new StorageProperties();
+        props.setExternal(tmp);
+        StorageLayout layout = StorageLayout.from(props);
+        storeIn(tmp).save(site("acme", "acme.test"));
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            context.registerBean(StorageLayout.class, () -> layout);
+            context.registerBean(YamlStore.class, () -> new YamlStore());
+            context.registerBean(mx.quest.runway.platform.PlatformSettingsStore.class);
+            context.registerBean(SiteResolver.class);
+            context.registerBean(SiteStore.class);
+            context.refresh();
+            SiteResolver resolver = context.getBean(SiteResolver.class);
+            assertEquals(SearchEngines.VISIBLE, resolver.resolve("acme.test").orElseThrow().searchEngines());
+            storeIn(tmp).save(site("acme", "moved.test").withSearchEngines(SearchEngines.HIDDEN)); // the peer
+            context.publishEvent(new SiteChangedEvent("acme", SiteChangedEvent.Kind.UPDATED));
+            assertEquals(SearchEngines.HIDDEN, resolver.resolve("moved.test").orElseThrow().searchEngines());
+            assertTrue(resolver.resolve("acme.test").isEmpty());
+        }
+    }
+
+    @Test
+    void anUnreadableSiteWhoseFolderIsRemovedByHandIsForgotten(@TempDir Path tmp) throws IOException {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        Path folder = tmp.resolve("sites").resolve("acme");
+        Files.writeString(folder.resolve("site.yml"), "id: [half written");
+        store.evict("acme");
+        store.findAll();
+        assertEquals(java.util.Set.of("acme"), store.unreadable());
+        Files.delete(folder.resolve("site.yml"));
+        Files.delete(folder);
+        store.findAll();
+        assertEquals(java.util.Set.of(), store.unreadable());
+    }
+
+    /** A site whose file was unreadable for a moment answers again by itself, and the others are served meanwhile. */
+    @Test
+    void aSiteReadableAgainIsRoutedAgainWithoutAnEvent(@TempDir Path tmp) throws IOException {
+        SiteStore store = storeIn(tmp);
+        store.save(site("acme", "acme.test"));
+        store.save(site("beta", "beta.test"));
+        Path file = tmp.resolve("sites").resolve("acme").resolve("site.yml");
+        String good = Files.readString(file);
+        Files.writeString(file, "id: [half written");
+        store.evict("acme");
+        StorageProperties props = new StorageProperties();
+        props.setExternal(tmp);
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong(Long.MAX_VALUE - 5);
+        SiteResolver resolver = new SiteResolver(store, new mx.quest.runway.platform.PlatformSettingsStore(
+                StorageLayout.from(props), new YamlStore()), clock::get);
+        assertTrue(resolver.resolve("acme.test").isEmpty());
+        assertEquals("beta", resolver.resolve("beta.test").orElseThrow().id());
+        assertEquals(java.util.Set.of("acme"), store.unreadable());
+
+        Files.writeString(file, good);
+        assertTrue(resolver.resolve("acme.test").isEmpty(), "the index is not built again for every request");
+        clock.addAndGet(SiteResolver.INCOMPLETE_FOR); // wraps around, as a monotonic clock may
+        assertEquals("acme", resolver.resolve("acme.test").orElseThrow().id());
+        assertEquals(java.util.Set.of(), store.unreadable());
+    }
 }

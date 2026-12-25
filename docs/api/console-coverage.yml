@@ -178,6 +178,7 @@ routes:
   "POST /__app/plugins/{id}/uninstall": "api DELETE /__api/v1/app/plugins/{id}"
   "POST /__app/settings": "api PATCH /__api/v1/app/settings"
   "POST /__app/settings/clear-template-cache": "api POST /__api/v1/app/template-cache/clear"
+  "POST /__app/settings/confirm-mail": "human The application superadmin confirms in person that the mail account someone else changed is right; a token never can."
   "POST /__app/settings/test-email": "api POST /__api/v1/app/settings/test-email"
   "POST /__app/site-templates/import": "api POST /__api/v1/app/uploads, POST /__api/v1/app/site-templates/import"
   "POST /__app/site-templates/new": "api POST /__api/v1/app/site-templates"

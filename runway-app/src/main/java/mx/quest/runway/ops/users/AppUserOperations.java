@@ -1,6 +1,7 @@
 package mx.quest.runway.ops.users;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -12,6 +13,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.authz.AuthorizationAdminService;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.authz.Role;
@@ -29,6 +31,8 @@ import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UsernameTakenException;
 import mx.quest.runway.spi.model.Realm;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -54,6 +58,8 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class AppUserOperations {
+
+    private static final Logger log = LoggerFactory.getLogger(AppUserOperations.class);
 
     /** The platform access tiers a user can be given. */
     public static final List<String> TIERS = List.of(Roles.SYSTEM_ADMIN, Roles.SYSTEM_OPERATOR);
@@ -118,6 +124,10 @@ public class AppUserOperations {
      */
     public record NewAppUser(String username, String password, String tier, List<String> customRoles,
                              String displayName, String email) {
+        @Override
+        public String toString() {
+            return "NewAppUser[username=" + username + ", password=***, tier=" + tier + ", customRoles=" + customRoles + "]";
+        }
     }
 
     /**
@@ -184,6 +194,8 @@ public class AppUserOperations {
             users.save(created);
         } catch (UsernameTakenException e) {
             throw taken(e.username());
+        } catch (UncheckedIOException failed) {
+            throw notStored(failed);
         }
         List<String> assigned = new ArrayList<>();
         for (String role : requested) {
@@ -218,12 +230,23 @@ public class AppUserOperations {
     public AppUserView edit(Caller caller, String id, Patch<String> displayName, Patch<String> email,
                             Patch<String> tier, Mode mode) {
         requireWriter(caller, false);
-        User target = reachable(caller, id);
+        User updated = change(id, mode, target -> edited(caller, target, displayName, email, tier));
+        if (mode.applies()) {
+            activity.record(caller.auditActor(), "appuser.updated", caller.withAuditDetail(updated.username()
+                    + " (" + String.join(",", new TreeSet<>(updated.roles())) + ")"));
+        }
+        return view(caller, updated);
+    }
+
+    /** {@code target}, the record as stored now, with the changes of an edit; every rule is checked on it. */
+    private User edited(Caller caller, User target, Patch<String> displayName, Patch<String> email,
+                        Patch<String> tier) {
+        rules.requireMayActOn(caller, target);
         User updated = profileChecked(() -> ConsoleUserService.withProfile(target,
                 displayName.set() ? displayName.value() : target.displayName(),
                 email.set() ? email.value() : target.recoveryEmail()));
         if (!updated.recoveryEmail().equals(target.recoveryEmail())) {
-            requireSelfIfPinned(caller, target);
+            requireNotPinned(target);
         }
         if (caller instanceof Caller.Token && !updated.recoveryEmail().equals(target.recoveryEmail())) {
             // The recovery address receives "Forgot your password?" links: changing it hands out a sign-in.
@@ -241,12 +264,7 @@ public class AppUserOperations {
             }
             updated = withTier(caller, updated, newTier);
         }
-        if (mode.applies()) {
-            users.save(updated);
-            activity.record(caller.auditActor(), "appuser.updated", caller.withAuditDetail(updated.username()
-                    + " (" + String.join(",", new TreeSet<>(updated.roles())) + ")"));
-        }
-        return view(caller, updated);
+        return updated;
     }
 
     /**
@@ -255,18 +273,19 @@ public class AppUserOperations {
      */
     public AppUserView setEnabled(Caller caller, String id, boolean enabled, Mode mode) {
         requireWriter(caller, false);
-        User target = reachable(caller, id);
-        if (!enabled && rules.isPinned(target.principalId())) {
-            throw refused("pinnedSuspend", "the application superadmin cannot be suspended", Kind.CONFLICT);
-        }
-        if (!enabled && caller.actingPerson().principalId().equals(target.principalId())) {
-            throw refused("selfSuspend", "you cannot suspend your own account", Kind.CONFLICT);
-        }
-        User updated = target.withEnabled(enabled);
+        User updated = change(id, mode, target -> {
+            rules.requireMayActOn(caller, target);
+            if (!enabled && rules.isPinned(target.principalId())) {
+                throw refused("pinnedSuspend", "the application superadmin cannot be suspended", Kind.CONFLICT);
+            }
+            if (!enabled && caller.actingPerson().principalId().equals(target.principalId())) {
+                throw refused("selfSuspend", "you cannot suspend your own account", Kind.CONFLICT);
+            }
+            return target.withEnabled(enabled);
+        });
         if (mode.applies()) {
-            users.save(updated);
             activity.record(caller.auditActor(), enabled ? "appuser.resumed" : "appuser.suspended",
-                    caller.withAuditDetail(target.username()));
+                    caller.withAuditDetail(updated.username()));
         }
         return view(caller, updated);
     }
@@ -279,22 +298,30 @@ public class AppUserOperations {
      */
     public AppUserView resetPassword(Caller caller, String id, String password, Mode mode) {
         requireWriter(caller, true);
-        User target = reachable(caller, id);
+        requirePasswordSettable(caller, reachable(caller, id), password);
+        // Hashed before the change, which holds the store's lock: the hash takes long on purpose.
+        String hash = mode.applies() ? passwords.encode(password) : "";
+        User updated = change(id, mode, target -> {
+            rules.requireMayActOn(caller, target);
+            requirePasswordSettable(caller, target, password);
+            return target.withPasswordHash(hash);
+        });
+        if (mode.applies()) {
+            activity.record(caller.auditActor(), "appuser.password-reset", caller.withAuditDetail(updated.username()));
+        }
+        return view(caller, updated);
+    }
+
+    private void requirePasswordSettable(Caller caller, User target, String password) {
         if (password == null || password.isBlank()) {
             throw new OperationException(Kind.INVALID, "user.invalid-password", "Send the new password.", "password",
                     Map.of());
         }
-        requireSelfIfPinned(caller, target);
+        requireNotPinned(target);
         if (caller instanceof Caller.Token && caller.actingPerson().principalId().equals(target.principalId())) {
             throw new OperationException(Kind.FORBIDDEN, "user.issuer-password", "A token cannot set the password of "
                     + "the person who issued it; they change it on their Account screen.");
         }
-        User updated = target.withPasswordHash(passwords.encode(password));
-        if (mode.applies()) {
-            users.save(updated);
-            activity.record(caller.auditActor(), "appuser.password-reset", caller.withAuditDetail(target.username()));
-        }
-        return view(caller, updated);
     }
 
     /**
@@ -310,7 +337,14 @@ public class AppUserOperations {
         if (caller.actingPerson().principalId().equals(target.principalId())) {
             throw refused("selfDelete", "you cannot delete your own account", Kind.CONFLICT);
         }
-        if (mode.applies() && users.delete(target.principalId())) {
+        boolean deleted;
+        try {
+            deleted = mode.applies() && users.delete(target.principalId(),
+                    stored -> rules.requireMayActOn(caller, stored));
+        } catch (UncheckedIOException failed) {
+            throw notStored(failed);
+        }
+        if (deleted) {
             // The id follows in brackets, so a later user re-created under the same name stays distinguishable.
             activity.record(caller.auditActor(), "appuser.deleted", caller.withAuditDetail(target.username()
                     + " (id " + target.principalId() + ")"));
@@ -341,9 +375,35 @@ public class AppUserOperations {
     }
 
     private User existing(String id) {
-        return users.findByPrincipalId(id == null ? "" : id).orElseThrow(() -> new OperationException(
-                Kind.NOT_FOUND, "user.not-found", "There is no platform user with the id '" + id + "'.")
-                .withConsoleMessage("op.users.error.noSuchUser"));
+        return users.findByPrincipalId(id == null ? "" : id).orElseThrow(() -> notFound(id));
+    }
+
+    private static OperationException notFound(String id) {
+        return new OperationException(Kind.NOT_FOUND, "user.not-found", "There is no platform user with the id '" + id
+                + "'.").withConsoleMessage("op.users.error.noSuchUser");
+    }
+
+    /**
+     * Applies {@code change} to the user as stored at that moment ({@link AppUserStore#update}), so a suspension or a
+     * deletion made since the call began stands; a dry run applies it to the stored record and keeps nothing.
+     */
+    private User change(String id, Mode mode, UnaryOperator<User> change) {
+        if (!mode.applies()) {
+            return change.apply(existing(id));
+        }
+        try {
+            return users.update(id == null ? "" : id, change).orElseThrow(() -> notFound(id));
+        } catch (UncheckedIOException failed) {
+            throw notStored(failed);
+        }
+    }
+
+    /** A failed write of the user file: said as such, with its reason in the server log. */
+    private static OperationException notStored(UncheckedIOException failed) {
+        log.error("could not write the platform's user file", failed);
+        return new OperationException(Kind.UNAVAILABLE, "user.write-failed", "The server could not write its user "
+                + "file, so nothing was changed. The server log has the reason.")
+                .withConsoleMessage("op.users.error.writeFailed");
     }
 
     private User reachable(Caller caller, String id) {
@@ -404,7 +464,7 @@ public class AppUserOperations {
      * Account screen, which first asks for the current password (so a stolen session cannot). A recovery link and the
      * server's {@code --reset-superadmin-password} stay open to it.
      */
-    private void requireSelfIfPinned(Caller caller, User target) {
+    private void requireNotPinned(User target) {
         if (rules.isPinned(target.principalId())) {
             throw refused("pinnedCredentials", "the application superadmin changes its password and recovery "
                     + "address on its own Account screen", Kind.FORBIDDEN);

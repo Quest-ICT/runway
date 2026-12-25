@@ -56,13 +56,18 @@ final class SecretBindings {
             for (String bound : bindings) {
                 PluginSettingDef def = byKey.get(bound);
                 if (def != null && !def.key().equals(secret.key())
-                        && !Objects.equals(effective(def, before.apply(bound)), effective(def, after.apply(bound)))) {
+                        && !sameEffect(def, before.apply(bound), after.apply(bound))) {
                     drop.add(secret.key());
                     break;
                 }
             }
         }
         return List.copyOf(drop);
+    }
+
+    /** Whether two stored values of {@code def} take effect alike ({@code null}: none, so the declared default). */
+    static boolean sameEffect(PluginSettingDef def, Object a, Object b) {
+        return Objects.equals(effective(def, a), effective(def, b));
     }
 
     private static String effective(PluginSettingDef def, Object value) {

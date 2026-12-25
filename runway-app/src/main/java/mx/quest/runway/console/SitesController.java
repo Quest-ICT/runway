@@ -3,6 +3,7 @@ package mx.quest.runway.console;
 import mx.quest.runway.ops.Patch;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.sites.SiteOperations;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -125,6 +126,7 @@ public class SitesController {
             captchaBySite.put(site.id(), siteProtection.captchaEnabled(site.id()));
         }
         model.addAttribute("sites", all);
+        model.addAttribute("unreadableSites", String.join(", ", sites.unreadable()));
         model.addAttribute("mastersBySite", mastersBySite);
         model.addAttribute("captchaBySite", captchaBySite);
         model.addAttribute("quotaBySite", quotaBySite);
@@ -242,8 +244,9 @@ public class SitesController {
      * ({@link PlatformAuthority}), like the lifecycle actions. The service normalizes and
      * validates the comma-separated hosts and rejects one already owned by another site; failures surface as a
      * flash error and the page is redisplayed. The same dialog sets the site's base URL ({@link
-     * mx.quest.runway.site.SiteBaseUrl}), the origin of its absolute links: it is part of how the site is reached,
-     * so the same permission covers it.
+     * mx.quest.runway.site.SiteBaseUrl}), the origin of its absolute links. Password-reset mails link there, so
+     * changing that origin (the base URL or, without one, the first host) needs a platform admin for any site; the
+     * operation checks it.
      */
     @PostMapping("/{id}/hosts")
     public String updateHosts(@PathVariable String id, @RequestParam(required = false) String hosts,
@@ -257,6 +260,8 @@ public class SitesController {
             sitesOps.setHosts(ConsoleCallers.platform(authentication), id, split(hosts),
                     baseUrl == null ? Patch.keep() : Patch.of(baseUrl), Mode.APPLY);
             redirect.addFlashAttribute("flash", "Updated hosts for '" + id + "'.");
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
         }

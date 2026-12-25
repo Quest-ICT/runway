@@ -483,8 +483,8 @@ a **site token**, which the site's superadmin or an administrator issues under *
 - Copy the token when it is shown: it is shown once. Give it to the program as a secret, never in a link or a shared
   document. **Rotate** it if it may have leaked, **Revoke** it when the program no longer needs it.
 
-A token acts only on this site. It reaches only users who hold nothing the token does not hold, and it can never set
-the password of the person who issued it. Every change it makes is in the site's audit log, with the token's name.
+A token acts only on this site. It reaches only users who hold nothing the token does not hold, it changes a role only
+while that is true of everyone who has the role, and it can never set the password of the person who issued it. Every change it makes is in the site's audit log, with the token's name.
 The server administrator's manual has the full picture of the API.
 
 ---
@@ -938,7 +938,8 @@ in your backup (**§12**) — it is *your* data, even though it needs the plugin
 effect. The screen is available to site managers with the **Configure site** permission.
 
 In that file each placement's `type/instance` key holds its settings as `setting: value` lines; a secret is stored
-encrypted, as `ENC(…)`. Removing an anchor from your templates does not delete its settings: they stay in the
+encrypted, as `ENC(…)`. A blank secret field keeps the stored one, unless you change a setting the plugin ties it to
+(the server it is sent to, say): then it is removed, and the page asks you to enter it again. Removing an anchor from your templates does not delete its settings: they stay in the
 file, are no longer listed on this screen, and apply again if the same `type/instance` is anchored again.
 
 **What each plugin may add:**
@@ -962,7 +963,7 @@ file, are no longer listed on this screen, and apply again if the same `type/ins
 | CAPTCHA | on / off (default) | Asks for a reCAPTCHA on your login page and on your **Forgot your password?** form. It is only asked when it is on **and** both keys are set. It also protects a public form a plugin offers, when that plugin asks the platform for the CAPTCHA. |
 | Provider | `recaptcha-v2` (default; the "I'm not a robot" box) / `recaptcha-v3` (invisible, score-based) | Which Google reCAPTCHA you registered your keys for. Any other value found in the file (for example from an old backup) is treated as `recaptcha-v2`. |
 | Site key | from your reCAPTCHA admin console | Public; shown in your page. When you register the key, list **every host name your site answers on**; on a host that is not listed, the challenge cannot be solved. |
-| Secret key | from your reCAPTCHA admin console | Stored encrypted; leave the field blank on a later save to keep the stored one. Storing it needs an encryption key on the server: if your operator has not set one, the save is refused with a message and nothing changes. |
+| Secret key | from your reCAPTCHA admin console | Stored encrypted; leave the field blank on a later save to keep the stored one. Storing a new one needs an encryption key on the server: if your operator has not set one, the save is refused with a message and nothing changes. If the server can no longer read the stored one, the screen says no usable secret is stored and the CAPTCHA is not asked; your other settings can still be saved. |
 | Score threshold | 0 to 1, default 0.5 (`recaptcha-v3` only) | A response scoring below it is refused. Higher is stricter. |
 
 > **A wrong CAPTCHA setting can lock you out of your own console.** A wrong key, a key that does not list the host
@@ -977,7 +978,7 @@ lockout still apply. Your operator may allow **"Remember this device"**: the box
 a device that signs in with it ticked skips your login CAPTCHA for the number of days shown (never the password, and
 never on the Forgot your password? form).
 
-How many failed logins lock an address out, and for how long, is the platform's: it counts per address across
+How many failed logins lock an address out, and for how long, is the platform's: it counts per address (for IPv6, per `/64` network) across
 every login on the server, and on the login page a failed CAPTCHA or a filled honeypot counts as a failed login.
 
 _Only one plugin is bundled in the installer (the request-protection plugin: its rate limit is the
@@ -1412,10 +1413,11 @@ The restore asks what becomes of the site's **accounts** (its users, roles and p
 backup's* (everyone as they were when the backup was taken; the preselected choice), *Keep this site's accounts* (the
 people who can sign in now still can, with the roles they have now), or *Bring the backup's accounts, disabled* (each
 one stays disabled until an administrator enables it on **Users**). It also asks about **search engines** (§3):
-*As in the backup* (the preselected choice: the site comes back visible or hidden as it was when the backup was
-taken; a backup made before the setting existed brings it back visible) or *Keep this site's setting* (it stays as
-it is now, whatever the backup says). Keep it when you restore a backup of the public site onto a hidden copy. When
-the restored site is hidden, the confirmation says so. A backup of **another site** is refused with
+*As in the backup* (the site comes back visible or hidden as it was when the backup was taken; a backup made before
+the setting existed brings it back visible) or *Keep this site's setting* (it stays as it is now, whatever the backup
+says). The first is preselected, or the second when your site is hidden now. Keep it when you restore a backup of the
+public site onto a hidden copy. The confirmation says when the restored site is hidden, and when it was hidden and the
+backup made it visible again. A backup of **another site** is refused with
 *This backup is of site "…", not "…"*, and nothing changes: only the platform operator can bring another site's backup
 in, as a new site.
 

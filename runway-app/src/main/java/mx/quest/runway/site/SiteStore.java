@@ -10,6 +10,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.UnaryOperator;
@@ -19,6 +21,7 @@ import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StoreCache;
 import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.web.LogSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
@@ -40,6 +43,8 @@ public class SiteStore {
     private final YamlStore store;
     private final StoreCache<String, Site> cache = new StoreCache<>(2048);
     private final ConcurrentMap<String, Object> updateLocks = new ConcurrentHashMap<>();
+    /** The sites a listing left out, with the reason last logged. */
+    private final ConcurrentMap<String, String> unreadable = new ConcurrentHashMap<>();
 
     public SiteStore(StorageLayout layout, YamlStore store) {
         this.layout = Objects.requireNonNull(layout, "layout");
@@ -50,7 +55,8 @@ public class SiteStore {
      * The stored site with this id, or empty if it does not exist (or the id is unsafe).
      *
      * @throws UncheckedIOException when its record cannot be read, its folder included (a folder without search
-     *                              permission, a stalled mount): "cannot tell" is never answered as "no such site"
+     *                              permission, a stalled mount), or is not a site record (a status that does not
+     *                              exist, no name): "cannot tell" is never answered as "no such site"
      */
     public Optional<Site> find(String id) {
         if (!PathSafety.isSafeId(id)) {
@@ -59,16 +65,21 @@ public class SiteStore {
         return Optional.ofNullable(cache.get(id, this::load));
     }
 
-    /** Every stored site, ordered by id. Sites whose folder lacks a readable {@code site.yml} are skipped. */
+    /**
+     * Every stored site, ordered by id. A site whose folder lacks a readable {@code site.yml} is skipped, with a log
+     * line: one broken record takes its own site out, never the others'.
+     */
     public List<Site> findAll() {
         Path sitesRoot = layout.sites();
         if (!Files.isDirectory(sitesRoot)) {
             return List.of();
         }
         try (Stream<Path> entries = Files.list(sitesRoot)) {
-            return entries.filter(Files::isDirectory)
+            List<String> ids = entries.filter(Files::isDirectory)
                     .map(dir -> dir.getFileName().toString())
-                    .filter(PathSafety::isSafeId)
+                    .filter(PathSafety::isSafeId).toList();
+            unreadable.keySet().retainAll(ids); // a folder removed by hand is no longer a site to complain about
+            return ids.stream()
                     .map(this::findForListing)
                     .flatMap(Optional::stream)
                     .sorted(Comparator.comparing(Site::id))
@@ -122,8 +133,7 @@ public class SiteStore {
      */
     public Change update(String id, UnaryOperator<Site> change) {
         Objects.requireNonNull(change, "change");
-        Object lock = updateLocks.computeIfAbsent(id, key -> new Object());
-        synchronized (lock) {
+        synchronized (updateLock(id)) {
             cache.invalidate(id); // read the file itself: a cluster peer may have written it since it was cached
             Site before = find(id).orElseThrow(() -> new IllegalArgumentException("no such site: " + id));
             Site after = Objects.requireNonNull(change.apply(before), "change result");
@@ -132,6 +142,36 @@ public class SiteStore {
             }
             return new Change(before, after);
         }
+    }
+
+    /**
+     * Runs {@code work} while no {@link #update} of the site can run: for a step that replaces or removes the whole
+     * site folder (a restore's swap, a deletion). An update that started before finishes first, and one that comes
+     * after reads what {@code work} left. The site's cached record is dropped before and after, so {@code work} reads
+     * the record as it is on disk and everyone else reads the new one. Take {@link SiteHosts#CLAIMS} first when both
+     * are needed, as every path does.
+     *
+     * @throws IOException what {@code work} throws
+     */
+    public <T> T locked(String id, Work<T> work) throws IOException {
+        synchronized (updateLock(id)) {
+            cache.invalidate(id);
+            try {
+                return work.run();
+            } finally {
+                cache.invalidate(id);
+            }
+        }
+    }
+
+    /** What {@link #locked} runs. */
+    @FunctionalInterface
+    public interface Work<T> {
+        T run() throws IOException;
+    }
+
+    private Object updateLock(String id) {
+        return updateLocks.computeIfAbsent(id, key -> new Object());
     }
 
     /**
@@ -156,6 +196,9 @@ public class SiteStore {
     /** Drops this site's cache entry (call after its folder is removed, or its file changes out of band). */
     public void evict(String id) {
         if (id != null) {
+            if (!exists(id)) {
+                unreadable.remove(id); // deleted: no longer a site at all
+            }
             cache.invalidate(id);
         }
     }
@@ -173,11 +216,28 @@ public class SiteStore {
         evict(event.siteId());
     }
 
+    /**
+     * The sites whose record could not be read when it was last asked for in a listing ({@link #findAll}): they answer
+     * nothing and are in no list until the file is repaired. The log has each one's reason.
+     */
+    public Set<String> unreadable() {
+        return new TreeSet<>(unreadable.keySet());
+    }
+
     private Optional<Site> findForListing(String id) {
         try {
-            return find(id);
+            Optional<Site> site = find(id);
+            if (unreadable.remove(id) != null) {
+                log.info("Site '{}' can be read again and is back in the list", id);
+            }
+            return site;
         } catch (UncheckedIOException e) {
-            log.warn("Site '{}' is left out of the list: {}", id, e.getMessage());
+            String reason = e.getCause() == null ? e.getMessage() : e.getCause().getMessage();
+            // Once per reason, not once per listing: this is asked again and again while the file stays as it is.
+            if (!Objects.equals(unreadable.put(id, String.valueOf(reason)), String.valueOf(reason))) {
+                log.error("Site '{}' is out of service: its site.yml cannot be read. Repair the file or restore the "
+                        + "site; it comes back by itself. {}", id, LogSafe.value(reason, 500));
+            }
             return Optional.empty();
         }
     }

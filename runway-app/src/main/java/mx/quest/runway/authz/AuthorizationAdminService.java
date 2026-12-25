@@ -103,6 +103,12 @@ public class AuthorizationAdminService {
             if (nameInUse(actor.realm(), tenancyId, trimmed)) {
                 throw new IllegalArgumentException("a role named '" + trimmed + "' already exists");
             }
+            // Grants the file still holds for this name (written by hand, or for a name that was no role) are dropped
+            // first, so a new role starts with no holder and no permission nobody chose for it.
+            GrantFile leftovers = grantsFor(actor.realm(), tenancyId);
+            if (!leftovers.withoutRole(trimmed).equals(leftovers)) {
+                updateGrants(actor.realm(), tenancyId, file -> file.withoutRole(trimmed));
+            }
             Role role = new Role(trimmed, actor.realm(),
                     permissions == null ? Set.of() : permissions,
                     inherits == null ? Set.of() : inherits);
@@ -343,12 +349,13 @@ public class AuthorizationAdminService {
      * Grants {@code permission} to {@code roleName} as a scope delta: if the permission is a declared default of
      * the role, the role's revoke-delta is cleared (the default applies again); otherwise it is added to the
      * role's grant-delta. Reserved to administrators (manage-roles), only for grantable permissions of the
-     * actor's realm, and never on a master/wildcard tier (those pass everything — a delta would be inert).
+     * actor's realm, for a role that exists, and never on a master/wildcard tier (those pass everything — a delta
+     * would be inert).
      */
     public void grantToRole(RunwayUserDetails actor, String tenancyId, String roleName, Permission permission) {
         inScope(tenancyId, () -> {
             requireManageRoles(actor, tenancyId);
-            requireDeltaTarget(actor, roleName, permission);
+            requireDeltaTarget(actor, tenancyId, roleName, permission);
             boolean held = heldWithoutDeltas(actor.realm(), tenancyId, roleName, permission);
             updateGrants(actor.realm(), tenancyId, file -> held
                     ? file.withoutRoleRevoke(roleName, permission.key())  // un-revoke a default or stored key
@@ -364,7 +371,7 @@ public class AuthorizationAdminService {
     public void revokeFromRole(RunwayUserDetails actor, String tenancyId, String roleName, Permission permission) {
         inScope(tenancyId, () -> {
             requireManageRoles(actor, tenancyId);
-            requireDeltaTarget(actor, roleName, permission);
+            requireDeltaTarget(actor, tenancyId, roleName, permission);
             boolean held = heldWithoutDeltas(actor.realm(), tenancyId, roleName, permission);
             updateGrants(actor.realm(), tenancyId, file -> held
                     ? file.withoutRoleGrant(roleName, permission.key())
@@ -383,7 +390,8 @@ public class AuthorizationAdminService {
                 || graph(realm, tenancyId).ownPermissionKeys(roleName).contains(permission.key());
     }
 
-    private void requireDeltaTarget(RunwayUserDetails actor, String roleName, Permission permission) {
+    private void requireDeltaTarget(RunwayUserDetails actor, String tenancyId, String roleName,
+                                    Permission permission) {
         if (actor.realm() != permission.realm()) {
             throw new IllegalArgumentException("realm mismatch: actor is " + actor.realm()
                     + ", permission is " + permission.realm());
@@ -394,6 +402,10 @@ public class AuthorizationAdminService {
         }
         if (ReservedRoles.isMaster(roleName) || ReservedRoles.isWildcard(roleName)) {
             throw new IllegalArgumentException("'" + roleName + "' is an admin tier — deltas on it are inert");
+        }
+        // A delta for a name that is no role would show nowhere, and a role created later under it would start with it.
+        if (!nameInUse(actor.realm(), tenancyId, roleName)) {
+            throw new IllegalArgumentException("no such role: " + roleName);
         }
     }
 

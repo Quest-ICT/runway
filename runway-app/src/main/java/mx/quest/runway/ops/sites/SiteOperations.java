@@ -1,6 +1,7 @@
 package mx.quest.runway.ops.sites;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -8,6 +9,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.bandwidth.BandwidthService;
 import mx.quest.runway.bandwidth.SiteBandwidthQuotas;
@@ -190,11 +193,14 @@ public class SiteOperations {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.MANAGE_TENANCIES);
         Site site = existing(siteId);
-        SiteConfigInput.Valid config = config(
-                in.name().set() ? in.name().value() : site.name(),
-                in.defaultLocale().set() ? in.defaultLocale().value() : site.defaultLocale().toLanguageTag(),
+        // A field the change does not name comes from the record it is applied to: read here for the checks and a dry
+        // run, read again under the site's lock when it is saved.
+        Function<Site, SiteConfigInput.Valid> merged = stored -> config(
+                in.name().set() ? in.name().value() : stored.name(),
+                in.defaultLocale().set() ? in.defaultLocale().value() : stored.defaultLocale().toLanguageTag(),
                 in.locales().set() ? in.locales().value()
-                        : site.locales().stream().map(Locale::toLanguageTag).toList());
+                        : stored.locales().stream().map(Locale::toLanguageTag).toList());
+        SiteConfigInput.Valid config = merged.apply(site);
         Long quota = in.bandwidthQuotaBytes().set() ? nonNegative(in.bandwidthQuotaBytes().value(),
                 "bandwidthQuotaBytes") : null;
         Long storage = in.storageCeilingBytes().set() ? nonNegative(in.storageCeilingBytes().value(),
@@ -203,15 +209,20 @@ public class SiteOperations {
             throw new OperationException(Kind.CONFLICT, "site.quota-host-set", "The server's configuration sets this "
                     + "site's bandwidth cap, so it cannot be changed here.", "bandwidthQuotaBytes", Map.of());
         }
-        SearchEngines searchEngines = in.searchEngines() == null || !in.searchEngines().set() ? site.searchEngines()
-                : SiteSearchEngineOperations.parse(in.searchEngines().value());
+        boolean setsSearchEngines = in.searchEngines() != null && in.searchEngines().set();
+        SearchEngines searchEngines = setsSearchEngines
+                ? SiteSearchEngineOperations.parse(in.searchEngines().value()) : site.searchEngines();
         if (!mode.applies()) {
             return view(site.withConfig(config.name(), config.defaultLocale(), config.locales())
                     .withSearchEngines(searchEngines), platform.get().defaultSite().orElse(null));
         }
-        lifecycle.updateConfig(site.id(), config.name(), config.defaultLocale(), config.locales());
-        if (searchEngines != site.searchEngines()) {
-            lifecycle.updateSearchEngines(site.id(), searchEngines);
+        if (in.name().set() || in.defaultLocale().set() || in.locales().set()) {
+            lifecycle.updateConfig(site.id(), stored -> {
+                SiteConfigInput.Valid now = merged.apply(stored);
+                return new SiteLifecycleService.Config(now.name(), now.defaultLocale(), now.locales());
+            });
+        }
+        if (setsSearchEngines && lifecycle.changeSearchEngines(site.id(), searchEngines).changed()) {
             activity.record(caller.auditActor(), SiteSearchEngineOperations.AUDIT,
                     caller.withAuditDetail(site.id() + " (" + searchEngines.key() + ")"));
         }
@@ -245,9 +256,10 @@ public class SiteOperations {
                         site.id() + " (" + (quota == null ? "default" : quota + " bytes") + ")"));
             }
         }
+        SiteView updated = reread(site.id());
         activity.record(caller.auditActor(), "site.updated", caller.withAuditDetail(site.id() + " ("
-                + String.join(",", config.locales().stream().map(Locale::toLanguageTag).toList()) + ")"));
-        return reread(site.id());
+                + String.join(",", updated.locales()) + ")"));
+        return updated;
     }
 
     /**
@@ -279,6 +291,10 @@ public class SiteOperations {
      * Sets a site's hosts and, when {@code baseUrl} is set, its base URL (blank or {@code null}: derived from the
      * first host). A host another site already has is refused ({@code site.host-taken}, with the hosts in
      * {@code hosts}). Needs {@code MANAGE_SITE_HOSTS}; the default site's also {@code MANAGE_TENANCIES}.
+     *
+     * <p>So does a change of where the site's own links point ({@code site.link-origin}): its base URL or, when it has
+     * none, its first host. The site's "Forgot your password?" mails link there, so whoever chooses it can receive the
+     * reset tokens of the site's superadmins and users.
      */
     public SiteView setHosts(Caller caller, String siteId, List<String> hosts, Patch<String> baseUrl, Mode mode) {
         guard.requirePlatform(caller);
@@ -297,21 +313,23 @@ public class SiteOperations {
                         Map.of());
             }
         }
+        BiConsumer<Site, Site> originCheck = (before, after) -> LinkOrigin.require(guard, caller, before, after, false);
         if (!mode.applies()) {
-            Site would = site.withHosts(normalized);
-            return view(baseUrl.set() ? would.withBaseUrl(base) : would, platform.get().defaultSite().orElse(null));
+            Site would = baseUrl.set() ? site.withHosts(normalized).withBaseUrl(base) : site.withHosts(normalized);
+            originCheck.accept(site, would);
+            return view(would, platform.get().defaultSite().orElse(null));
         }
         try {
-            if (baseUrl.set()) {
-                lifecycle.updateHosts(site.id(), normalized, baseUrl.value());
-            } else {
-                lifecycle.updateHosts(site.id(), normalized);
-            }
+            lifecycle.updateHosts(site.id(), normalized, baseUrl.set(), baseUrl.set() ? baseUrl.value() : null,
+                    originCheck);
         } catch (IllegalArgumentException raced) {
             throw new OperationException(Kind.CONFLICT, "site.host-taken", raced.getMessage(), "hosts", Map.of());
         }
-        activity.record(caller.auditActor(), "site.hosts-updated", caller.withAuditDetail(site.id()));
-        return reread(site.id());
+        SiteView updated = reread(site.id());
+        activity.record(caller.auditActor(), "site.hosts-updated", caller.withAuditDetail(site.id() + " hosts="
+                + String.join(",", updated.hosts()) + " baseUrl=" + (updated.baseUrl() == null ? "-"
+                : updated.baseUrl())));
+        return updated;
     }
 
     // ---- lifecycle -----------------------------------------------------------------------------------------
@@ -351,7 +369,15 @@ public class SiteOperations {
     public SiteView delete(Caller caller, String siteId, Mode mode) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.MANAGE_TENANCIES);
-        SiteView before = view(existing(siteId), platform.get().defaultSite().orElse(null));
+        SiteView before;
+        try {
+            before = view(existing(siteId), platform.get().defaultSite().orElse(null));
+        } catch (OperationException refused) {
+            if (!UNREADABLE.equals(refused.code())) {
+                throw refused;
+            }
+            before = SiteView.unreadable(siteId); // deleting it is one way out, so it must not need the record
+        }
         if (mode.applies()) {
             if (!lifecycle.delete(before.id())) {
                 throw notFound(before.id());
@@ -381,7 +407,8 @@ public class SiteOperations {
 
     /**
      * Makes {@code siteId} the default site, which answers every host no site claims; {@code null} clears it (such
-     * hosts then get 404). Needs {@code CONFIGURE_PLATFORM}.
+     * hosts then get 404). Needs {@code CONFIGURE_PLATFORM}, and {@code MANAGE_TENANCIES} to change it
+     * ({@link LinkOrigin#requireDefaultSite}).
      *
      * @return the default site's id after the change, or {@code null}
      */
@@ -389,6 +416,7 @@ public class SiteOperations {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.CONFIGURE_PLATFORM);
         String target = siteId == null || siteId.isBlank() ? null : existing(siteId).id();
+        LinkOrigin.requireDefaultSite(guard, caller, platform.get().defaultSite().orElse(null), target);
         if (!mode.applies()) {
             return target;
         }
@@ -400,6 +428,7 @@ public class SiteOperations {
                 vanished.set(true);
                 return current;
             }
+            LinkOrigin.requireDefaultSite(guard, caller, current.defaultSite().orElse(null), target);
             return current.withDefaultSiteId(target);
         });
         if (vanished.get()) {
@@ -440,7 +469,8 @@ public class SiteOperations {
 
     /**
      * Installs a bundled demo as an ordinary site with its superadmin. A site with the demo's id already present is
-     * refused ({@code site.exists}). Needs {@code CREATE_SITES} and {@code SET_CREDENTIALS}.
+     * refused ({@code site.exists}). Needs {@code CREATE_SITES} and {@code SET_CREDENTIALS}, and
+     * {@code MANAGE_TENANCIES} when it becomes the default site ({@link LinkOrigin#requireDefaultSite}).
      *
      * @param demoId      the demo
      * @param hosts       the hosts to install it with; empty for the demo's own
@@ -458,6 +488,9 @@ public class SiteOperations {
         if (sites.exists(demo.id())) {
             throw new OperationException(Kind.CONFLICT, "site.exists", "A site '" + demo.id() + "' already exists.",
                     "demoId", Map.of());
+        }
+        if (makeDefault || demo.defaultSite()) {
+            LinkOrigin.requireDefaultSite(guard, caller, platform.get().defaultSite().orElse(null), demo.id());
         }
         List<String> chosen = hosts == null || hosts.isEmpty() ? demo.hostList() : hosts;
         List<String> normalized = checkedHosts(demo.id(), chosen);
@@ -508,7 +541,8 @@ public class SiteOperations {
                     String baseUrl,
             @Schema(description = "Its default language tag.") String defaultLocale,
             @Schema(description = "Its available language tags, the default first.") List<String> locales,
-            @Schema(description = "`ACTIVE` or `SUSPENDED`.") String status,
+            @Schema(description = "`ACTIVE` or `SUSPENDED`; `UNREADABLE` only in the answer to deleting a site whose "
+                    + "record cannot be read, with the other fields empty.") String status,
             @Schema(description = "Its manager switched maintenance mode on.") boolean maintenance,
             @Schema(description = "The usernames of its superadmins.") List<String> superadmins,
             @Schema(description = "Its login CAPTCHA is switched on.") boolean captcha,
@@ -518,6 +552,11 @@ public class SiteOperations {
             @Schema(description = "`visible` (search engines may index it) or `hidden` (every response asks them not "
                     + "to, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key answer 404).")
                     String searchEngines) {
+
+        static SiteView unreadable(String id) {
+            return new SiteView(id, id, List.of(), null, "", List.of(), "UNREADABLE", false, List.of(), false, null, null,
+                    false, "");
+        }
 
         SiteView withCaptcha(boolean on) {
             return new SiteView(id, name, hosts, baseUrl, defaultLocale, locales, status, maintenance, superadmins,
@@ -565,8 +604,17 @@ public class SiteOperations {
         if (siteId == null || !PathSafety.isSafeId(siteId)) {
             throw notFound(siteId);
         }
-        return sites.find(siteId).orElseThrow(() -> notFound(siteId));
+        try {
+            return sites.find(siteId).orElseThrow(() -> notFound(siteId));
+        } catch (UncheckedIOException unreadable) {
+            throw new OperationException(Kind.UNAVAILABLE, UNREADABLE, "The record of the site '" + siteId + "' "
+                    + "(site.yml) cannot be read, so the site is out of service. Repair the file on the server, restore "
+                    + "the site from a backup, or delete it. The server log has the reason.");
+        }
     }
+
+    /** The code for a site whose {@code site.yml} cannot be read. */
+    private static final String UNREADABLE = "site.unreadable";
 
     private static OperationException notFound(String siteId) {
         return new OperationException(Kind.NOT_FOUND, "site.not-found", "There is no site '" + siteId + "'.");

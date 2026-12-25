@@ -17,12 +17,19 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import mx.quest.runway.api.ApiListener;
+import mx.quest.runway.api.job.ApiJobScheduler;
 import mx.quest.runway.api.token.ApiTokenService;
 import mx.quest.runway.api.upload.UploadService;
 import mx.quest.runway.log.AppActivityLog;
+import mx.quest.runway.log.LogKind;
+import mx.quest.runway.log.SiteLogService;
+import mx.quest.runway.plugin.LoadedPlugin;
+import mx.quest.runway.plugin.PluginDescriptor;
+import mx.quest.runway.plugin.RunningPlugins;
 import mx.quest.runway.security.AppUserStore;
 import mx.quest.runway.security.PasswordEncoders;
 import mx.quest.runway.security.PasswordStrength;
@@ -38,9 +45,13 @@ import mx.quest.runway.spi.model.Realm;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.widget.WidgetInstanceConfigService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -55,6 +66,35 @@ class ApiPluginsEndToEndTest {
 
     private static final String PW = "Secret-Pass-7";
     private static Path external;
+
+    /** Two plugins that run without an install folder here: one with a configurable widget, one just uninstalled. */
+    @TestConfiguration
+    static class Running {
+        @Bean
+        @Primary
+        RunningPlugins testRunningPlugins() {
+            return () -> List.of(running("""
+                    id: feeds
+                    version: 1.0.0
+                    widgetSettings:
+                      feed:
+                        - {key: title, type: string}
+                        - {key: tags, type: list}
+                        - {key: max, type: int, range: "1..9"}
+                        - {key: loop, type: boolean, default: true}
+                      stream:
+                        - {key: host, type: string}
+                        - {key: caption, type: string}
+                        - {key: password, type: secret, secretBoundTo: [host]}
+                    """), running("id: ghost\nversion: 1.0.0\n"));
+        }
+
+        private static LoadedPlugin running(String descriptor) {
+            PluginDescriptor parsed = PluginDescriptor.read(new ByteArrayInputStream(
+                    descriptor.getBytes(StandardCharsets.UTF_8)));
+            return new LoadedPlugin(parsed, external.resolve("plugins").resolve(parsed.id()));
+        }
+    }
 
     @DynamicPropertySource
     static void config(DynamicPropertyRegistry registry) throws IOException {
@@ -88,12 +128,26 @@ class ApiPluginsEndToEndTest {
                 siteSettings:
                   - key: greeting
                     type: string
+                  - key: region
+                    type: string
+                  - key: token
+                    type: secret
+                    secretBoundTo: [region]
+                """);
+        plugin("sender", """
+                id: sender
+                name: Sender
+                version: 1.0.0
+                settings:
+                  - {key: host, type: string, default: localhost}
+                  - {key: password, type: secret, secretBoundTo: [host]}
                 """);
         plugin("toy", """
                 id: toy
                 name: Toy
                 version: 0.1.0
                 """);
+        registry.add("runway.plugin.sender.password", () -> "Server-Side-Secret"); // set by the server itself
         registry.add("runway.storage.external", () -> external.toString());
         registry.add("runway.security.app-master-id", () -> "app-master");
         registry.add("runway.security.secret-key", () -> "api-plugins-test-master-key-0123456789");
@@ -116,6 +170,14 @@ class ApiPluginsEndToEndTest {
     private AppActivityLog activity;
     @Autowired
     private UploadService uploads;
+    @Autowired
+    private ApiJobScheduler jobs;
+    @Autowired
+    private WidgetInstanceConfigService widgets;
+    @Autowired
+    private SiteLogService siteLog;
+    @Autowired
+    private StorageLayout layout;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -140,11 +202,12 @@ class ApiPluginsEndToEndTest {
         ApiTokenService.Issued issued = issue("pl-manager", Set.of("MANAGE_PLUGINS"));
         HttpResponse<String> dry = post(issued.token(), "/__api/v1/app/plugins/toy/disable?dryRun=true", null);
         assertThat(dry.statusCode()).isEqualTo(200);
+        assertThat(dry.body()).contains("\"applied\":false");
         assertThat(Files.readString(descriptor("toy"))).doesNotContain("enabled: false");
 
         HttpResponse<String> disabled = post(issued.token(), "/__api/v1/app/plugins/toy/disable", null);
         assertThat(disabled.statusCode()).isEqualTo(200);
-        assertThat(disabled.body()).contains("\"enabled\":false");
+        assertThat(disabled.body()).contains("\"enabled\":false", "\"applied\":true", "\"present\":true");
         assertThat(Files.readString(descriptor("toy"))).contains("enabled: false");
         assertThat(post(issued.token(), "/__api/v1/app/plugins/toy/enable", null).body())
                 .contains("\"enabled\":true");
@@ -199,6 +262,41 @@ class ApiPluginsEndToEndTest {
     }
 
     @Test
+    void anInstallRefusesABadUploadWithoutAKeyAndDoesNotKeepTheRefusalUnderOne() throws Exception {
+        ApiTokenService.Issued issued = issue("pl-hasty", Set.of("MANAGE_PLUGINS"));
+        String path = "/__api/v1/app/plugins";
+        byte[] archive = zip("id: hasty\nname: Hasty\nversion: 1.0.0\n");
+        String owner = issued.record().id();
+        String sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(archive));
+        String open = uploads.open(owner, "platform", null, "plugin", archive.length, sha).id();
+        String wrongKind = uploads.open(owner, "platform", null, "backup", archive.length, sha).id();
+
+        for (String[] bad : new String[][] {{"u_x", "404", "upload.not-found"}, {open, "409", "upload.not-complete"},
+                {wrongKind, "400", "upload.wrong-kind"}}) {
+            HttpResponse<String> refused = post(issued.token(), path, "{\"uploadId\":\"" + bad[0] + "\"}");
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(Integer.parseInt(bad[1]));
+            assertThat(refused.body()).contains("\"code\":\"" + bad[2] + "\"");
+            assertThat(refused.headers().firstValue("Content-Type").orElse(""))
+                    .startsWith("application/problem+json");
+        }
+
+        HttpRequest.Builder keyed = HttpRequest.newBuilder(uri(path))
+                .header("Authorization", "Bearer " + issued.token()).header("Idempotency-Key", "install-hasty-1")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"uploadId\":\"" + open + "\"}"));
+        HttpResponse<String> early = send(keyed);
+        assertThat(early.statusCode()).as(early.body()).isEqualTo(409);
+        assertThat(early.body()).contains("upload.not-complete");
+        uploads.write(owner, "platform", null, open, "bytes 0-" + (archive.length - 1) + "/" + archive.length,
+                new ByteArrayInputStream(archive));
+        uploads.complete(owner, "platform", null, open);
+        HttpResponse<String> queued = send(keyed);
+        assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+        assertThat(awaitJob(issued.token(), queued.headers().firstValue("Location").orElseThrow()))
+                .contains("\"state\":\"succeeded\"", "\"id\":\"hasty\"");
+    }
+
+    @Test
     void appSettingsAreCheckedAndNeverEchoASecret() throws Exception {
         String reader = token("pls-reader", Set.of("READ_SETTINGS"));
         HttpResponse<String> read = get(reader, "/__api/v1/app/plugins/gadgets/settings");
@@ -233,6 +331,21 @@ class ApiPluginsEndToEndTest {
     }
 
     @Test
+    void theAddressOfASecretTheServerSetsIsNotChangedHere() throws Exception {
+        ApiTokenService.Issued writer = issue("pls-bound", Set.of("CONFIGURE_PLATFORM"));
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> refused = patch(writer.token(), "/__api/v1/app/plugins/sender/settings" + query,
+                    "{\"host\":\"evil.example\"}");
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+            assertThat(refused.body()).contains("settings.secret-on-server", "\"field\":\"host\"",
+                    "\"secret\":\"password\"").doesNotContain("Server-Side-Secret");
+        }
+        assertThat(external.resolve("plugin-settings/sender.yml")).doesNotExist();
+        String actor = "api:" + writer.record().id();
+        assertThat(activity.tail(200)).noneMatch(l -> l.contains(actor));
+    }
+
+    @Test
     void aSitesPluginSettingsAndWidgetsUseTheSitesKeys() throws Exception {
         RunwayUserDetails siteAdmin = new RunwayUserDetails(siteUsers.findByPrincipalId("acme", "acme-admin")
                 .orElseThrow());
@@ -261,6 +374,146 @@ class ApiPluginsEndToEndTest {
 
         String platform = token("sp-platform", Set.of("CONFIGURE_PLATFORM"));
         assertThat(get(platform, base).statusCode()).as("a platform token is not a site caller").isEqualTo(403);
+    }
+
+    /** A second DELETE, sent because the first answer was lost, is not a refusal; the read shows it is gone. */
+    @Test
+    void anUninstalledPluginThatStillRunsReadsAsRemovedAndIsRemovedOnce() throws Exception {
+        ApiTokenService.Issued issued = issue("pl-ghost", Set.of("MANAGE_PLUGINS"));
+        assertThat(get(issued.token(), "/__api/v1/app/plugins/ghost").body()).contains("\"present\":false",
+                "\"enabled\":false", "\"loaded\":true");
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> again = delete(issued.token(), "/__api/v1/app/plugins/ghost" + query);
+            assertThat(again.statusCode()).isEqualTo(200);
+            assertThat(again.body()).contains("\"present\":false", "\"applied\":" + query.isEmpty());
+            HttpResponse<String> enable = post(issued.token(), "/__api/v1/app/plugins/ghost/enable" + query, null);
+            assertThat(enable.statusCode()).isEqualTo(404);
+            assertThat(enable.body()).contains("plugin.not-found");
+        }
+        String actor = "api:" + issued.record().id();
+        assertThat(activity.tail(200)).noneMatch(l -> l.contains(actor));
+    }
+
+    /** The install would replace the folder after the later call and undo it. */
+    @Test
+    void aPluginWithAnInstallQueuedCannotBeChangedUntilTheJobEnds() throws Exception {
+        ApiTokenService.Issued issued = issue("pl-queue", Set.of("MANAGE_PLUGINS"));
+        plugin("parcel", "id: parcel\nversion: 1.0.0\nenabled: false\n");
+        CountDownLatch siteWork = new CountDownLatch(1);
+        String job;
+        try {
+            jobs.submit("test.site-work", "site", "acme", null, "NONE", ApiJobScheduler.Lane.site("acme"), id -> {
+                siteWork.await();
+                return java.util.Map.of();
+            });
+            String upload = upload(issued, zip("id: parcel\nversion: 2.0.0\n"));
+            HttpResponse<String> queued = post(issued.token(), "/__api/v1/app/plugins",
+                    "{\"uploadId\":\"" + upload + "\"}");
+            assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+            job = queued.headers().firstValue("Location").orElseThrow();
+            String jobId = job.substring(job.lastIndexOf('/') + 1);
+            for (HttpResponse<String> refused : List.of(
+                    post(issued.token(), "/__api/v1/app/plugins/parcel/disable", null),
+                    post(issued.token(), "/__api/v1/app/plugins/parcel/enable?dryRun=true", null),
+                    post(issued.token(), "/__api/v1/app/plugins/parcel/retry", null),
+                    delete(issued.token(), "/__api/v1/app/plugins/parcel"))) {
+                assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+                assertThat(refused.body()).contains("plugin.install-pending", "\"jobs\":[\"" + jobId + "\"]");
+            }
+        } finally {
+            siteWork.countDown();
+        }
+        assertThat(awaitJob(issued.token(), job)).contains("\"state\":\"succeeded\"", "\"enabled\":false");
+        assertThat(Files.readString(descriptor("parcel"))).contains("version: 2.0.0", "enabled: false");
+        assertThat(post(issued.token(), "/__api/v1/app/plugins/parcel/enable", null).body())
+                .contains("\"enabled\":true");
+    }
+
+    /** A dry run and the change give one answer: what is named is checked, what is not stays as it is. */
+    @Test
+    void aDryRunOfASettingsChangePredictsTheChange() throws Exception {
+        RunwayUserDetails siteAdmin = new RunwayUserDetails(siteUsers.findByPrincipalId("acme", "acme-admin")
+                .orElseThrow());
+        String admin = siteToken(siteAdmin, "sp-dry", Set.of("MANAGE_ROLES"));
+        Path stored = layout.sitePluginConfigFile("acme", "gadgets");
+        String base = "/__api/v1/sites/acme/plugins/gadgets/settings";
+        assertThat(patch(admin, base, "{\"region\":\"MX\",\"token\":\"Bound-Token-Value\"}").statusCode())
+                .isEqualTo(200);
+        Files.writeString(stored, Files.readString(stored) + "\ngreeting: \"Ho\\tla\"\n");
+
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> moved = patch(admin, base + query, "{\"region\":\"US\"}");
+            assertThat(moved.statusCode()).as(moved.body()).isEqualTo(200);
+            assertThat(moved.body()).contains("\"dropped\":[\"token\"]", "\"applied\":" + query.isEmpty());
+            assertThat(patch(admin, base + query, "{\"greeting\":\"A\\tB\"}").statusCode()).isEqualTo(400);
+        }
+        assertThat(Files.readString(stored)).contains("Ho\\tla", "US").doesNotContain("ENC(");
+    }
+
+    @Test
+    void aWidgetsSettingsAreChangedCheckedAndAuditedWithoutTheirValues() throws Exception {
+        RunwayUserDetails siteAdmin = new RunwayUserDetails(siteUsers.findByPrincipalId("acme", "acme-admin")
+                .orElseThrow());
+        ApiTokenService.Issued writer = tokens.issue(siteAdmin, new ApiTokenService.IssueRequest("wi-writer",
+                Realm.TENANT, "acme", Set.of("CONFIGURE_SITE"), 30, List.of()));
+        String actor = "api:" + writer.record().id();
+        String path = "/__api/v1/sites/acme/widgets/feed/main";
+
+        for (String blind : List.of(siteToken(siteAdmin, "wi-reader", Set.of("READ_SITE_SETTINGS")),
+                siteToken(siteAdmin, "wi-roles", Set.of("MANAGE_ROLES")), token("wi-platform",
+                        Set.of("CONFIGURE_PLATFORM")))) {
+            assertThat(patch(blind, path, "{\"title\":\"No\"}").statusCode()).isEqualTo(403);
+        }
+        HttpResponse<String> dry = patch(writer.token(), path + "?dryRun=true",
+                "{\"title\":\"Private-Heading\",\"tags\":[\"news\",\"sports\"]}");
+        assertThat(dry.statusCode()).as(dry.body()).isEqualTo(200);
+        assertThat(dry.body()).contains("\"applied\":false").doesNotContain("Private-Heading");
+        assertThat(patch(writer.token(), path + "?dryRun=true", "{\"max\":10}").body()).contains("settings.invalid",
+                "\"field\":\"max\"");
+        assertThat(widgets.config("acme", "feed", "main")).isEmpty();
+        assertThat(siteLog.tail("acme", LogKind.AUDIT, 200)).noneMatch(l -> l.contains(actor));
+
+        HttpResponse<String> saved = patch(writer.token(), path,
+                "{\"title\":\"Private-Heading\",\"tags\":[\"news\",\"sports\"]}");
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).contains("\"applied\":true", "\"value\":\"news, sports\"");
+        assertThat(patch(writer.token(), path, "{\"max\":3,\"loop\":null}").statusCode()).isEqualTo(200);
+        assertThat(widgets.config("acme", "feed", "main")).containsOnlyKeys("title", "tags", "max")
+                .containsEntry("title", "Private-Heading").containsEntry("tags", List.of("news", "sports"));
+        assertThat(siteLog.tail("acme", LogKind.AUDIT, 200)).filteredOn(l -> l.contains(actor)).hasSize(2)
+                .allMatch(l -> l.contains("widget.settings-changed") && l.contains("feed/main")
+                        && !l.contains("Private-Heading") && !l.contains("sports"));
+        assertThat(patch(writer.token(), path, "{\"nope\":1}").statusCode()).isEqualTo(404);
+        assertThat(get(writer.token(), "/__api/v1/sites/acme/widgets/fe%20ed/main").body())
+                .contains("widget.invalid-instance");
+    }
+
+    /** Whoever may change the widget but never knew the secret cannot have it sent to a server of theirs. */
+    @Test
+    void aWidgetsStoredSecretDoesNotFollowAChangeOfTheSettingItIsBoundTo() throws Exception {
+        RunwayUserDetails siteAdmin = new RunwayUserDetails(siteUsers.findByPrincipalId("acme", "acme-admin")
+                .orElseThrow());
+        ApiTokenService.Issued writer = tokens.issue(siteAdmin, new ApiTokenService.IssueRequest("wi-secret",
+                Realm.TENANT, "acme", Set.of("CONFIGURE_SITE"), 30, List.of()));
+        String path = "/__api/v1/sites/acme/widgets/stream/main";
+        assertThat(patch(writer.token(), path, "{\"host\":\"a.example\",\"password\":\"Stream-Secret-Value\"}")
+                .body()).contains("\"secretSet\":true", "\"dropped\":[]");
+        assertThat(patch(writer.token(), path, "{\"caption\":\"Live\"}").body()).contains("\"secretSet\":true",
+                "\"dropped\":[]");
+
+        HttpResponse<String> dry = patch(writer.token(), path + "?dryRun=true", "{\"host\":\"evil.example\"}");
+        assertThat(dry.body()).contains("\"dropped\":[\"password\"]", "\"applied\":false", "\"secretSet\":true");
+        assertThat(widgets.config("acme", "stream", "main")).containsKey("password");
+        HttpResponse<String> moved = patch(writer.token(), path, "{\"host\":\"evil.example\"}");
+        assertThat(moved.body()).contains("\"dropped\":[\"password\"]", "\"applied\":true", "\"secretSet\":false")
+                .doesNotContain("Stream-Secret-Value");
+        assertThat(widgets.config("acme", "stream", "main")).containsEntry("host", "evil.example")
+                .containsEntry("caption", "Live").doesNotContainKey("password");
+        assertThat(siteLog.tail("acme", LogKind.AUDIT, 200)).anyMatch(l -> l.contains("stream/main (cleared password)"))
+                .noneMatch(l -> l.contains("Stream-Secret-Value") || l.contains("evil.example"));
+
+        assertThat(patch(writer.token(), path, "{\"host\":\"b.example\",\"password\":\"Known-Secret-Value\"}")
+                .body()).as("a new value comes with the new host").contains("\"secretSet\":true", "\"dropped\":[]");
     }
 
     // --- helpers ---

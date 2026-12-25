@@ -3,7 +3,11 @@ package mx.quest.runway.console;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.security.AccountStateFilter;
 import mx.quest.runway.security.LoginAttemptGate;
 import mx.quest.runway.security.RunwayUserDetails;
@@ -19,8 +23,8 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 
 /**
  * Shared self-service logic for the app and tenant Account screens: a user changes only their <b>own</b> password,
- * display name and recovery email. Kept realm-agnostic (the caller supplies the loaded self, the store's save and
- * the realm's {@link Checks}) so the two realms share one set of rules.
+ * display name and recovery email. Kept realm-agnostic (the caller supplies the loaded self, the store's
+ * update and the realm's {@link Checks}) so the two realms share one set of rules.
  *
  * <h2>The current-password check is limited</h2>
  * Changing the password or the recovery email needs the current password. Without a limit, a borrowed or stolen
@@ -84,8 +88,9 @@ final class AccountSupport {
 
     /**
      * Verifies {@code current} (limited, see the class comment), checks the new password is non-blank and matches
-     * its confirmation, then saves {@code self} with the new hash — surfacing every failure as a flash error (never a
-     * 500). Only the caller's own record is passed in, so this can never change another user.
+     * its confirmation, then gives the stored record the new hash — surfacing every failure as a flash error (never a
+     * 500). {@code update} reaches only the caller's own record, so this can never change another user. An account
+     * suspended, deleted or given another password while this ran is left as it is ({@link #ifUnchanged}).
      *
      * <p>After a successful save the <b>requesting</b> session is rebound to the new record
      * ({@link AccountStateFilter#rebindIfSelf}), so it stays signed in, while every other session of the account
@@ -95,7 +100,8 @@ final class AccountSupport {
      *         sign-in was dropped for too many wrong passwords
      */
     static String changePassword(User self, String current, String newPassword, String confirm, Checks checks,
-                                 Consumer<User> save, RedirectAttributes redirect, HttpServletRequest request) {
+                                 Function<UnaryOperator<User>, Optional<User>> update, RedirectAttributes redirect,
+                                 HttpServletRequest request) {
         String refused = verifyCurrent(self, current, "op.account.error.currentNeeded",
                 "Enter your current password.", checks, redirect, request);
         if (refused != null) {
@@ -111,9 +117,12 @@ final class AccountSupport {
                     "The new password and its confirmation do not match."));
             return back(checks);
         }
-        User updated = self.withPasswordHash(checks.encoder().encode(newPassword));
-        save.accept(updated);
-        AccountStateFilter.rebindIfSelf(request, updated);
+        String hash = checks.encoder().encode(newPassword); // before the update, which holds the store's lock
+        Optional<User> updated = ifUnchanged(self, update, stored -> stored.withPasswordHash(hash));
+        if (updated.isEmpty()) {
+            return changedMeanwhile(checks, redirect);
+        }
+        AccountStateFilter.rebindIfSelf(request, updated.get());
         redirect.addFlashAttribute("flash", message(checks, "op.account.passwordChanged",
                 "Your password has been changed. Any other session signed in as you has been signed out."));
         return back(checks);
@@ -131,26 +140,73 @@ final class AccountSupport {
      * @return the view to answer with, as for {@link #changePassword}
      */
     static String changeProfile(User self, String displayName, String email, String current, Checks checks,
-                                Consumer<User> save, RedirectAttributes redirect, HttpServletRequest request) {
-        User updated;
+                                Function<UnaryOperator<User>, Optional<User>> update, RedirectAttributes redirect,
+                                HttpServletRequest request) {
+        User wanted;
         try {
-            updated = ConsoleUserService.withProfile(self, displayName, email);
+            wanted = ConsoleUserService.withProfile(self, displayName, email);
         } catch (ConsoleUserService.UserEditException invalid) {
             redirect.addFlashAttribute("error", message(checks, "op.users.error." + invalid.code(),
                     invalid.getMessage()));
             return back(checks);
         }
-        if (!self.recoveryEmail().equals(updated.recoveryEmail())) {
+        boolean emailChanges = !self.recoveryEmail().equals(wanted.recoveryEmail());
+        if (emailChanges) {
             String refused = verifyCurrent(self, current, "op.account.profile.needsPassword",
                     "Enter your current password to change your recovery email.", checks, redirect, request);
             if (refused != null) {
                 return refused;
             }
         }
-        save.accept(updated);
-        AccountStateFilter.rebindIfSelf(request, updated);
+        // An address this form did not change is taken from the stored record: it may be newer than the form.
+        Optional<User> updated = ifUnchanged(self, update, stored -> stored.withProfile(wanted.displayName(),
+                emailChanges ? wanted.recoveryEmail() : stored.recoveryEmail()));
+        if (updated.isEmpty()) {
+            return changedMeanwhile(checks, redirect);
+        }
+        AccountStateFilter.rebindIfSelf(request, updated.get());
         redirect.addFlashAttribute("flash", message(checks, "op.account.profile.saved",
                 "Your profile has been saved."));
+        return back(checks);
+    }
+
+    /**
+     * Applies {@code change} to the account as stored now, provided it is still the one this request signed in as: it
+     * exists, is enabled and has the password that was just verified.
+     *
+     * @return the stored record, or empty when nothing was changed
+     */
+    private static Optional<User> ifUnchanged(User self, Function<UnaryOperator<User>, Optional<User>> update,
+                                              UnaryOperator<User> change) {
+        AtomicBoolean applied = new AtomicBoolean();
+        Optional<User> stored = update.apply(user -> {
+            if (!user.enabled() || !Objects.equals(user.passwordHash(), self.passwordHash())) {
+                return user;
+            }
+            applied.set(true);
+            return change.apply(user);
+        });
+        return applied.get() ? stored : Optional.empty();
+    }
+
+    /** {@code update} with {@code change}, running {@code record} once it changed the stored record. */
+    static Optional<User> journaled(Function<UnaryOperator<User>, Optional<User>> update, UnaryOperator<User> change,
+                                    Runnable record) {
+        AtomicBoolean changed = new AtomicBoolean();
+        Optional<User> stored = update.apply(user -> {
+            User next = change.apply(user);
+            changed.set(next != user); // the change returns the record itself when it refuses
+            return next;
+        });
+        if (changed.get()) {
+            record.run();
+        }
+        return stored;
+    }
+
+    private static String changedMeanwhile(Checks checks, RedirectAttributes redirect) {
+        redirect.addFlashAttribute("error", message(checks, "op.account.error.changedMeanwhile",
+                "Your account was changed by someone else at the same moment, so nothing was saved. Try again."));
         return back(checks);
     }
 

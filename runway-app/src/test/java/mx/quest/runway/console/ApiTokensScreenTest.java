@@ -98,7 +98,7 @@ class ApiTokensScreenTest {
     }
 
     @Test
-    void issuingShowsTheTokenOnceAndStoresOnlyItsHash() throws Exception {
+    void issuingRedirectsWithTheTokenAndStoresOnlyItsHash() throws Exception {
         MvcResult result = mvc.perform(post("/__app/api-tokens").session(app("root")).with(csrf())
                         .param("name", "screen-issued").param("days", "30").param("preset", "site-refresh"))
                 .andExpect(status().is3xxRedirection()).andExpect(redirectedUrl("/__app/api-tokens"))
@@ -110,10 +110,40 @@ class ApiTokensScreenTest {
                 .orElseThrow();
         assertThat(stored.permissions()).containsExactly("RESTORE_SITES", "VIEW_TENANCIES");
         assertThat(Files.readString(store_file())).doesNotContain(shown.token().substring(17));
+    }
 
-        String after = mvc.perform(get("/__app/api-tokens").session(app("root")))
-                .andReturn().getResponse().getContentAsString();
-        assertThat(after).contains("screen-issued").doesNotContain(shown.token());
+    @Test
+    void aPlatformTokenIsOnTheNextPageOnlyAndGoneFromTheOneAfter() throws Exception {
+        assertIssuedAndRotatedAreShownOnce(app("root"), "/__app/api-tokens", "seen-once", "VIEW_TENANCIES");
+    }
+
+    @Test
+    void aSiteTokenIsOnTheNextPageOnlyAndGoneFromTheOneAfter() throws Exception {
+        assertIssuedAndRotatedAreShownOnce(site("acmeadmin"), "/__admin/api-tokens", "seen-once-site", "EDIT_PAGES");
+    }
+
+    /** One session throughout, as in a browser: the flash travels in it, so only a second look can tell "once". */
+    private void assertIssuedAndRotatedAreShownOnce(MockHttpSession session, String path, String name, String key)
+            throws Exception {
+        assertShownOnce(session, path, name, mvc.perform(post(path).session(session).with(csrf()).param("name", name)
+                .param("permissions", key)).andExpect(redirectedUrl(path)).andReturn());
+        String id = store.all().stream().filter(t -> t.name().equals(name)).findFirst().orElseThrow().id();
+        assertShownOnce(session, path, name, mvc.perform(post(path + "/rotate").session(session).with(csrf())
+                .param("id", id)).andExpect(redirectedUrl(path)).andReturn());
+    }
+
+    private void assertShownOnce(MockHttpSession session, String path, String name, MvcResult result)
+            throws Exception {
+        String token = ((ApiTokensScreen.Shown) result.getFlashMap().get("issued")).token();
+        assertThat(page(session, path)).as("positive control: the page the redirect leads to shows it")
+                .contains(token);
+        assertThat(page(session, path)).as("a reload does not").contains(name).doesNotContain(token)
+                .doesNotContain(token.substring(17));
+    }
+
+    private String page(MockHttpSession session, String path) throws Exception {
+        return mvc.perform(get(path).session(session)).andExpect(status().isOk()).andReturn().getResponse()
+                .getContentAsString();
     }
 
     @Test

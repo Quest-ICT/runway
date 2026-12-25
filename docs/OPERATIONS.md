@@ -363,7 +363,7 @@ edge reject 429 198.51.100.4 GET /login reason=blocklist-auto ua=- (+142 suppres
 > clients' own request counts.
 
 **How long does an auto-block last, and does it survive a restart?** An auto-block (`reason=blocklist-auto`)
-is applied when one address breaches the rate limit `breach-threshold` times inside `window-seconds`
+is applied when one address (for IPv6, one `/64` network) breaches the rate limit `breach-threshold` times inside `window-seconds`
 (defaults: **60 breaches in 60 s**), and it lasts `block-seconds` — **default 900 s (15 minutes)**.
 
 **Auto-blocks are in-memory only and are cleared by a restart.** Only *manual* operator blocks are persisted
@@ -374,21 +374,18 @@ one too, and a genuinely abusive client re-earns its block within seconds.
 **Blocking an address by hand.** The **Block** form on `/__app/dos` (the superadmin, a wildcard admin, or an
 operator granted **Configure protection**) takes:
 
-- **IP or CIDR** — one address (`203.0.113.7`) or a range (`198.51.100.0/24`). Type it carefully: the form does not
-  check that it is a valid address or range.
-- **Seconds** — how long the block lasts; `900` (15 minutes) if left out. `0` or a negative number blocks
-  **indefinitely**, until you press *Unblock*.
+- **IP or CIDR** — one address (`203.0.113.7`) or a range (`198.51.100.0/24`), in any written form.
+- **Seconds** — how long the block lasts; `900` (15 minutes) if left out. `0` blocks **indefinitely**, until you
+  press *Unblock*.
 - **Reason** — free text shown in the list; blank records `manual`.
 
-The form refuses **your own current address**, typed exactly, and any address the protection allowlist exempts
-(loopback included); an allowlisted address is never blocked. It does **not** check whether a range contains your
-own address, and the block applies to the console too: a range that covers you locks you out of `/__app` until it
-ends, someone else unblocks it, or you remove it from `external/blocklist.yml` and restart. A blocked address gets
+The form refuses a malformed address, **your own current address** and any range that holds it, and any address the
+protection allowlist exempts (loopback included); an allowlisted address is never blocked. The block applies to the
+console too, so one that covers the network you will be on tomorrow locks you out from there until it ends, someone
+else unblocks it, or you remove it from `external/blocklist.yml` (applied within seconds). A blocked address gets
 `403` with no `Retry-After` (`blocklist-manual` for one address, `blocklist-cidr` for a range, in the table above).
-Manual blocks are written to `external/blocklist.yml` and survive a restart. A single address's block stops
-applying when its time runs out. **A range's block keeps applying after its time has run out** until the blocklist
-is next shown on `/__app/dos` (opening the screen removes every ended block, from the file too) or the server
-restarts. *Unblock* removes a block at once.
+Manual blocks are written to `external/blocklist.yml` and survive a restart. A block stops applying when its time runs
+out, and *Unblock* removes it at once. ADMINISTRATION §12 has every rule.
 
 **"Nothing is blocked" is not the same as "nothing was blocked."** An auto-block lasts fifteen minutes, so an
 operator investigating a slowdown from earlier in the day arrives to an empty blocklist — the evidence expires
@@ -614,6 +611,27 @@ Once that key is set, **only** the listed names work, so include every name you 
 you out, the file is the way back: correct or remove the key and restart. Behind a proxy, check it passes the
 visitor's host name on (Administration §7): Runway can only compare the name it receives. **Confirm:**
 `curl -s -o /dev/null -w '%{http_code}\n' -H 'Host: <name>' http://127.0.0.1:8080/app/login` prints `200`.
+
+### 4.10 A site is out of service: its `site.yml` cannot be read
+
+**Symptom.** One site's hosts answer with the default site or `404`, it is missing from **Sites** and **Backups**, and
+the other sites work. **Sites** shows *Out of service…* with its id, `GET /__api/v1/app/health` is `DEGRADED` and lists
+it under `unreadableSites`, and the server log has, once per reason:
+
+```
+Site 'acme' is out of service: its site.yml cannot be read. Repair the file or restore the site; it comes back by itself. …
+```
+
+**Cause.** `sites/<id>/site.yml` is not a site record: a hand edit with a misspelt `status`, no `name` or
+`defaultLocale`, broken YAML; or a file the service user cannot read.
+
+**Fix.** Correct the file (Administration §10 lists its keys); the end of the log line says what is wrong with it. The
+site is back within seconds of its next request, without a restart. Or restore the site from a backup through the admin
+API (`POST /__api/v1/app/sites/{id}/restore` with `routing: "archive"` and a token
+that also holds `MANAGE_TENANCIES`), or delete it with `DELETE
+/__api/v1/app/sites/{id}`, which removes its folder.
+
+---
 
 ## 5. Performance & tuning
 

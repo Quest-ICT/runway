@@ -24,14 +24,14 @@ import org.springframework.web.util.WebUtils;
 
 /**
  * Turns every exception an admin API handler lets out into a {@linkplain ApiProblem problem document}. Scoped to
- * the API's package, so the console's HTML error handling is untouched.
+ * the API's package and to controllers marked {@link AdminApi}, so the console's HTML error handling is untouched.
  *
  * <p>An {@link ApiException} carries its own status, code and detail. Spring's request-binding failures become
  * {@code 400}/{@code 405}/{@code 406}/{@code 415} with codes of their own. Anything else is a fault of the server:
  * {@code 500 internal.error}, with a fixed sentence for the client (an exception message can carry a path, a value
  * or plugin text, so it is never sent) and the full exception in the server log.
  */
-@RestControllerAdvice(basePackages = "mx.quest.runway.api")
+@RestControllerAdvice(basePackages = "mx.quest.runway.api", annotations = AdminApi.class)
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class ApiExceptionAdvice {
 
@@ -41,7 +41,12 @@ public class ApiExceptionAdvice {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiProblem> api(ApiException e, HttpServletRequest request) {
-        return respond(e.toProblem(RequestPaths.normalized(request)));
+        ResponseEntity<ApiProblem> answer = respond(e.toProblem(RequestPaths.normalized(request)));
+        if (e.retryAfterSeconds() <= 0) {
+            return answer;
+        }
+        return ResponseEntity.status(answer.getStatusCode()).headers(answer.getHeaders())
+                .header("Retry-After", Long.toString(e.retryAfterSeconds())).body(answer.getBody());
     }
 
     /** An operation's refusal: its kind decides the status, its code and message become the problem's. */
@@ -106,8 +111,8 @@ public class ApiExceptionAdvice {
         String path = RequestPaths.normalized(request);
         log.error("admin API {} {} failed", request.getMethod(), path, e);
         return respond(ApiProblem.of(HttpStatus.INTERNAL_SERVER_ERROR, "internal.error",
-                "The server failed to complete the request. The server log has the details; retrying with the "
-                        + "same Idempotency-Key is safe.", path));
+                "The server failed to complete the request. The server log has the details; retrying is safe with "
+                        + "the Idempotency-Key the request carried, if it carried one.", path));
     }
 
     private static ApiProblem field(HttpStatus status, String code, String detail, String field,

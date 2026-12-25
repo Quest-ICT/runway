@@ -44,6 +44,12 @@ class PluginContextInitializerTest {
         if (PluginFixture.compilerAvailable()) {
             PluginFixture.buildAlpha(external.resolve("plugins"));
         }
+        // A change of a plugin that the last stop cut between its two renames: both versions, none in place.
+        Path cut = new PluginFolders().open(external.resolve("plugins"), "cut-short");
+        for (String part : List.of("old", "new")) {
+            Files.writeString(Files.createDirectories(cut.resolve(part)).resolve("plugin.yml"),
+                    "id: cut-short\nversion: " + (part.equals("old") ? "1.0.0" : "2.0.0") + "\n");
+        }
         // app-level plugin settings (UI-owned, outside the install dir) become a property source
         Files.createDirectories(external.resolve("plugin-settings"));
         Files.writeString(external.resolve("plugin-settings").resolve("alpha.yml"),
@@ -85,6 +91,13 @@ class PluginContextInitializerTest {
     void theManagerReportsThePluginInstalled() {
         assumeTrue(PluginFixture.compilerAvailable(), "no in-JVM compiler (JRE-only) — skipping");
         assertTrue(pluginManager.installed().stream().anyMatch(p -> "alpha".equals(p.id())));
+    }
+
+    /** The start itself puts the version back, before it reads the plugins, so this very start loads it. */
+    @Test
+    void aPluginChangeTheLastStopCutIsUndoneBeforeThePluginsAreRead() {
+        assertEquals(List.of("1.0.0"), pluginManager.installed().stream().filter(p -> "cut-short".equals(p.id()))
+                .map(p -> p.descriptor().version()).toList());
     }
 
     @Test

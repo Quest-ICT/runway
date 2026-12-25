@@ -70,6 +70,7 @@ public class PluginContextInitializer implements ApplicationContextInitializer<C
         }
 
         Path root = pluginsRoot(env);
+        new PluginFolders().recover(root); // a plugin change the last stop cut in the middle
         java.util.Set<String> installedIds = PluginLoader.installedPluginIds(root);
         loadPluginSettings(context, Path.of(env.getProperty(EXTERNAL_PROPERTY, "external"), "plugin-settings"),
                 installedIds);

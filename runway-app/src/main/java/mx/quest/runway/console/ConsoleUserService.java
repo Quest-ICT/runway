@@ -98,18 +98,17 @@ public class ConsoleUserService {
      */
     public User updateAppUser(RunwayUserDetails actor, String principalId, String displayName, String email,
                               String tier) {
-        User target = appUsers.findByPrincipalId(principalId)
-                .orElseThrow(() -> new UserEditException("noSuchUser", "no such user"));
-        User updated = withProfile(target, displayName, email);
-        String newTier = blank(tier) ? null : tier.trim();
-        if (newTier != null && !target.hasRole(newTier)) {
-            if (isAppPin(principalId)) {
-                throw new UserEditException("pinnedTier", "the application superadmin's tier cannot be changed");
+        return appUsers.update(principalId, target -> { // the store re-checks the pin structurally
+            User updated = withProfile(target, displayName, email);
+            String newTier = blank(tier) ? null : tier.trim();
+            if (newTier != null && !target.hasRole(newTier)) {
+                if (isAppPin(principalId)) {
+                    throw new UserEditException("pinnedTier", "the application superadmin's tier cannot be changed");
+                }
+                updated = withTier(updated, newTier, APP_TIERS, actor, null);
             }
-            updated = withTier(updated, newTier, APP_TIERS, actor, null);
-        }
-        appUsers.save(updated); // the store re-checks the pin structurally
-        return updated;
+            return updated;
+        }).orElseThrow(ConsoleUserService::noSuchUser);
     }
 
     /**
@@ -119,15 +118,13 @@ public class ConsoleUserService {
      * @throws UserEditException on an unknown user, the pinned superadmin, or the actor's own account
      */
     public User setAppUserEnabled(RunwayUserDetails actor, String principalId, boolean enabled) {
-        User target = appUsers.findByPrincipalId(principalId)
-                .orElseThrow(() -> new UserEditException("noSuchUser", "no such user"));
+        appUsers.findByPrincipalId(principalId).orElseThrow(ConsoleUserService::noSuchUser);
         if (!enabled && isAppPin(principalId)) {
             throw new UserEditException("pinnedSuspend", "the application superadmin cannot be suspended");
         }
         requireNotSelf(actor, principalId, enabled);
-        User updated = target.withEnabled(enabled);
-        appUsers.save(updated);
-        return updated;
+        return appUsers.update(principalId, stored -> stored.withEnabled(enabled))
+                .orElseThrow(ConsoleUserService::noSuchUser);
     }
 
     // --- tenant realm -----------------------------------------------------------------------
@@ -141,14 +138,13 @@ public class ConsoleUserService {
      */
     public User updateSiteUser(RunwayUserDetails actor, String tenancyId, String principalId, String displayName,
                                String email, String tier) {
-        User target = siteUser(tenancyId, principalId);
-        User updated = withProfile(target, displayName, email);
-        String newTier = blank(tier) ? null : tier.trim();
-        if (newTier != null && !target.hasRole(newTier)) {
-            updated = withTier(updated, newTier, SITE_TIERS, actor, tenancyId);
-        }
-        siteUsers.save(tenancyId, updated);
-        return updated;
+        return siteUsers.update(tenancyId, principalId, stored -> {
+            User target = requireSiteUser(stored);
+            User updated = withProfile(target, displayName, email);
+            String newTier = blank(tier) ? null : tier.trim();
+            return newTier != null && !target.hasRole(newTier)
+                    ? withTier(updated, newTier, SITE_TIERS, actor, tenancyId) : updated;
+        }).orElseThrow(ConsoleUserService::noSuchUser);
     }
 
     /**
@@ -158,11 +154,11 @@ public class ConsoleUserService {
      * @throws UserEditException on an unknown user (in THIS tenancy) or the actor's own account
      */
     public User setSiteUserEnabled(RunwayUserDetails actor, String tenancyId, String principalId, boolean enabled) {
-        User target = siteUser(tenancyId, principalId);
+        requireSiteUser(siteUsers.findByPrincipalId(tenancyId, principalId)
+                .orElseThrow(ConsoleUserService::noSuchUser));
         requireNotSelf(actor, principalId, enabled);
-        User updated = target.withEnabled(enabled);
-        siteUsers.save(tenancyId, updated);
-        return updated;
+        return siteUsers.update(tenancyId, principalId, stored -> requireSiteUser(stored).withEnabled(enabled))
+                .orElseThrow(ConsoleUserService::noSuchUser);
     }
 
     // --- tenant superadmins (application-managed) --------------------------------------------
@@ -183,22 +179,22 @@ public class ConsoleUserService {
      * @throws UserEditException on an unknown superadmin, the pinned identity, or the actor's own identity
      */
     public User setTenantMasterEnabled(RunwayUserDetails actor, String principalId, boolean enabled) {
-        User target = masters.findByPrincipalId(principalId)
-                .orElseThrow(() -> new UserEditException("noSuchUser", "no such user"));
+        masters.findByPrincipalId(principalId).orElseThrow(ConsoleUserService::noSuchUser);
         if (!enabled && isAppPin(principalId)) {
             throw new UserEditException("pinnedSuspend", "the application superadmin cannot be suspended");
         }
         requireNotSelf(actor, principalId, enabled);
-        User updated = target.withEnabled(enabled);
-        masters.save(updated);
-        return updated;
+        return masters.update(principalId, stored -> stored.withEnabled(enabled))
+                .orElseThrow(ConsoleUserService::noSuchUser);
     }
 
     // --- shared -----------------------------------------------------------------------------
 
-    private User siteUser(String tenancyId, String principalId) {
-        User target = siteUsers.findByPrincipalId(tenancyId, principalId)
-                .orElseThrow(() -> new UserEditException("noSuchUser", "no such user"));
+    private static UserEditException noSuchUser() {
+        return new UserEditException("noSuchUser", "no such user");
+    }
+
+    private static User requireSiteUser(User target) {
         if (target.master() || target.hasRole(Roles.SUPERADMIN) || target.realm() != Realm.TENANT) {
             // Never in a well-formed users.yml (the tenant superadmin lives in the tenant-master store).
             throw new UserEditException("protected", "this account cannot be edited here");

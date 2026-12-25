@@ -4,6 +4,7 @@ import java.util.Arrays;
 import java.util.stream.Collectors;
 import mx.quest.runway.authz.AuthorizationService;
 import mx.quest.runway.authz.Permission;
+import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.spi.model.Realm;
 import org.springframework.stereotype.Component;
 
@@ -38,6 +39,15 @@ public class OperationGuard {
             case Caller.Person person -> authorization.mayAccess(person.user(), permission, tenancy);
             case Caller.Token token -> authorization.tokenMayAccess(token.principal(), permission, tenancy);
         };
+    }
+
+    /**
+     * Whether a platform caller may list the sites ({@code VIEW_TENANCIES} or {@code MANAGE_SITE_HOSTS}). A read that
+     * names sites as a detail of something else (the dashboard, the embed hosts) shows their ids only then, and a
+     * count to everyone: an id often names a customer or an unannounced site.
+     */
+    public boolean mayListSites(Caller caller) {
+        return may(caller, Permissions.VIEW_TENANCIES) || may(caller, Permissions.MANAGE_SITE_HOSTS);
     }
 
     /** Refuses unless {@code caller} holds at least one of {@code anyOf} in its own tenancy. */

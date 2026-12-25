@@ -1,5 +1,6 @@
 package mx.quest.protection;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -92,5 +93,43 @@ class SlidingWindowLoginGateTest {
             gate.recordFailure("ip"); // defaults() → maxAttempts 10
         }
         assertTrue(gate.isLocked("ip"), "defaults (10 attempts) still lock — never a no-op");
+    }
+
+    /** One client is counted as one, whatever its address looks like and whichever it picks inside its network. */
+    @Test
+    void failuresAreCountedPerClientNotPerWrittenAddress() {
+        long[] now = {1000};
+        SlidingWindowLoginGate gate = new SlidingWindowLoginGate(settings(3, 10, 60), () -> now[0]);
+        gate.recordFailure("[2001:db8:42:0:0:0:0:1]");
+        gate.recordFailure("2001:DB8:42::1");
+        gate.recordFailure("2001:db8:42::9999");
+        assertTrue(gate.isLocked("2001:db8:42:0:1::7"));
+        assertFalse(gate.isLocked("2001:db8:43::1"), "another network");
+        gate.recordSuccess("2001:db8:42::1");
+        assertFalse(gate.isLocked("[2001:db8:42:0:0:0:0:1]"));
+    }
+
+    /** What is remembered of one address is bounded, whatever thresholds reach the gate. */
+    @Test
+    void theFailuresOfOneAddressAreBounded() {
+        long[] now = {1000};
+        SlidingWindowLoginGate gate = new SlidingWindowLoginGate(
+                settings(Integer.MAX_VALUE, Integer.MAX_VALUE, 60), () -> now[0]);
+        for (int i = 0; i < 5_000; i++) {
+            now[0]++;
+            gate.recordFailure("203.0.113.7");
+        }
+        assertEquals(ProtectionSettings.MOST_ATTEMPTS, gate.remembered("203.0.113.7"));
+        assertTrue(gate.isLocked("203.0.113.7"), "and no threshold switches the lockout off");
+
+        SlidingWindowLoginGate strict = new SlidingWindowLoginGate(settings(3, 86_400, 1), () -> now[0]);
+        for (int i = 0; i < 50; i++) {
+            strict.recordFailure("203.0.113.7");
+        }
+        assertEquals(3, strict.remembered("203.0.113.7"));
+        now[0] += 2_000;
+        assertFalse(strict.isLocked("203.0.113.7"));
+        strict.recordFailure("203.0.113.7");
+        assertTrue(strict.isLocked("203.0.113.7"), "the failures still in the window count on after a lockout");
     }
 }

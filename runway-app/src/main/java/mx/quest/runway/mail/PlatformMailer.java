@@ -95,17 +95,26 @@ public class PlatformMailer {
         }
     }
 
-    /** Builds the MIME message from the platform relay settings. Package-visible for direct MIME-shape testing. */
-    MimeMessage build(PlatformSettings.Smtp smtp, String to, String subject, String body) throws MessagingException {
-        MimeMessage msg = new MimeMessage(session(smtp));
-        msg.setFrom(new InternetAddress(smtp.from()));
-        // One recipient: every mail the platform sends goes to one person, so a list ("a@x, b@y") or a group
-        // ("team: a@x, b@y;", one address that expands to several) is refused rather than sent to everyone on it.
+    /**
+     * The one address in {@code to}. Every mail the platform sends goes to one person, so a list ("a@x, b@y") or a
+     * group ("team: a@x, b@y;", one address that expands to several) is refused rather than sent to everyone on it.
+     *
+     * @throws MessagingException for a malformed address, a list or a group: what {@link #send} would throw, for a
+     *                            caller that checks without sending
+     */
+    public static InternetAddress recipient(String to) throws MessagingException {
         InternetAddress[] recipients = InternetAddress.parse(to, false);
         if (recipients.length != 1 || recipients[0].isGroup()) {
             throw new jakarta.mail.internet.AddressException("one recipient address, not a list or a group", to);
         }
-        msg.setRecipients(Message.RecipientType.TO, recipients);
+        return recipients[0];
+    }
+
+    /** Builds the MIME message from the platform relay settings. Package-visible for direct MIME-shape testing. */
+    MimeMessage build(PlatformSettings.Smtp smtp, String to, String subject, String body) throws MessagingException {
+        MimeMessage msg = new MimeMessage(session(smtp));
+        msg.setFrom(new InternetAddress(smtp.from()));
+        msg.setRecipient(Message.RecipientType.TO, recipient(to));
         msg.setSubject(subject, StandardCharsets.UTF_8.name());
         msg.setText(body, StandardCharsets.UTF_8.name());
         return msg;

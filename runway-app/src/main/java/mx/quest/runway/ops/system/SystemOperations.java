@@ -203,7 +203,7 @@ public class SystemOperations {
      * How the platform is: storage, the essential plugins, the role stores, and, for a caller holding
      * {@code VIEW_TENANCIES}, each site's health as its {@code /__health} probe reports it. The overall status is
      * {@code DOWN} when storage is unusable, {@code DEGRADED} when an essential plugin failed to load (public pages
-     * answer 503) or a site's role store is quarantined, else {@code UP}.
+     * answer 503), a site's role store is quarantined or a site's record cannot be read, else {@code UP}.
      */
     public Health health(Caller caller) {
         guard.requirePlatform(caller);
@@ -224,9 +224,14 @@ public class SystemOperations {
             }
             siteStates = List.copyOf(siteStates);
         }
-        String status = !storageUp ? "DOWN" : floorFailed || !quarantined.isEmpty() ? "DEGRADED" : "UP";
-        return new Health(status, info.nodeName(), new StorageState(storageUp, writable), !floorFailed, quarantined,
-                siteStates);
+        sites.findAll(); // looks at every record, so that the next line is about now
+        List<String> unreadable = List.copyOf(sites.unreadable());
+        String status = !storageUp ? "DOWN"
+                : floorFailed || !quarantined.isEmpty() || !unreadable.isEmpty() ? "DEGRADED" : "UP";
+        boolean named = guard.mayListSites(caller);
+        return new Health(status, info.nodeName(), new StorageState(storageUp, writable), !floorFailed,
+                named ? quarantined : List.of(), siteStates, quarantined.size(), named ? unreadable : List.of(),
+                unreadable.size());
     }
 
     /**
@@ -234,8 +239,12 @@ public class SystemOperations {
      * @param node              the node that answered
      * @param storage           the data directory's state
      * @param essentialPluginsOk every essential plugin loaded; when not, public pages answer 503
-     * @param quarantinedSites  sites whose role store failed its startup check (their site console answers 503)
+     * @param quarantinedSites  sites whose role store failed its startup check (their site console answers 503);
+     *                          empty for a caller who may not list sites
      * @param sites             each site's health, or {@code null} when the caller lacks {@code VIEW_TENANCIES}
+     * @param quarantinedSiteCount how many sites are quarantined, for every caller
+     * @param unreadableSites   sites whose {@code site.yml} cannot be read; empty for a caller who may not list sites
+     * @param unreadableSiteCount how many, for every caller
      */
     public record Health(
             @Schema(description = "`UP`, `DEGRADED` or `DOWN`.") String status,
@@ -243,10 +252,18 @@ public class SystemOperations {
             @Schema(description = "The data directory's state.") StorageState storage,
             @Schema(description = "Every essential plugin loaded; when not, public pages answer 503.")
                     boolean essentialPluginsOk,
-            @Schema(description = "Sites whose role store failed its startup check (their site console answers 503).")
-                    List<String> quarantinedSites,
+            @Schema(description = "Sites whose role store failed its startup check (their site console answers 503). "
+                    + "Empty for a caller without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`: see "
+                    + "`quarantinedSiteCount`.") List<String> quarantinedSites,
             @Schema(description = "Each site's health, or `null` when the caller lacks `VIEW_TENANCIES`.")
-                    List<SiteState> sites) {
+                    List<SiteState> sites,
+            @Schema(description = "How many sites are quarantined, for every caller.") int quarantinedSiteCount,
+            @Schema(description = "Sites whose record (`site.yml`) cannot be read: they are in no list, and their "
+                    + "hosts answer as if they were no site's, until the file is repaired, or the site restored or deleted. Empty for a caller without "
+                    + "`VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`: see `unreadableSiteCount`.")
+                    List<String> unreadableSites,
+            @Schema(description = "How many sites have a record that cannot be read, for every caller.")
+                    int unreadableSiteCount) {
     }
 
     /** The data directory: usable at all, and writable. */
@@ -278,7 +295,9 @@ public class SystemOperations {
 
     /**
      * The platform dashboard's counts and the plugin cards the caller may see. Needs {@code VIEW_APP_DASHBOARD}.
-     * A card is listed by plugin and fragment; its content is a console fragment, not data.
+     * A card is listed by plugin and fragment; its content is a console fragment, not data. How many sites are hidden
+     * from search engines is for everyone who may see the dashboard; which ones, only for a caller who may list sites
+     * ({@code VIEW_TENANCIES} or {@code MANAGE_SITE_HOSTS}), since those are often the unannounced ones.
      */
     public Dashboard dashboard(Caller caller) {
         guard.requirePlatform(caller);
@@ -287,7 +306,8 @@ public class SystemOperations {
                 .stream().map(card -> new CardRef(card.pluginId(), card.template(), card.order())).toList();
         List<Site> all = sites.findAll();
         List<String> hidden = all.stream().filter(Site::hiddenFromSearchEngines).map(Site::id).sorted().toList();
-        return new Dashboard(all.size(), appUsers.list().size(), running.installed().size(), visible, hidden);
+        return new Dashboard(all.size(), appUsers.list().size(), running.installed().size(), visible,
+                guard.mayListSites(caller) ? hidden : List.of(), hidden.size());
     }
 
     /**
@@ -295,7 +315,9 @@ public class SystemOperations {
      * @param appUsers how many platform users exist
      * @param plugins how many plugins run
      * @param cards   the plugin cards the caller may see, in display order
-     * @param hiddenFromSearchEngines the ids of the sites search engines are asked not to index, sorted
+     * @param hiddenFromSearchEngines the ids of the sites search engines are asked not to index, sorted; empty for a
+     *                                caller who may not list sites
+     * @param hiddenFromSearchEnginesCount how many sites search engines are asked not to index, for every caller
      */
     public record Dashboard(
             @Schema(description = "How many sites exist.") int sites,
@@ -303,8 +325,11 @@ public class SystemOperations {
             @Schema(description = "How many plugins run.") int plugins,
             @Schema(description = "The plugin cards the caller may see, in display order.") List<CardRef> cards,
             @Schema(description = "The ids of the sites hidden from search engines (search engines are asked not "
-                    + "to index them), sorted; empty when every site may be indexed.")
-                    List<String> hiddenFromSearchEngines) {
+                    + "to index them), sorted. Empty when every site may be indexed, and for a caller without "
+                    + "`VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`: `hiddenFromSearchEnginesCount` tells the two apart.")
+                    List<String> hiddenFromSearchEngines,
+            @Schema(description = "How many sites are hidden from search engines, whether or not their ids are shown.")
+                    int hiddenFromSearchEnginesCount) {
     }
 
     /**
@@ -365,7 +390,8 @@ public class SystemOperations {
      * Restarts the node that serves the call, to apply what only a start reads: plugin installs, upgrades and
      * removals, and kernel settings saved as pending. The context closes gracefully and the process exits with the
      * relaunch code, which the service manager (or the launcher's own loop) turns into a fresh start; without a
-     * supervisor the process simply stops. Running admin API jobs finish first, since shutdown never interrupts one.
+     * supervisor the process simply stops. Running admin API jobs finish first, since shutdown never interrupts one;
+     * queued ones do not start.
      *
      * <p>Applied, it writes {@value #RESTART_REQUESTED} to the platform activity log and returns at once: the exit
      * follows on a background thread a moment later, so the answer reaches the caller. A dry run checks the caller and

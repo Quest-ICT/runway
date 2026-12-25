@@ -13,6 +13,7 @@ import mx.quest.runway.api.ApiAccess;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.api.ApiProblem;
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import mx.quest.runway.api.idempotency.IdempotencyService;
 import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
@@ -28,7 +29,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * The platform settings of the admin API ({@code /__api/v1/app/settings}): an adapter over
@@ -124,7 +124,12 @@ public class ApiPlatformSettingsController {
     @Operation(summary = "Change the platform settings", description = "Changes the fields the body names; the "
             + "others keep their value. One atomic change, so a save made at the same moment elsewhere is not lost. "
             + "A stored mail secret follows its server: it is kept only while the settings that say where it is sent "
-            + "stay the same, and otherwise dropped and listed in `cleared`. Needs `CONFIGURE_PLATFORM`. Written to "
+            + "stay the same, and otherwise dropped and listed in `cleared`. Needs `CONFIGURE_PLATFORM`. Changing the "
+            + "mail account other than its password or client secret also needs `SET_CREDENTIALS`, since "
+            + "password-reset links travel through it: it cancels the links already sent, and the application "
+            + "superadmin's own account is mailed none until they confirm the new account in the console "
+            + "(`mailChangedBy` says who changed it). Changing `defaultSiteId` also needs `MANAGE_TENANCIES` "
+            + "(`site.link-origin`). Written to "
             + "the platform activity log as `platform.settings-changed`, with the names of the changed settings and "
             + "never a value. With `dryRun=true` it checks everything and reports `changed` without saving.",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
@@ -138,7 +143,7 @@ public class ApiPlatformSettingsController {
     @ApiResponse(responseCode = "409", description = "`settings.locked-by-host`: the server itself sets that "
             + "switch; `settings.no-secret-key`: a secret cannot be stored without `runway.security.secret-key`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    public PlatformSettingsOperations.Saved update(@RequestBody JsonNode body,
+    public PlatformSettingsOperations.Saved update(@RequestBody PatchBody body,
                                                    @Parameter(description = DRY_RUN) @RequestParam(required = false)
                                                    Boolean dryRun, Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, FIELDS);
@@ -186,7 +191,8 @@ public class ApiPlatformSettingsController {
     @Operation(summary = "Send a test message", description = "Sends a diagnostic message through the platform mail "
             + "account, to `to` or to the account's From address, and says whether the mail server accepted it. "
             + "Needs `CONFIGURE_PLATFORM`. Written to the platform activity log as `platform.test-email` with the "
-            + "recipient. With `dryRun=true` it checks that an account is configured and sends nothing.",
+            + "recipient. With `dryRun=true` it checks that an account is configured and that the "
+            + "recipient is one address, and sends nothing: only sending tells whether the mail server accepts it.",
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = false, content = @Content(
                     schema = @Schema(implementation = TestEmailDoc.class))))
     @ApiResponse(responseCode = "200", description = "Sent, or for a dry run, would be sent.", content = @Content(
@@ -198,16 +204,18 @@ public class ApiPlatformSettingsController {
             + "address first.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`mail.token-failed`: no OAuth2 token could be had; "
-            + "`mail.send-failed`: the mail server refused the message or could not be reached. The detail says why.",
+            + "`mail.send-failed`: the recipient is not one address, or the mail server refused the message or could "
+            + "not be reached. The detail says why.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    public ResponseEntity<?> testEmail(@RequestBody(required = false) JsonNode body,
+    public ResponseEntity<?> testEmail(@RequestBody(required = false) PatchBody body,
                                        @Parameter(description = DRY_RUN) @RequestParam(required = false)
                                        Boolean dryRun,
                                        @Parameter(description = KEY) @RequestHeader(name = "Idempotency-Key",
                                                required = false) String idempotencyKey,
                                        Authentication authentication, HttpServletRequest request) {
         Caller.Token caller = caller(authentication);
-        String to = body == null || body.isNull() ? null : JsonPatch.of(body, "to").text("to").or(null);
+        boolean sent = body != null && body.node() != null && !body.node().isNull();
+        String to = sent ? JsonPatch.of(body, "to").text("to").or(null) : null;
         Mode mode = Mode.of(dryRun);
         Map<String, Object> echo = new LinkedHashMap<>();
         echo.put("to", to);

@@ -43,7 +43,7 @@ public class LogLevelOperations {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.READ_SETTINGS, Permissions.CONFIGURE_PLATFORM);
         return levels.rows().stream().map(row -> new LevelView(row.name(), row.effective(), row.chosen(),
-                row.lockedBy())).toList();
+                row.lockedBy(), row.raisedTo())).toList();
     }
 
     /**
@@ -89,8 +89,8 @@ public class LogLevelOperations {
         }
         return levels.rows().stream().filter(row -> row.name().equals(checked.logger())).findFirst()
                 .map(row -> new LevelView(row.name(), row.effective(), mode.applies() ? row.chosen()
-                        : checked.level(), row.lockedBy()))
-                .orElse(new LevelView(checked.logger(), null, checked.level(), null));
+                        : checked.level(), row.lockedBy(), null)) // a level just checked is never below the floor
+                .orElse(new LevelView(checked.logger(), null, checked.level(), null, null));
     }
 
     private static String capitalized(String text) {
@@ -105,6 +105,10 @@ public class LogLevelOperations {
             @Schema(description = "The level chosen here, or `null` for Default. For a dry run, the level that would "
                     + "be chosen.") String chosen,
             @Schema(description = "Where the server itself sets it (then it cannot be changed here), or `null`.")
-            String lockedBy) {
+            String lockedBy,
+            @Schema(description = "The level applied in place of `chosen`, when the stored level would silence a log "
+                    + "that must keep writing (one kept from an earlier release, or written into the settings file): "
+                    + "set the logger again, or return it to Default. Otherwise `null`.", nullable = true)
+            String raisedTo) {
     }
 }

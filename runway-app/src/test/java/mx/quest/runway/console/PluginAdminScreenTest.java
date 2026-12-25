@@ -92,6 +92,8 @@ class PluginAdminScreenTest {
 
     @Autowired
     private WebApplicationContext context;
+    @Autowired
+    private mx.quest.runway.ops.plugins.PluginOperations pluginOps;
 
     private MockMvc mvc;
 
@@ -158,6 +160,76 @@ class PluginAdminScreenTest {
         mvc.perform(multipart("/__app/plugins/upload").file(file).session(sessionFor("admin")).with(csrf()))
                 .andExpect(status().is3xxRedirection());
         assertTrue(Files.exists(external.resolve("plugins/fresh/plugin.yml")), "the uploaded plugin was installed");
+    }
+
+    /** Disabling, like uninstalling, asks first, and says which plugins it would block. */
+    @Test
+    void disableAndUninstallAskFirstAndNameTheDependents() throws Exception {
+        plugin("base", "id: base\nversion: 1.0.0\n");
+        plugin("needs-base", "id: needs-base\nversion: 1.0.0\nrequires: [base]\n");
+        String html = mvc.perform(get("/__app/plugins").session(sessionFor("admin")))
+                .andReturn().getResponse().getContentAsString();
+        assertTrue(html.contains("data-confirm=\"Warning — base is required by needs-base, which will be blocked from "
+                + "the next restart. Disable it anyway?\""), "disable names the dependents");
+        assertTrue(html.contains("which will be blocked from the next restart. Uninstall it anyway?\""));
+        assertTrue(html.contains("data-confirm=\"Disable needs-base?\""));
+        assertTrue(html.contains("data-confirm=\"Uninstall needs-base?\""));
+    }
+
+    /** A folder the server may not write is an error on the screen, not an error page, and nothing half done. */
+    @Test
+    void aFolderTheServerCannotWriteIsAnErrorOnTheScreen() throws Exception {
+        plugin("locked", "id: locked\nversion: 1.0.0\n");
+        Path folder = external.resolve("plugins/locked");
+        org.junit.jupiter.api.Assumptions.assumeTrue(folder.toFile().setWritable(false) && !Files.isWritable(folder),
+                "needs a user the permissions bind");
+        try {
+            MockHttpSession master = sessionFor("admin");
+            for (String action : List.of("disable", "uninstall")) {
+                String error = (String) mvc.perform(post("/__app/plugins/locked/" + action).session(master)
+                                .with(csrf()))
+                        .andExpect(status().is3xxRedirection()).andReturn().getFlashMap().get("error");
+                assertTrue(error != null && error.contains("could not write its plugin files")
+                        && error.contains("permission denied"), action + ": " + error);
+            }
+            assertEquals("id: locked\nversion: 1.0.0\n", Files.readString(folder.resolve("plugin.yml")));
+        } finally {
+            folder.toFile().setWritable(true);
+        }
+    }
+
+    @Test
+    void anUpgradeOfADisabledPluginSaysItIsStillDisabled() throws Exception {
+        plugin("parked", "id: parked\nversion: 1.0.0\nenabled: false\n");
+        MockMultipartFile file = new MockMultipartFile("file", "parked.zip", "application/zip",
+                zip("plugin.yml", "id: parked\nversion: 2.0.0\n"));
+        String flash = (String) mvc.perform(multipart("/__app/plugins/upload").file(file).session(sessionFor("admin"))
+                .with(csrf())).andReturn().getFlashMap().get("flash");
+        assertTrue(flash.contains("parked v2.0.0") && flash.contains("It is disabled"), flash);
+        assertTrue(Files.readString(external.resolve("plugins/parked/plugin.yml")).contains("enabled: false"));
+    }
+
+    @Test
+    void anUploadOfAPluginAnApiJobIsToInstallIsRefused() throws Exception {
+        plugin("awaited", "id: awaited\nversion: 1.0.0\n");
+        java.util.concurrent.atomic.AtomicBoolean pending = new java.util.concurrent.atomic.AtomicBoolean(true);
+        pluginOps.installQueued("awaited", "j_waiting", pending::get);
+        MockMultipartFile file = new MockMultipartFile("file", "awaited.zip", "application/zip",
+                zip("plugin.yml", "id: awaited\nversion: 2.0.0\n"));
+        var upload = multipart("/__app/plugins/upload").file(file).session(sessionFor("admin")).with(csrf());
+        String error = (String) mvc.perform(upload).andReturn().getFlashMap().get("error");
+        assertEquals("An install of 'awaited' requested through the admin API is queued or running (job j_waiting). "
+                + "Wait for it to end, then try again.", error);
+        Path descriptor = external.resolve("plugins/awaited/plugin.yml");
+        assertTrue(Files.readString(descriptor).contains("1.0.0"), "nothing was swapped");
+        pending.set(false);
+        mvc.perform(upload);
+        assertTrue(Files.readString(descriptor).contains("2.0.0"));
+    }
+
+    private static void plugin(String id, String descriptor) throws IOException {
+        Files.writeString(Files.createDirectories(external.resolve("plugins").resolve(id)).resolve("plugin.yml"),
+                descriptor);
     }
 
     /**

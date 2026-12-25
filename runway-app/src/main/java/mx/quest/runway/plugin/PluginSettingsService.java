@@ -3,6 +3,7 @@ package mx.quest.runway.plugin;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -19,6 +20,8 @@ import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.Yaml;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.stereotype.Service;
 
 /**
@@ -38,35 +41,50 @@ import org.springframework.stereotype.Service;
 public class PluginSettingsService {
 
     private static final Logger log = LoggerFactory.getLogger(PluginSettingsService.class);
-    private static final String PREFIX = "runway.plugin.";
 
     private final StorageLayout layout;
     private final SecretCipher cipher;
+    private final PluginServerValues server;
 
+    /** The form for a server that sets nothing itself (unit tests). */
     public PluginSettingsService(StorageLayout layout, SecretCipher cipher) {
+        this(layout, cipher, null);
+    }
+
+    @Autowired
+    public PluginSettingsService(StorageLayout layout, SecretCipher cipher, ConfigurableEnvironment environment) {
         this.layout = layout;
         this.cipher = cipher;
+        this.server = new PluginServerValues(environment);
     }
 
     // ---- read for the form ------------------------------------------------------------------------------
 
     /**
-     * The current value of every schema setting, for rendering the form. A <b>secret</b> is never echoed —
-     * {@link RenderedSetting#value()} is blank and {@link RenderedSetting#secretSet()} says whether one is
-     * stored (so the form shows "leave blank to keep"). Non-secret values come from the file, else the
-     * declared default.
+     * The value of every schema setting and where it comes from, for rendering the form: the one in force once a
+     * pending save applies. First what the server sets above the file (an environment variable), then the file, then
+     * what the server sets below it ({@code application.yml}), then the declared default. A <b>secret</b> is never
+     * echoed — {@link RenderedSetting#value()} is blank and {@link RenderedSetting#secretSet()} says whether there is
+     * one (so the form shows "leave blank to keep").
      */
     public List<RenderedSetting> render(String pluginId, List<PluginSettingDef> schema) {
         Map<String, String> stored = readSubtree(pluginId);
         List<RenderedSetting> out = new ArrayList<>(schema.size());
         for (PluginSettingDef def : schema) {
-            boolean secret = SettingType.of(def.type()) == SettingType.SECRET;
-            String storedValue = stored.get(def.key());
-            if (secret) {
-                out.add(new RenderedSetting(def, "", storedValue != null && !storedValue.isBlank()));
+            var above = server.above(pluginId, def);
+            String value = above.map(PluginServerValues.Value::text).orElse(stored.get(def.key()));
+            String source = above.map(PluginServerValues.Value::origin)
+                    .orElse(value != null ? RenderedSetting.SAVED : RenderedSetting.DEFAULT);
+            if (value == null) {
+                var below = server.below(pluginId, def);
+                value = below.map(PluginServerValues.Value::text).orElse(null);
+                source = below.map(PluginServerValues.Value::origin).orElse(source);
+            }
+            if (SettingType.of(def.type()) == SettingType.SECRET) {
+                out.add(new RenderedSetting(def, "", value != null && !value.isBlank(), source, above.isPresent()));
             } else {
-                String value = storedValue != null ? storedValue : asString(def.defaultValue());
-                out.add(new RenderedSetting(def, value == null ? "" : value, false));
+                String shown = value != null ? value : asString(def.defaultValue());
+                out.add(new RenderedSetting(def, shown == null ? "" : shown, false, source, above.isPresent()));
             }
         }
         return out;
@@ -87,18 +105,52 @@ public class PluginSettingsService {
      * @return the keys of the stored secrets this save removed because a bound setting changed (empty when none)
      */
     public List<String> save(String pluginId, List<PluginSettingDef> schema, Map<String, String> submitted) {
-        Map<String, String> existing = readSubtree(pluginId);
+        return change(pluginId, schema, SettingSubmission.form(submitted), true);
+    }
+
+    /**
+     * Applies {@code submission} as {@link #save} describes and, when {@code apply}, writes it. For a change that
+     * names its settings, every declared key it leaves out stays exactly as the file has it: a stored value is
+     * neither checked nor rewritten, and a key the file does not hold stays out of it (so a value set in
+     * {@code application.yml} keeps applying). A form shows that value, so a field that posts it back is untouched too;
+     * and it leaves alone a setting whose value the server sets above the file, which it shows locked. With
+     * {@code apply} false every check runs and nothing is written.
+     *
+     * @return the keys of the stored secrets the change removes, or would remove, because a bound setting changes
+     * @throws SettingValidationException naming the first refused value; nothing is written then
+     * @throws ServerSecretException      when the server itself sets a secret bound to a setting that would change
+     */
+    public List<String> change(String pluginId, List<PluginSettingDef> schema, SettingSubmission submission,
+                               boolean apply) {
+        Map<String, Object> existing = savedValues(layout, pluginId);
         Map<String, Object> resolved = new LinkedHashMap<>();
         boolean anySecret = false;
 
         for (PluginSettingDef def : schema) {
             SettingType type = SettingType.of(def.type());
-            String raw = submitted == null ? null : submitted.get(def.key());
+            String raw = submission.value(def.key());
+            Object stored = existing.get(def.key());
+            if (submission.form() && server.above(pluginId, def).isPresent()) {
+                if (stored != null) {
+                    resolved.put(def.key(), stored);
+                    anySecret |= type == SettingType.SECRET;
+                }
+                continue;
+            }
             if (type == SettingType.SECRET) {
-                String value = resolveSecret(def, raw, existing.get(def.key()));
+                // A blank field keeps what is stored (possibly nothing).
+                Object value = raw != null && !raw.isBlank() ? SiteSettingValues.encrypted(def, raw, cipher) : stored;
                 if (value != null) {
                     resolved.put(def.key(), value);
                     anySecret = true;
+                }
+                continue;
+            }
+            // On a form, what is shown while nothing is stored: application.yml's value, never the declared default.
+            Object shown = stored != null || !submission.form() ? stored : below(pluginId, def);
+            if (submission.keeps(def, shown)) {
+                if (stored != null) {
+                    resolved.put(def.key(), stored);
                 }
                 continue;
             }
@@ -109,8 +161,17 @@ public class PluginSettingsService {
                 resolved.put(def.key(), value);
             }
         }
-        List<String> dropped = SecretBindings.toDrop(schema, submitted, existing::get, resolved::get);
+        Map<String, Object> belowFile = new LinkedHashMap<>(); // what binds where the file holds nothing
+        schema.stream().filter(def -> SettingType.of(def.type()) != SettingType.SECRET)
+                .forEach(def -> belowFile.put(def.key(), below(pluginId, def)));
+        Function<String, Object> before = key -> existing.containsKey(key) ? existing.get(key) : belowFile.get(key);
+        Function<String, Object> after = key -> resolved.containsKey(key) ? resolved.get(key) : belowFile.get(key);
+        List<String> dropped = SecretBindings.toDrop(schema, submission.values(), before, after);
         dropped.forEach(resolved::remove);
+        requireServerSecretsStay(pluginId, schema, existing.keySet(), resolved.keySet(), before, after);
+        if (!apply) {
+            return dropped;
+        }
         writeFile(pluginId, resolved, anySecret); // owner-only even if a dropped secret was the only one: harmless
         if (!dropped.isEmpty()) {
             log.info("plugin '{}': removed the stored app-level secret(s) {} — a setting they are bound to changed "
@@ -120,16 +181,44 @@ public class PluginSettingsService {
         return dropped;
     }
 
-    /** Encrypts a non-blank secret; a blank field keeps the stored value; nothing stored stays absent. */
-    private String resolveSecret(PluginSettingDef def, String raw, String existing) {
-        if (raw != null && !raw.isBlank()) {
-            if (!cipher.isAvailable()) {
-                throw new SettingValidationException(def.key(),
-                        "cannot store a secret: no encryption key is configured (runway.security.secret-key)");
+    /**
+     * The {@link SecretBindings} rule for a secret the server itself sets, which a save cannot drop: a change that would
+     * have it used with other values of the settings it is bound to is refused. It is used when none is saved, or
+     * always when it is set above the file. Allowed are the values it is used with already, and those the server sets
+     * beside it (or the defaults, where it sets none), so a saved address can go back to the server's.
+     *
+     * @throws ServerSecretException naming the bound setting
+     */
+    private void requireServerSecretsStay(String pluginId, List<PluginSettingDef> schema, Set<String> savedBefore,
+                                          Set<String> savedAfter, Function<String, Object> before,
+                                          Function<String, Object> after) {
+        for (PluginSettingDef secret : schema) {
+            if (SettingType.of(secret.type()) != SettingType.SECRET || secret.secretBindings().isEmpty()) {
+                continue;
             }
-            return cipher.encrypt(raw);
+            var above = server.above(pluginId, secret).filter(value -> !value.text().isBlank());
+            var set = above.or(() -> server.below(pluginId, secret).filter(value -> !value.text().isBlank()));
+            if (set.isEmpty() || (above.isEmpty() && savedAfter.contains(secret.key()))) {
+                continue; // none, or the saved one is used
+            }
+            boolean usedBefore = above.isPresent() || !savedBefore.contains(secret.key());
+            for (PluginSettingDef bound : schema) {
+                if (!secret.secretBindings().contains(bound.key()) || bound.key().equals(secret.key())) {
+                    continue;
+                }
+                Object value = after.apply(bound.key());
+                String beside = server.above(pluginId, bound).map(PluginServerValues.Value::text)
+                        .orElse(below(pluginId, bound));
+                if (!(usedBefore && SecretBindings.sameEffect(bound, before.apply(bound.key()), value))
+                        && !SecretBindings.sameEffect(bound, beside, value)) {
+                    throw new ServerSecretException(bound.key(), secret.key(), set.get().origin(), above.isEmpty());
+                }
+            }
         }
-        return existing; // blank on resubmit → keep what's stored (possibly null)
+    }
+
+    private String below(String pluginId, PluginSettingDef def) {
+        return server.below(pluginId, def).map(PluginServerValues.Value::text).orElse(null);
     }
 
     // ---- drift ------------------------------------------------------------------------------------------
@@ -148,27 +237,53 @@ public class PluginSettingsService {
     }
 
     /**
-     * The schema keys whose saved file value differs from what the live application currently sees — the
-     * "saved, pending restart" set (and any key an external override masks). {@code liveValue} maps a full
-     * property key ({@code runway.plugin.<id>.<key>}) to the value the live {@code Environment} resolves, or
-     * {@code null}. Secrets are compared by their stored {@code ENC(...)} form, never decrypted.
+     * The schema keys that a restart gives another value: what the file holds now, or where it holds nothing what the
+     * server sets below it, against the same as of this start. A key the server sets above the file is never one, since
+     * no restart applies what is saved for it. Secrets are compared by their stored {@code ENC(...)} form, never
+     * decrypted.
      */
-    public List<String> pendingRestartKeys(String pluginId, List<PluginSettingDef> schema,
-                                           Function<String, String> liveValue) {
+    public List<String> pendingRestartKeys(String pluginId, List<PluginSettingDef> schema) {
         Map<String, String> stored = readSubtree(pluginId);
         List<String> pending = new ArrayList<>();
         for (PluginSettingDef def : schema) {
+            if (server.above(pluginId, def).isPresent()) {
+                continue;
+            }
             String saved = stored.get(def.key());
-            String live = liveValue.apply(PREFIX + pluginId + "." + def.key());
-            if (!java.util.Objects.equals(normalize(saved), normalize(live))) {
+            String running = server.atStart(pluginId, def).map(PluginServerValues.Value::text).orElse(null);
+            if (saved == null && running == null) {
+                continue;
+            }
+            String below = below(pluginId, def);
+            if (!sameValue(def, saved != null ? saved : below, running != null ? running : below)) {
                 pending.add(def.key());
             }
         }
         return List.copyOf(pending);
     }
 
-    private static String normalize(String value) {
-        return value == null || value.isBlank() ? null : value;
+    /** Whether two texts are the same value of {@code def}: YAML may spell a number or a list in two ways. */
+    private static boolean sameValue(PluginSettingDef def, String a, String b) {
+        boolean noA = a == null || a.isBlank();
+        boolean noB = b == null || b.isBlank();
+        if (noA || noB || a.equals(b)) {
+            return noA ? noB : !noB;
+        }
+        SettingType type = SettingType.of(def.type());
+        return switch (type) {
+            case LIST -> SettingType.items(a).equals(SettingType.items(b));
+            case BOOLEAN -> type.coerce(def, a).equals(type.coerce(def, b));
+            case INT, DECIMAL -> sameNumber(a, b);
+            default -> false;
+        };
+    }
+
+    private static boolean sameNumber(String a, String b) {
+        try {
+            return new BigDecimal(a.trim()).compareTo(new BigDecimal(b.trim())) == 0;
+        } catch (NumberFormatException notNumbers) {
+            return false;
+        }
     }
 
     // ---- file I/O (nested YAML under runway.plugin.<id>) ------------------------------------------------
@@ -186,8 +301,15 @@ public class PluginSettingsService {
      * @throws UncheckedIOException when the file exists but cannot be read
      * @throws RuntimeException      the YAML parser's own exception when the file is not valid YAML
      */
-    @SuppressWarnings("unchecked")
     public static Map<String, String> saved(StorageLayout layout, String pluginId) {
+        Map<String, String> text = new LinkedHashMap<>();
+        savedValues(layout, pluginId).forEach((key, value) -> text.put(key, asString(value)));
+        return text;
+    }
+
+    /** {@link #saved} with each value as the YAML file holds it (a number, a list), so it can be written back as is. */
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> savedValues(StorageLayout layout, String pluginId) {
         Path file = layout.pluginSettingsFile(pluginId); // traversal-safe
         if (!Files.isRegularFile(file)) {
             return Map.of();
@@ -204,7 +326,7 @@ public class PluginSettingsService {
         // The plugin id is a SINGLE map key under runway.plugin (never split on dots); the setting key below it
         // may itself be dotted and nests normally.
         Object subtree = navigate(root, List.of("runway", "plugin", pluginId));
-        Map<String, String> flat = new LinkedHashMap<>();
+        Map<String, Object> flat = new LinkedHashMap<>();
         if (subtree instanceof Map<?, ?> map) {
             flatten("", (Map<String, Object>) map, flat);
         }
@@ -258,14 +380,14 @@ public class PluginSettingsService {
     }
 
     @SuppressWarnings("unchecked")
-    private static void flatten(String prefix, Map<String, Object> node, Map<String, String> out) {
+    private static void flatten(String prefix, Map<String, Object> node, Map<String, Object> out) {
         for (Map.Entry<String, Object> entry : node.entrySet()) {
             String key = prefix.isEmpty() ? entry.getKey() : prefix + "." + entry.getKey();
             Object value = entry.getValue();
             if (value instanceof Map<?, ?> child) {
                 flatten(key, (Map<String, Object>) child, out);
             } else if (value != null) {
-                out.put(key, asString(value));
+                out.put(key, value);
             }
         }
     }
@@ -280,20 +402,39 @@ public class PluginSettingsService {
     }
 
     private static String asString(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof List<?> list) {
-            return String.join(", ", list.stream().map(String::valueOf).toList());
-        }
-        return String.valueOf(value);
+        return SettingSubmission.text(value);
     }
 
     private static void mkdirs(Path dir) throws IOException {
         Files.createDirectories(dir);
     }
 
-    /** One setting rendered for the form: its definition, current (non-secret) value, and secret-set flag. */
-    public record RenderedSetting(PluginSettingDef def, String value, boolean secretSet) {
+    /**
+     * One setting rendered for the form.
+     *
+     * @param def        its definition
+     * @param value      its value (blank for a secret)
+     * @param secretSet  whether a secret has a value
+     * @param source     where the value comes from: {@link #SAVED}, {@link #DEFAULT}, or, for one the server sets
+     *                   itself, where ({@code external/application.yml}, …); {@code null} when not told
+     * @param overridden whether the server's value wins over a saved one
+     */
+    public record RenderedSetting(PluginSettingDef def, String value, boolean secretSet, String source,
+                                  boolean overridden) {
+
+        /** The {@link #source} of a value saved on this form. */
+        public static final String SAVED = "saved";
+        /** The {@link #source} of the declared default. */
+        public static final String DEFAULT = "default";
+
+        /** A setting whose source is not told. */
+        public RenderedSetting(PluginSettingDef def, String value, boolean secretSet) {
+            this(def, value, secretSet, null, false);
+        }
+
+        /** Where the server itself sets the value, or {@code null} when it does not. */
+        public String onServer() {
+            return SAVED.equals(source) || DEFAULT.equals(source) ? null : source;
+        }
     }
 }

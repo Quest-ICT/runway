@@ -11,12 +11,16 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.stream.Stream;
 import mx.quest.runway.api.ApiListener;
 import mx.quest.runway.api.token.ApiTokenService;
 import mx.quest.runway.authz.Permission;
@@ -88,6 +92,8 @@ class ApiSiteUsersEndToEndTest {
     private PermissionCatalog catalog;
     @Autowired
     private PasswordEncoder passwords;
+    @Autowired
+    private StorageLayout layout;
     @MockitoSpyBean
     private SiteLogService siteLog;
 
@@ -142,6 +148,48 @@ class ApiSiteUsersEndToEndTest {
         assertThat(siteUsers.findByPrincipalId("acme", "acme-op").orElseThrow().recoveryEmail()).isEmpty();
         assertCode(send(token, "PATCH", "/__api/v1/sites/acme/users/acme-op", "{\"displayName\":\"O\"}"), 200,
                 "\"displayName\":\"O\"");
+    }
+
+    @Test
+    void aRefusalForTheMissingCredentialsKeyChangesNothing() throws Exception {
+        siteUsers.save("acme", new User("acme-still", "acmestill", passwords.encode(PW), "S", "", true, false,
+                Realm.TENANT, Set.of(Roles.OPERATOR), List.of()));
+        User before = siteUsers.findByPrincipalId("acme", "acme-still").orElseThrow();
+        String token = token("acme", "no-creds-still", "MANAGE_USERS");
+        assertCode(send(token, "POST", "/__api/v1/sites/acme/users/acme-still/reset-password",
+                "{\"password\":\"Pw-123456\"}"), 403, "SET_SITE_CREDENTIALS");
+        assertThat(siteUsers.findByPrincipalId("acme", "acme-still")).as("after the refused reset").contains(before);
+        assertCode(send(token, "PATCH", "/__api/v1/sites/acme/users/acme-still", "{\"email\":\"me@evil.test\"}"), 403,
+                "SET_SITE_CREDENTIALS");
+        assertThat(siteUsers.findByPrincipalId("acme", "acme-still")).as("after the refused address")
+                .contains(before);
+        assertCode(send(token, "POST", "/__api/v1/sites/acme/users",
+                "{\"username\":\"unborn\",\"password\":\"Pw-123456\",\"tier\":\"OPERATOR\"}"), 403,
+                "SET_SITE_CREDENTIALS");
+        assertThat(siteUsers.findByUsername("acme", "unborn")).isEmpty();
+    }
+
+    /** An unsalted digest of a request that carries a password would let whoever reads the folder guess it. */
+    @Test
+    void aKeyedPasswordResetLeavesNothingOnDiskDerivedFromThePassword() throws Exception {
+        siteUsers.save("acme", new User("acme-keyed", "acmekeyed", passwords.encode(PW), "K", "", true, false,
+                Realm.TENANT, Set.of(Roles.OPERATOR), List.of()));
+        String token = token("acme", "keyed-reset", "MANAGE_USERS", "SET_SITE_CREDENTIALS");
+        String path = "/__api/v1/sites/acme/users/acme-keyed/reset-password";
+        String body = "{\"password\":\"Pw-Guessable-1\"}";
+        HttpRequest keyed = HttpRequest.newBuilder(uri(path)).header("Authorization", "Bearer " + token)
+                .header("Idempotency-Key", "keyed-reset-1").header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        assertCode(client.send(keyed, HttpResponse.BodyHandlers.ofString()), 200, "acmekeyed");
+        assertThat(passwords.matches("Pw-Guessable-1", siteUsers.findByPrincipalId("acme", "acme-keyed").orElseThrow()
+                .passwordHash())).isTrue();
+
+        String stored = everyFileUnder(layout.external());
+        assertThat(stored).as("positive control: the record of this very request, its password masked")
+                .contains(sha256("{\"body\":{\"password\":\"***\"},\"mode\":\"APPLY\"}"));
+        assertThat(stored).doesNotContain("Pw-Guessable-1")
+                .doesNotContain(sha256("{\"body\":" + body + ",\"mode\":\"APPLY\"}"))
+                .doesNotContain(sha256(body)).doesNotContain(sha256("Pw-Guessable-1"));
     }
 
     @Test
@@ -292,6 +340,34 @@ class ApiSiteUsersEndToEndTest {
                 "\"roles\":[\"OPERATOR\"]");
     }
 
+    /** A change of a role reaches everyone who holds it, so it is refused while one of them is beyond the token. */
+    @Test
+    void aRoleIsChangedOnlyWhileEveryHolderIsWithinTheTokensReach() throws Exception {
+        String full = token("beta", "roles-wide", "MANAGE_ROLES", "VIEW_SITE_INSIGHTS", "MANAGE_USERS", "DELETE_USERS");
+        String narrow = token("beta", "roles-short", "MANAGE_ROLES", "VIEW_SITE_INSIGHTS");
+        String roles = "/__api/v1/sites/beta/roles";
+        assertCode(send(narrow, "POST", roles, "{\"name\":\"shared\"}"), 201, "shared");
+        assertCode(send(narrow, "PUT", roles + "/shared/permissions/VIEW_SITE_INSIGHTS", null), 200, "shared");
+        assertCode(send(full, "PUT", "/__api/v1/sites/beta/users/beta-op/roles/shared", null), 200, "shared");
+        assertCode(send(full, "PUT", "/__api/v1/sites/beta/users/beta-op/permissions/DELETE_USERS", null), 200,
+                "DELETE_USERS");
+        assertCode(send(narrow, "DELETE", roles + "/shared/permissions/VIEW_SITE_INSIGHTS", null), 403,
+                "role.beyond-authority");
+        assertCode(send(narrow, "DELETE", roles + "/shared?dryRun=true", null), 403, "role.beyond-authority");
+        assertCode(send(narrow, "PUT", roles + "/OPERATOR/permissions/VIEW_SITE_INSIGHTS", null), 403,
+                "role.beyond-authority");
+        assertCode(send(narrow, "POST", roles, "{\"name\":\"base\"}"), 201, "base");
+        assertCode(send(narrow, "PUT", roles + "/shared/inherits/base", null), 403, "role.beyond-authority");
+        assertCode(send(full, "PUT", roles + "/shared/inherits/base", null), 200, "base");
+        assertCode(send(narrow, "DELETE", roles + "/shared/inherits/base", null), 403, "role.beyond-authority");
+        assertCode(send(full, "DELETE", roles + "/shared/permissions/VIEW_SITE_INSIGHTS", null), 200, "shared");
+        assertCode(send(full, "DELETE", roles + "/shared", null), 200, "grantablePermissions");
+        assertCode(send(full, "DELETE", roles + "/base", null), 200, "grantablePermissions");
+        assertCode(send(full, "DELETE", "/__api/v1/sites/beta/users/beta-op/permissions/DELETE_USERS", null), 200,
+                "beta-op");
+        assertCode(send(full, "PUT", roles + "/ghost/permissions/VIEW_SITE_INSIGHTS", null), 422, "no such role");
+    }
+
     @Test
     void roleWritesNeedManageRolesAndARefusalChangesNothing() throws Exception {
         String full = token("acme", "roles-full", "MANAGE_ROLES", "VIEW_SITE_INSIGHTS", "MANAGE_USERS");
@@ -316,6 +392,21 @@ class ApiSiteUsersEndToEndTest {
     }
 
     // --- helpers ---
+
+    private static String everyFileUnder(Path folder) throws IOException {
+        StringBuilder all = new StringBuilder();
+        try (Stream<Path> files = Files.walk(folder)) {
+            for (Path file : files.filter(Files::isRegularFile).toList()) {
+                all.append(Files.readString(file, StandardCharsets.ISO_8859_1)).append('\n');
+            }
+        }
+        return all.toString();
+    }
+
+    private static String sha256(String text) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(StandardCharsets.UTF_8)));
+    }
 
     private String token(String site, String name, String... keys) {
         RunwayUserDetails admin = new RunwayUserDetails(siteUsers.findByPrincipalId(site, site + "-admin")

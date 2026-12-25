@@ -116,6 +116,8 @@ class TenantBackupsScreenTest {
     private SiteResolver siteResolver;
     @Autowired
     private BackupService backups;
+    @Autowired
+    private mx.quest.runway.site.SiteStore sites;
     @MockitoSpyBean
     private SiteLogService siteLog;
     private MockMvc mvc;
@@ -238,6 +240,34 @@ class TenantBackupsScreenTest {
         mvc.perform(post("/__admin/backups/" + name + "/delete").session(admin).with(csrf()))
                 .andExpect(status().is3xxRedirection());
         verify(siteLog).auditNow("acme", "admin", "backup.deleted", name);
+    }
+
+    /** A hidden site's restore forms preselect keeping it hidden, and a restore that exposes it says so. */
+    @Test
+    void aHiddenSitesRestoreKeepsItHiddenUnlessChosenOtherwise() throws Exception {
+        MockHttpSession admin = sessionFor("admin");
+        String name = backups.create("acme"); // visible in the archive
+        sites.update("acme", site -> site.withSearchEngines(mx.quest.runway.site.SearchEngines.HIDDEN));
+        try {
+            String html = mvc.perform(get("/__admin/backups").session(admin)).andReturn().getResponse()
+                    .getContentAsString();
+            assertTrue(html.matches("(?s).*<option id=\"bk-search-keep\"[^>]*selected.*"), "the upload form");
+            assertTrue(html.matches("(?s).*<option class=\"o-keep\" value=\"keep\"[^>]*selected.*"), "each stored backup");
+            assertTrue(!html.matches("(?s).*value=\"from-backup\"[^>]*selected.*"));
+            mvc.perform(post("/__admin/backups/" + name + "/restore").session(admin).with(csrf())
+                            .param("searchEngines", "keep"))
+                    .andExpect(flash().attribute("flash", Matchers.containsString("is hidden from search engines")));
+            assertTrue(sites.find("acme").orElseThrow().hiddenFromSearchEngines());
+            verify(siteLog).auditNow("acme", "admin", "site.restored",
+                    name + " users=replace routing=keep searchEngines=keep");
+            mvc.perform(post("/__admin/backups/" + name + "/restore").session(admin).with(csrf())
+                            .param("searchEngines", "from-backup"))
+                    .andExpect(flash().attribute("flash", Matchers.containsString("visible to them again")));
+            assertTrue(!sites.find("acme").orElseThrow().hiddenFromSearchEngines());
+        } finally {
+            sites.update("acme", site -> site.withSearchEngines(mx.quest.runway.site.SearchEngines.VISIBLE));
+            backups.delete("acme", name);
+        }
     }
 
     /** A refused, failed or empty act writes nothing: the log says what happened, not what was tried. */

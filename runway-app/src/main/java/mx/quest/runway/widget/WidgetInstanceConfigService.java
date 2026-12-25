@@ -12,8 +12,10 @@ import java.util.Map;
 import mx.quest.runway.crypto.SecretCipher;
 import mx.quest.runway.plugin.PluginSettingDef;
 import mx.quest.runway.plugin.PluginSettingsService.RenderedSetting;
+import mx.quest.runway.plugin.SettingSubmission;
 import mx.quest.runway.plugin.SettingType;
 import mx.quest.runway.plugin.SettingValidationException;
+import mx.quest.runway.plugin.SiteSettingValues;
 import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.storage.AtomicFiles;
 import mx.quest.runway.storage.OwnerOnlyFiles;
@@ -111,11 +113,14 @@ public class WidgetInstanceConfigService {
         List<RenderedSetting> out = new ArrayList<>(schema.size());
         for (PluginSettingDef def : schema) {
             Object raw = stored.get(def.key());
+            String source = raw != null ? RenderedSetting.SAVED : RenderedSetting.DEFAULT;
             if (SettingType.of(def.type()) == SettingType.SECRET) {
-                out.add(new RenderedSetting(def, "", raw != null && !String.valueOf(raw).isBlank()));
+                out.add(new RenderedSetting(def, "", raw != null && !String.valueOf(raw).isBlank(), source, false));
             } else {
-                String value = raw != null ? String.valueOf(raw) : asString(def.defaultValue());
-                out.add(new RenderedSetting(def, value == null ? "" : value, false));
+                // A list joined with ", ", as the other settings forms show it: "[a, b]" would be split back into
+                // "[a" and "b]" by the next save.
+                String value = asString(raw != null ? raw : def.defaultValue());
+                out.add(new RenderedSetting(def, value == null ? "" : value, false, source, false));
             }
         }
         return out;
@@ -125,16 +130,36 @@ public class WidgetInstanceConfigService {
      * Validates and writes one instance's submitted values, <b>preserving unknown keys</b> within that instance
      * and every other instance's config, then evicts the site cache (immediate apply). Blank non-secret → key
      * removed (the widget default); a boolean equal to its default → removed; a secret blank → kept; a bad value
-     * throws {@link SettingValidationException} and nothing is written.
+     * throws {@link SettingValidationException} and nothing is written. A stored secret is removed when a setting it is
+     * bound to changes and no new value is entered, as for a plugin's per-site settings.
+     *
+     * @return the keys of the stored secrets this save removed (empty when none)
      */
-    public void save(String siteId, String type, String instance, List<PluginSettingDef> schema,
+    public List<String> save(String siteId, String type, String instance, List<PluginSettingDef> schema,
                      Map<String, String> submitted) {
+        return change(siteId, type, instance, schema, SettingSubmission.form(submitted), true);
+    }
+
+    /**
+     * Applies {@code submission} to one instance as {@link #save} describes (a form, or only the settings it names;
+     * the values it leaves alone are neither checked nor rewritten) and, when {@code apply}, writes it. With
+     * {@code apply} false every check runs and nothing changes.
+     *
+     * @return the keys of the stored secrets the change removes, or would remove, because a bound setting changes
+     * @throws SettingValidationException naming the first refused value; nothing is written then
+     */
+    public List<String> change(String siteId, String type, String instance, List<PluginSettingDef> schema,
+                               SettingSubmission submission, boolean apply) {
         String key = instanceKey(type, instance);
+        List<String> dropped;
         synchronized (lockFor(siteId)) {
             Map<String, Map<String, Object>> file = new LinkedHashMap<>(readFile(siteId)); // other instances kept
-            Map<String, Object> merged = new LinkedHashMap<>(file.getOrDefault(key, Map.of())); // unknown keys kept
-            for (PluginSettingDef def : schema) {
-                applyOne(def, submitted == null ? null : submitted.get(def.key()), merged);
+            SiteSettingValues.Applied applied = SiteSettingValues.applied(schema, submission,
+                    file.getOrDefault(key, Map.of()), cipher); // unknown keys kept
+            Map<String, Object> merged = applied.values();
+            dropped = applied.dropped();
+            if (!apply) {
+                return dropped;
             }
             if (merged.isEmpty()) {
                 file.remove(key); // an all-default instance leaves no entry behind
@@ -144,7 +169,12 @@ public class WidgetInstanceConfigService {
             writeFile(siteId, file);
             cache.invalidate(siteId);
         }
+        if (!dropped.isEmpty()) {
+            log.info("widget instance '{}' in site '{}': removed the stored secret(s) {} — a setting they are bound to "
+                    + "changed and no new value was entered", key, siteId, dropped);
+        }
         log.info("saved widget-instance config '{}' in site '{}' (applied immediately)", key, siteId);
+        return dropped;
     }
 
     /** Drops a site's cached instance configs (e.g. on a site delete/restore). */
@@ -154,40 +184,6 @@ public class WidgetInstanceConfigService {
 
     private Map<String, Map<String, Object>> siteMap(String siteId) {
         return cache.get(siteId, this::readFile);
-    }
-
-    private void applyOne(PluginSettingDef def, String raw, Map<String, Object> into) {
-        SettingType type = SettingType.of(def.type());
-        if (type == SettingType.SECRET) {
-            if (raw != null && !raw.isBlank()) {
-                if (!cipher.isAvailable()) {
-                    throw new SettingValidationException(def.key(),
-                            "cannot store a secret: no encryption key is configured (runway.security.secret-key)");
-                }
-                into.put(def.key(), cipher.encrypt(raw));
-            } // blank → keep whatever is already in the merged map
-            return;
-        }
-        if (type == SettingType.BOOLEAN) {
-            boolean value = "true".equalsIgnoreCase(raw) || "on".equalsIgnoreCase(raw) || "1".equals(raw);
-            boolean dflt = isDefaultTrue(def);
-            if (value == dflt) {
-                into.remove(def.key());
-            } else {
-                into.put(def.key(), value);
-            }
-            return;
-        }
-        if (raw == null || raw.isBlank()) {
-            into.remove(def.key()); // blank = remove = the widget default
-            return;
-        }
-        into.put(def.key(), type.coerce(def, raw)); // throws SettingValidationException on a bad value
-    }
-
-    private static boolean isDefaultTrue(PluginSettingDef def) {
-        Object dflt = def.defaultValue();
-        return dflt != null && "true".equalsIgnoreCase(String.valueOf(dflt));
     }
 
     @SuppressWarnings("unchecked")

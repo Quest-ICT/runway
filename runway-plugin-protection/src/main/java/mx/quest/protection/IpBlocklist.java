@@ -1,12 +1,19 @@
 package mx.quest.protection;
 
 import java.io.IOException;
-import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.LongSupplier;
+import mx.quest.runway.storage.MalformedYamlException;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.YamlStore;
 import mx.quest.runway.web.CidrSet;
@@ -21,13 +28,28 @@ import org.slf4j.LoggerFactory;
  *
  * <h2>Manual vs. auto blocks — two lifecycles</h2>
  * <ul>
- *   <li><b>Manual</b> blocks (an operator's deliberate ban from the {@code /__app/dos} screen) are
+ *   <li><b>Manual</b> blocks (an operator's deliberate ban from the {@code /__app/dos} screen or the admin API) are
  *       <b>persisted</b> to {@code external/blocklist.yml} so they survive a restart. Only manual blocks are
- *       ever written; the file is rewritten on every manual change (block/unblock/prune of a manual entry).</li>
+ *       ever written; the file is rewritten on every manual block and unblock.</li>
  *   <li><b>Auto</b> blocks (a rate-limit breach escalated by {@link TokenBucketRateLimiter}) are
  *       <b>in-memory only</b> — ephemeral by design: they expire by their own timer and are re-earned by a
- *       still-abusive IP after a restart, so a transient flood never leaves a stale ban on disk.</li>
+ *       still-abusive IP after a restart, so a transient flood never leaves a stale ban on disk. An automatic block
+ *       names one client ({@link IpAddresses#client}): an IPv4 address, or an IPv6 {@code /64}. At most
+ *       {@value #MAX_AUTOMATIC} are in force; past that, a new one ends the one that would have ended soonest.</li>
  * </ul>
+ *
+ * <h2>One form for every address</h2>
+ * Blocks are kept, looked up and listed in the canonical form of {@link IpAddresses}, so a block matches however the
+ * operator, the file, Jetty or a proxy wrote the address.
+ *
+ * <h2>Several nodes over one data folder</h2>
+ * A manual change starts from the stored file, never from what this node remembers, so it keeps the blocks another
+ * node added; and each node looks every few seconds whether the file changed ({@link FileWatch}) and takes it over.
+ *
+ * <h2>When the file fails</h2>
+ * Blocks in force never depend on the file. A block or unblock that cannot be stored applies on this node at once, is
+ * reported as {@linkplain #isUnsaved unsaved}, and is tried again at each look. A file that cannot be read is never
+ * written over; a malformed one is replaced only after a copy of it was kept ({@link YamlStore#setAside}).
  *
  * <h2>Allowlist / loopback — never blockable</h2>
  * Loopback ({@code 127.0.0.0/8}, {@code ::1}) and the configured allowlist CIDRs are <b>always allowlisted</b>:
@@ -36,30 +58,57 @@ import org.slf4j.LoggerFactory;
  * the safety rail against auto-blocking a health probe, a trusted proxy, or the operator's own loopback.
  *
  * <h2>Hot-path cost</h2>
- * {@link #isBlocked(String)} is O(1) for the common exact-IP case (a single {@link ConcurrentHashMap} lookup and
- * a lazy expiry prune of just that entry — never a full scan), plus a membership test against a small
- * {@link CidrSet} rebuilt only when a CIDR-form entry is added/removed (rare). The allowlist check is likewise a
- * cheap loopback test + small {@link CidrSet} lookup. Fail-<b>open</b>: any fault in the check path returns "not
- * blocked" so a blocklist bug can never turn away legitimate traffic — the rate-limit floor still applies.
+ * {@link #match} is two map lookups plus a membership test against the small {@link CidrSet} of manually blocked
+ * ranges. The allowlist check is likewise a cheap loopback test + small {@link CidrSet} lookup. Fail-<b>open</b>: any
+ * fault in the check path returns "not blocked" so a blocklist bug can never turn away legitimate traffic — the
+ * rate-limit floor still applies.
  *
- * <p>Thread-safe (a lock-free map on the hot path; manual persistence serialized through {@link YamlStore}).
+ * <p>Thread-safe. Reads take no lock: the manual blocks are an immutable snapshot, the automatic ones a concurrent
+ * map. Each kind has its own lock for changes, so a flood of automatic blocks never waits for a write to disk.
  */
 public final class IpBlocklist {
 
     private static final Logger log = LoggerFactory.getLogger(IpBlocklist.class);
 
+    /** The most automatic blocks in force at once. */
+    static final int MAX_AUTOMATIC = 10_000;
+
+    /** The order blocks are listed in: indefinite first, then the latest to end; equal ends by address. */
+    private static final Comparator<Entry> LISTED =
+            Comparator.comparingLong(IpBlocklist::end).reversed().thenComparing(Entry::ip);
+
     private final Path file;
     private final YamlStore yaml;
     private final CidrSet allowlist;
 
-    /** All active blocks (manual + auto), keyed by the exact IP/CIDR string. Lock-free on the read hot path. */
-    private final ConcurrentHashMap<String, Entry> blocks = new ConcurrentHashMap<>();
-
-    /** The CIDR-form blocked entries only, rebuilt on mutation (rare); an exact IP is matched by the map above. */
-    private volatile CidrSet cidrBlocks = CidrSet.of(List.of());
-
     /** Injectable epoch-seconds clock so expiry is deterministically testable. */
-    private final java.util.function.LongSupplier nowSeconds;
+    private final LongSupplier nowSeconds;
+
+    /** The manual blocks in force: replaced whole on every change. */
+    private volatile Manual manual = Manual.of(Map.of(), Set.of());
+
+    /** Held by every change of the manual blocks, from reading the file to swapping the snapshot. */
+    private final ReentrantLock manualLock = new ReentrantLock();
+    private final FileWatch watch;
+    /** The version of the file the snapshot was read from; {@code null} to read it at the next look. */
+    private FileWatch.Stamp readStamp;
+    /** The malformed version of the file last warned about. */
+    private FileWatch.Stamp malformedStamp;
+    /**
+     * This node's changes that the file does not hold yet, because it could not be read or written: each key with its
+     * block, or empty when it was lifted. Applied over whatever the file holds each time it is read, and written as
+     * soon as that works. Guarded by {@link #manualLock}.
+     */
+    private final Map<String, Optional<Entry>> pending = new LinkedHashMap<>();
+    /** Set while the file cannot be read or written, so the log says so once. */
+    private boolean unreadable;
+    private boolean unwritable;
+
+    /** The automatic blocks in force, by client key. Lock-free on the read hot path. */
+    private final ConcurrentHashMap<String, Entry> automatic = new ConcurrentHashMap<>();
+    /** The same entries, the soonest to end first. Guarded by itself, as is every change of {@link #automatic}. */
+    private final TreeSet<Entry> automaticByEnd =
+            new TreeSet<>(Comparator.comparingLong(IpBlocklist::end).thenComparing(Entry::ip));
 
     /**
      * @param layout    the kernel storage layout (yields {@code external/blocklist.yml})
@@ -71,13 +120,23 @@ public final class IpBlocklist {
     }
 
     /** Full constructor with an injectable clock, for tests. */
-    IpBlocklist(Path file, YamlStore yaml, CidrSet allowlist, java.util.function.LongSupplier nowSeconds) {
+    IpBlocklist(Path file, YamlStore yaml, CidrSet allowlist, LongSupplier nowSeconds) {
+        this(file, yaml, allowlist, nowSeconds, System::nanoTime);
+    }
+
+    /** As above, with the monotonic clock of the look at the file too. */
+    IpBlocklist(Path file, YamlStore yaml, CidrSet allowlist, LongSupplier nowSeconds, LongSupplier nanoTime) {
         this.file = file;
         this.yaml = yaml;
         this.allowlist = allowlist != null ? allowlist : CidrSet.of(List.of());
         this.nowSeconds = nowSeconds;
-        loadManual();
-        rebuildCidrIndex();
+        this.watch = new FileWatch(nanoTime);
+        manualLock.lock();
+        try {
+            readBack(true);
+        } finally {
+            manualLock.unlock();
+        }
     }
 
     /**
@@ -88,19 +147,30 @@ public final class IpBlocklist {
         if (ip == null || ip.isBlank()) {
             return false;
         }
-        if (isLoopback(ip)) {
-            return true;
-        }
-        return allowlist.contains(ip);
+        return allowlisted(IpAddresses.key(ip));
+    }
+
+    private boolean allowlisted(String address) {
+        return IpAddresses.isLoopback(address) || allowlist.contains(address);
     }
 
     /**
-     * Whether {@code ip} is currently blocked. O(1) for an exact-IP hit (with a lazy prune if that one entry just
-     * expired), then a membership test against the small CIDR index. An allowlisted IP is <b>never</b> blocked.
-     * Fail-<b>open</b>: any fault returns {@code false} (the rate-limit floor still applies).
+     * Whether {@code ip}, an address in any form, is currently blocked; a range (a rate-limit offender's
+     * {@code /64}) is when it is blocked as a whole. An allowlisted IP is <b>never</b> blocked. Fail-<b>open</b>: any
+     * fault returns {@code false} (the rate-limit floor still applies).
      */
     public boolean isBlocked(String ip) {
-        return blockKind(ip) != null;
+        String key = ip == null ? "" : IpAddresses.key(ip);
+        if (!IpAddresses.isRange(key)) {
+            return blockKind(ip) != null;
+        }
+        long now = nowSeconds.getAsLong();
+        Manual blocks = manual;
+        if (inForce(automatic.get(key), now) || inForce(blocks.byKey().get(key), now)) {
+            return true;
+        }
+        String[] ends = IpAddresses.canonical(key) == null ? new String[0] : IpAddresses.ends(key);
+        return ends.length == 2 && blocks.ranges().contains(ends[0]) && blocks.ranges().contains(ends[1]);
     }
 
     /**
@@ -111,11 +181,8 @@ public final class IpBlocklist {
      * whether <i>they</i> banned the address or whether the system escalated it after repeated throttling:
      * those look identical on the wire and call for opposite responses. The returned token is short and closed
      * ({@code blocklist-manual}, {@code blocklist-auto}, {@code blocklist-cidr}) because it becomes both a log
-     * field and a metric tag.
-     *
-     * <p>{@code blocklist-cidr} does not distinguish manual from auto: the CIDR index answers membership only,
-     * and widening it to carry entries would add work to the hot path for a case that is rare and already
-     * greppable in {@code blocklist.yml}. Stated here rather than silently conflated.
+     * field and a metric tag. {@code blocklist-cidr} is a manually blocked range; an automatic block of an IPv6
+     * {@code /64} is {@code blocklist-auto}.
      *
      * <p>{@link #isBlocked} delegates to this so the two can never disagree — the fail-open contract, the
      * allowlist precedence and the lazy prune all live in one place.
@@ -152,34 +219,70 @@ public final class IpBlocklist {
         if (ip == null || ip.isBlank()) {
             return null;
         }
+        return match(IpAddresses.client(ip));
+    }
+
+    /** {@link #match(String)} for a client already brought to its canonical form. */
+    Match match(IpAddresses.Client client) {
         try {
-            if (isAllowlisted(ip)) {
+            if (allowlisted(client.address())) {
                 return null;
             }
-            long now = nowSeconds.getAsLong();
-            Entry exact = blocks.get(ip);
-            if (exact != null) {
-                if (exact.isExpired(now)) {
-                    remove(ip); // lazy prune of just this entry — no scan on the hot path
-                } else {
-                    long remaining = exact.indefinite() ? 0 : Math.max(1, exact.untilEpochSeconds() - now);
-                    return new Match(exact.manual() ? "blocklist-manual" : "blocklist-auto", remaining);
+            if (watch.due() && manualLock.tryLock()) {
+                try {
+                    look();
+                } finally {
+                    manualLock.unlock();
                 }
             }
-            return cidrBlocks.contains(ip) ? new Match("blocklist-cidr", 0) : null;
+            long now = nowSeconds.getAsLong();
+            if (manual.firstEnd() <= now && manualLock.tryLock()) {
+                try {
+                    pruneManual(now); // only when a timed block has just run out, and in memory only
+                } finally {
+                    manualLock.unlock();
+                }
+            }
+            Manual blocks = manual;
+            Entry exact = blocks.byKey().get(client.address());
+            if (inForce(exact, now)) {
+                return new Match("blocklist-manual", remaining(exact, now));
+            }
+            Entry auto = automatic.get(client.key());
+            if (auto != null) {
+                if (inForce(auto, now)) {
+                    return new Match("blocklist-auto", remaining(auto, now));
+                }
+                removeAutomatic(auto);
+            }
+            return blocks.ranges().contains(client.address()) ? new Match("blocklist-cidr", 0) : null;
         } catch (RuntimeException failOpen) {
             log.warn("blocklist check failed for {} — failing open (rate-limit floor still applies): {}",
-                    ip, failOpen.toString());
+                    client.address(), failOpen.toString());
             return null;
         }
+    }
+
+    private static boolean inForce(Entry entry, long now) {
+        return entry != null && !entry.isExpired(now);
+    }
+
+    private static long remaining(Entry entry, long now) {
+        return entry.indefinite() ? 0 : Math.max(1, entry.untilEpochSeconds() - now);
+    }
+
+    /** When a block ends, for comparing: an indefinite one after every other. */
+    private static long end(Entry entry) {
+        return entry.indefinite() ? Long.MAX_VALUE : entry.untilEpochSeconds();
     }
 
     /**
      * Blocks {@code ipOrCidr} for {@code seconds} (a value {@code <= 0} means an indefinite block). An
      * <b>allowlisted</b> target is refused (returns {@code false}) — loopback and trusted CIDRs are unblockable.
-     * A <b>manual</b> block is persisted to {@code blocklist.yml}; an <b>auto</b> block stays in memory only.
+     * A <b>manual</b> block is persisted to {@code blocklist.yml} ({@link #isUnsaved} says when it could not be); an <b>auto</b> block stays in memory only, and
+     * blocks the whole client an address belongs to. An auto block never replaces a manual one.
      *
-     * @param ipOrCidr the IP or CIDR to ban (trimmed)
+     * @param ipOrCidr the IP or CIDR to ban, in any form
      * @param seconds  the ban duration in seconds ({@code <= 0} ⇒ indefinite)
      * @param reason   a short human-readable reason (shown on the DoS screen)
      * @param manual   {@code true} for an operator block (persisted), {@code false} for an auto-escalated one
@@ -189,27 +292,56 @@ public final class IpBlocklist {
         if (ipOrCidr == null || ipOrCidr.isBlank()) {
             return false;
         }
-        String key = ipOrCidr.trim();
-        if (isAllowlisted(key)) {
+        String key = IpAddresses.key(ipOrCidr);
+        if (allowlisted(key)) {
             return false; // never block loopback or an allowlisted CIDR (safety rail)
         }
-        long until = seconds <= 0 ? 0L : nowSeconds.getAsLong() + seconds;
-        blocks.put(key, new Entry(key, reason == null ? "" : reason, until, manual));
-        if (isCidr(key)) {
-            rebuildCidrIndex();
+        String client = IpAddresses.isRange(key) ? key : IpAddresses.client(key).key();
+        if (!manual && IpAddresses.isRange(client) && !(client.indexOf(':') >= 0 && client.endsWith("/64"))) {
+            return false; // an automatic block names one client, never a wider range
         }
+        long until = seconds <= 0 ? 0L : nowSeconds.getAsLong() + seconds;
+        String why = reason == null ? "" : reason;
         if (manual) {
-            persistManual();
+            changeManual(key, new Entry(key, why, until, true));
+            removeAutomaticQuietly(key); // the operator's block takes its place
+        } else {
+            addAutomatic(new Entry(client, why, until, false));
         }
         return true;
     }
 
-    /** Removes {@code ipOrCidr} from the blocklist (rewriting the file if a manual entry was removed). */
+    /** Removes the block {@link #named(String)} finds for {@code ipOrCidr} (rewriting the file for a manual one). */
     public void unblock(String ipOrCidr) {
-        if (ipOrCidr == null) {
+        Entry block = named(ipOrCidr);
+        if (block == null) {
             return;
         }
-        remove(ipOrCidr.trim());
+        if (block.manual()) {
+            changeManual(block.ip(), null);
+        } else {
+            removeAutomatic(block);
+        }
+    }
+
+    /**
+     * The block in force that {@code ipOrCidr} names: the one for exactly that address or range, written in any
+     * form; or, for a single IPv6 address without one, the automatic block of its {@code /64}. {@code null} when
+     * there is none.
+     */
+    public Entry named(String ipOrCidr) {
+        if (ipOrCidr == null || ipOrCidr.isBlank()) {
+            return null;
+        }
+        refresh();
+        long now = nowSeconds.getAsLong();
+        String key = IpAddresses.key(ipOrCidr);
+        Entry exact = manual.byKey().get(key);
+        if (inForce(exact, now)) {
+            return exact;
+        }
+        Entry auto = automatic.get(IpAddresses.isRange(key) ? key : IpAddresses.client(key).key());
+        return inForce(auto, now) ? auto : null;
     }
 
     /**
@@ -217,109 +349,307 @@ public final class IpBlocklist {
      * snapshot copy — safe to render without holding any lock.
      */
     public List<Entry> list() {
-        long now = nowSeconds.getAsLong();
-        // Prune expired entries first (this may rewrite the file if a manual entry lapsed).
-        List<String> expired = new ArrayList<>();
-        for (Entry e : blocks.values()) {
-            if (e.isExpired(now)) {
-                expired.add(e.ip());
+        List<Entry> active = manualBlocks();
+        Map<String, Entry> byKey = manual.byKey();
+        pruneAutomatic(nowSeconds.getAsLong());
+        for (Entry auto : automatic.values()) {
+            if (!byKey.containsKey(auto.ip())) {
+                active.add(auto);
             }
         }
-        expired.forEach(this::remove);
-        List<Entry> active = new ArrayList<>(blocks.values());
-        // Indefinite (until == 0) sorts first; otherwise newest expiry first.
-        active.sort(Comparator.comparingLong((Entry e) -> e.indefinite() ? Long.MAX_VALUE : e.untilEpochSeconds())
-                .reversed());
+        active.sort(LISTED);
         return active;
     }
 
-    private void remove(String key) {
-        Entry prev = blocks.remove(key);
-        if (prev != null) {
-            recordLapsed(prev);
-        }
-        if (isCidr(key)) {
-            rebuildCidrIndex();
-        }
-        if (prev != null && prev.manual()) {
-            persistManual();
-        }
+    /**
+     * Whether this node's last manual block or unblock of the canonical {@code key} is not in the file yet: other
+     * nodes do not know it, and a restart would undo it.
+     */
+    public boolean isUnsaved(String key) {
+        return manual.unsaved().contains(key);
     }
 
-    private void rebuildCidrIndex() {
-        cidrBlocks = CidrSet.of(blocks.keySet().stream().filter(IpBlocklist::isCidr).toList());
+    /** The manual blocks in force, as the stored file has them now. A copy, in no particular order. */
+    public List<Entry> manualBlocks() {
+        refresh();
+        return new ArrayList<>(manual.byKey().values());
     }
-
-    // ---------- persistence (manual blocks only) --------------------------------------------------------
 
     /**
-     * Seeds the in-memory set from the persisted manual blocks at startup. A missing/malformed file yields an
-     * empty set (fail-soft — a corrupt blocklist must never block boot); already-expired persisted entries are
-     * dropped.
+     * One page of the blocks in force, in the order of {@link #list()}.
+     *
+     * @param kind   {@code true} for the manual blocks only, {@code false} for the automatic ones, {@code null} for
+     *               both
+     * @param limit  the most entries on the page
+     * @param cursor the {@link Page#next()} of the page before, or {@code null} for the first
+     * @throws IllegalArgumentException for a cursor no page gave
      */
-    private void loadManual() {
+    public Page page(Boolean kind, int limit, String cursor) {
+        Entry after = cursor == null || cursor.isBlank() ? null : position(cursor);
+        List<Entry> all = list();
+        int manualTotal = (int) all.stream().filter(Entry::manual).count();
+        List<Entry> rest = all.stream().filter(e -> kind == null || e.manual() == kind)
+                .filter(e -> after == null || LISTED.compare(e, after) > 0).toList();
+        List<Entry> entries = rest.subList(0, Math.min(limit, rest.size()));
+        String next = rest.size() > entries.size() ? entries.getLast().untilEpochSeconds() + "."
+                + entries.getLast().ip() : null;
+        return new Page(List.copyOf(entries), next, manualTotal, all.size() - manualTotal);
+    }
+
+    /** A cursor is a place in the order, not an entry, so it stays good when the block it came from ends. */
+    private static Entry position(String cursor) {
+        int dot = cursor.indexOf('.');
+        if (dot < 1) {
+            throw new IllegalArgumentException("not a cursor");
+        }
+        return new Entry(cursor.substring(dot + 1), "", Long.parseLong(cursor.substring(0, dot)), true);
+    }
+
+    /**
+     * One page of the blocks in force.
+     *
+     * @param entries        the page's blocks
+     * @param next           the cursor of the next page, {@code null} on the last
+     * @param manualTotal    how many manual blocks are in force, on every page together
+     * @param automaticTotal how many automatic ones
+     */
+    public record Page(List<Entry> entries, String next, int manualTotal, int automaticTotal) {
+    }
+
+    // ---------- automatic blocks (in memory only) ---------------------------------------------------------
+
+    private void addAutomatic(Entry entry) {
+        synchronized (automaticByEnd) {
+            pruneAutomatic(nowSeconds.getAsLong());
+            if (manual.byKey().containsKey(entry.ip())) {
+                return;
+            }
+            Entry previous = automatic.put(entry.ip(), entry);
+            if (previous != null) {
+                automaticByEnd.remove(previous);
+            }
+            automaticByEnd.add(entry);
+            while (automaticByEnd.size() > MAX_AUTOMATIC) {
+                removeAutomatic(automaticByEnd.getFirst());
+            }
+        }
+    }
+
+    private void pruneAutomatic(long now) {
+        synchronized (automaticByEnd) {
+            while (!automaticByEnd.isEmpty() && automaticByEnd.getFirst().isExpired(now)) {
+                removeAutomatic(automaticByEnd.getFirst());
+            }
+        }
+    }
+
+    private void removeAutomatic(Entry entry) {
+        synchronized (automaticByEnd) {
+            if (automatic.remove(entry.ip(), entry)) {
+                automaticByEnd.remove(entry);
+                recordLapsed(entry);
+            }
+        }
+    }
+
+    /** Removes the automatic block of {@code key} without recording an ending: the client stays blocked. */
+    private void removeAutomaticQuietly(String key) {
+        synchronized (automaticByEnd) {
+            Entry entry = automatic.remove(key);
+            if (entry != null) {
+                automaticByEnd.remove(entry);
+            }
+        }
+    }
+
+    // ---------- manual blocks and their file --------------------------------------------------------------
+
+    /**
+     * The manual blocks at one moment.
+     *
+     * @param byKey    each block under its canonical address or range
+     * @param ranges   the ranges among them
+     * @param firstEnd when the first timed one ends, {@link Long#MAX_VALUE} without one
+     * @param unsaved  the keys whose last change is not in the file yet
+     */
+    private record Manual(Map<String, Entry> byKey, CidrSet ranges, long firstEnd, Set<String> unsaved) {
+
+        static Manual of(Map<String, Entry> blocks, Set<String> unsaved) {
+            return new Manual(Map.copyOf(blocks),
+                    CidrSet.of(blocks.keySet().stream().filter(IpAddresses::isRange).toList()),
+                    blocks.values().stream().mapToLong(IpBlocklist::end).min().orElse(Long.MAX_VALUE),
+                    Set.copyOf(unsaved));
+        }
+    }
+
+    /** What reading the file came to. */
+    private enum Read {
+        /** Its blocks are in force (also when it had not changed since the last read). */
+        DONE,
+        /** There is no file. */
+        ABSENT,
+        /** It holds no list of blocks, so it may be replaced once a copy is kept. */
+        MALFORMED,
+        /** Nobody knows what it holds, so it must not be written over. */
+        FAILED
+    }
+
+    /** Puts one change in force, a block or (with {@code null}) its removal, and saves it if that is possible now. */
+    private void changeManual(String key, Entry block) {
+        manualLock.lock();
+        try {
+            pending.put(key, Optional.ofNullable(block));
+            save();
+        } finally {
+            manualLock.unlock();
+        }
+    }
+
+    /** Takes over a change of the file made by another node, and tries again to save what could not be saved. */
+    private void look() {
+        if (pending.isEmpty()) {
+            readBack(false);
+        } else {
+            save();
+        }
+    }
+
+    /** {@link #look}, and drops the manual blocks that have ended. */
+    private void refresh() {
+        manualLock.lock();
+        try {
+            look();
+            pruneManual(nowSeconds.getAsLong());
+        } finally {
+            manualLock.unlock();
+        }
+    }
+
+    private void pruneManual(long now) {
+        if (manual.firstEnd() <= now) {
+            putInForce(manual.byKey());
+        }
+    }
+
+    /** Applies the pending changes over the file as it is now, puts the result in force and writes it. */
+    private void save() {
+        Read read = readBack(true);
+        if (read != Read.DONE) {
+            putInForce(withPending(manual.byKey())); // without a file to start from, from what is in force
+        }
+        if (read == Read.FAILED) {
+            return; // never over content nobody saw: the changes stay pending
+        }
+        List<StoredBlocklist.StoredEntry> stored = new ArrayList<>();
+        for (Entry e : manual.byKey().values()) {
+            stored.add(new StoredBlocklist.StoredEntry(e.ip(), e.reason(), e.untilEpochSeconds()));
+        }
+        try {
+            if (read == Read.MALFORMED) {
+                log.warn("{} is malformed and is replaced; what it held is kept in {}", file,
+                        yaml.setAside(file).getFileName());
+            }
+            yaml.write(file, new StoredBlocklist(stored));
+        } catch (IOException | RuntimeException e) {
+            // A persistence failure must not break the live in-memory block; log and carry on.
+            if (!unwritable) {
+                log.warn("could not save manual blocks to {}; they apply on this node and are tried again every few "
+                        + "seconds: {}", file, e.toString());
+            }
+            unwritable = true;
+            return;
+        }
+        unwritable = false;
+        pending.clear();
+        // Read back at the next look, so a write by another node right after this one is not missed.
+        readStamp = null;
+        putInForce(manual.byKey());
+    }
+
+    private Map<String, Entry> withPending(Map<String, Entry> blocks) {
+        Map<String, Entry> out = new LinkedHashMap<>(blocks);
+        pending.forEach((key, block) -> block.ifPresentOrElse(entry -> out.put(key, entry), () -> out.remove(key)));
+        return out;
+    }
+
+    /** Swaps the snapshot, without the blocks that have ended, and records every block that is no longer in force. */
+    private void putInForce(Map<String, Entry> blocks) {
+        long now = nowSeconds.getAsLong();
+        Map<String, Entry> active = new LinkedHashMap<>();
+        blocks.forEach((key, entry) -> {
+            if (!entry.isExpired(now)) {
+                active.put(key, entry);
+            }
+        });
+        Map<String, Entry> before = manual.byKey();
+        manual = Manual.of(active, pending.keySet());
+        before.forEach((key, entry) -> {
+            if (!active.containsKey(key)) {
+                recordLapsed(entry);
+            }
+        });
+    }
+
+    /**
+     * Reads the file, and this node's pending changes over it, into the snapshot when it changed since the last read,
+     * or whenever {@code always}. A file that is absent, malformed or cannot be read changes nothing: blocks in force
+     * are never dropped for it, and at startup it means no blocks (a corrupt blocklist must never stop the boot).
+     */
+    private Read readBack(boolean always) {
+        FileWatch.Stamp current = FileWatch.Stamp.of(file);
+        if (current == null) {
+            return Read.ABSENT;
+        }
+        if (!always && current.equals(readStamp)) {
+            return Read.DONE;
+        }
         StoredBlocklist stored;
         try {
             stored = yaml.read(file, StoredBlocklist.class).orElse(null);
+        } catch (MalformedYamlException e) {
+            readStamp = current;
+            if (!current.equals(malformedStamp)) { // once per version of the file: it is read again at every look
+                malformedStamp = current;
+                log.warn("{} — keeping the {} manual blocks in force", e.getMessage(), manual.byKey().size());
+            }
+            return Read.MALFORMED;
         } catch (IOException | RuntimeException e) {
-            log.warn("could not read {} — starting with no persisted blocks: {}", file, e.toString());
-            return;
+            readStamp = null; // it may become readable without changing: try again at the next look
+            if (!unreadable) {
+                log.warn("could not read {} — keeping the {} manual blocks in force, and not writing to it until it "
+                        + "can be read: {}", file, manual.byKey().size(), e.toString());
+            }
+            unreadable = true;
+            return Read.FAILED;
         }
+        readStamp = current;
+        unreadable = false;
         if (stored == null || stored.getEntries() == null) {
-            return;
+            // Emptied on purpose it says "entries: []"; without a list it is a file someone is still writing.
+            if (!current.equals(malformedStamp)) {
+                malformedStamp = current;
+                log.warn("{} holds no list of entries — keeping the {} manual blocks in force", file,
+                        manual.byKey().size());
+            }
+            return Read.MALFORMED;
         }
-        long now = nowSeconds.getAsLong();
+        Map<String, Entry> blocks = new LinkedHashMap<>();
         for (StoredBlocklist.StoredEntry s : stored.getEntries()) {
             if (s == null || s.getIp() == null || s.getIp().isBlank()) {
                 continue;
             }
-            Entry e = new Entry(s.getIp().trim(), s.getReason() == null ? "" : s.getReason(),
-                    s.getUntilEpochSeconds(), true); // everything on disk is manual by construction
-            if (!e.isExpired(now)) {
-                blocks.put(e.ip(), e);
+            String key = IpAddresses.canonical(s.getIp());
+            if (key == null) {
+                key = s.getIp().trim(); // listed, so the operator sees it and can remove it
+                log.warn("{}: '{}' is not an IP address or range, so it blocks nothing", file.getFileName(), key);
             }
+            Entry entry = new Entry(key, s.getReason() == null ? "" : s.getReason(), s.getUntilEpochSeconds(),
+                    true); // everything on disk is manual by construction
+            // One address written two ways is one block: the one that lasts longest.
+            blocks.merge(key, entry, (one, other) -> end(other) > end(one) ? other : one);
         }
-    }
-
-    /** Rewrites {@code blocklist.yml} with the current manual blocks (auto blocks are never persisted). */
-    private void persistManual() {
-        List<StoredBlocklist.StoredEntry> manual = new ArrayList<>();
-        for (Entry e : blocks.values()) {
-            if (e.manual()) {
-                manual.add(new StoredBlocklist.StoredEntry(e.ip(), e.reason(), e.untilEpochSeconds()));
-            }
-        }
-        try {
-            yaml.write(file, new StoredBlocklist(manual));
-        } catch (IOException | RuntimeException e) {
-            // A persistence failure must not break the live in-memory block; log and carry on.
-            log.warn("could not persist manual blocks to {}: {}", file, e.toString());
-        }
-    }
-
-    // ---------- helpers ---------------------------------------------------------------------------------
-
-    private static boolean isCidr(String key) {
-        return key != null && key.indexOf('/') >= 0;
-    }
-
-    /** Whether {@code ip} is a loopback literal ({@code 127.0.0.0/8} or {@code ::1}); DNS-free, fail-safe. */
-    private static boolean isLoopback(String ip) {
-        String text = stripZone(ip);
-        if (text.isEmpty()) {
-            return false;
-        }
-        try {
-            return InetAddress.ofLiteral(text).isLoopbackAddress(); // literal only — never resolves DNS
-        } catch (RuntimeException notALiteral) {
-            return false;
-        }
-    }
-
-    private static String stripZone(String ip) {
-        String text = ip.trim();
-        int pct = text.indexOf('%');
-        return pct < 0 ? text : text.substring(0, pct);
+        putInForce(withPending(blocks));
+        return Read.DONE;
     }
 
     /**

@@ -1,6 +1,7 @@
 package mx.quest.runway.api.platform;
 
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -36,7 +37,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * The platform's users in the admin API: an adapter over {@link AppUserOperations}, which checks the caller, applies
@@ -111,13 +111,15 @@ public class ApiAppUsersController {
     @ApiResponse(responseCode = "400", description = "`user.invalid-username`, `user.invalid-password`, "
             + "`user.invalid-tier`, `user.invalid-email`, `user.display-name-too-long`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "403", description = "`user.tier-not-allowed`, `user.roles-admin-only`, "
-            + "`role.beyond-authority`, or a missing permission.", content = @Content(mediaType = PROBLEM,
+    @ApiResponse(responseCode = "403", description = "`user.tier-not-allowed`, `role.beyond-authority`, "
+            + "or a missing permission.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`user.username-taken`, `role.assign-failed`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`role.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.write-failed`: the server could not write its user file; nothing was changed.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> create(@RequestBody CreateBody body,
                                     @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                     @Parameter(description = KEY) @RequestHeader(name = "Idempotency-Key",
@@ -150,11 +152,20 @@ public class ApiAppUsersController {
             requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = EditDoc.class))))
     @ApiResponse(responseCode = "200", description = "The user as changed.")
-    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, `user.tier-not-allowed`.",
+    @ApiResponse(responseCode = "400", description = "`user.invalid-tier`, `user.invalid-email`, "
+            + "`user.display-name-too-long`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, `user.tier-not-allowed`, "
+            + "`user.pinned-credentials` and `user.issuer-password` (the recovery address of the pinned superadmin or "
+            + "of the token's issuer), or a missing permission.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "409", description = "`user.self-tier`, `user.protected`.", content = @Content(
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`user.self-tier`, `user.pinned-tier`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    public AppUserView edit(@Parameter(description = ID) @PathVariable String id, @RequestBody JsonNode body,
+    @ApiResponse(responseCode = "503", description = "`user.write-failed`: the server could not write its user file; nothing was changed.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    public AppUserView edit(@Parameter(description = ID) @PathVariable String id, @RequestBody PatchBody body,
                              @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                              Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "displayName", "email", "tier");
@@ -169,8 +180,14 @@ public class ApiAppUsersController {
             + "`MANAGE_APP_USERS`, and the user within reach. Written to the platform activity log as "
             + "`appuser.suspended`.")
     @ApiResponse(responseCode = "200", description = "The user as changed.")
-    @ApiResponse(responseCode = "409", description = "`user.self-suspend`.", content = @Content(mediaType = PROBLEM,
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`user.self-suspend`, `user.pinned-suspend`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.write-failed`: the server could not write its user file; nothing was changed.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public AppUserView suspend(@Parameter(description = ID) @PathVariable String id,
                                 @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                 Authentication authentication) {
@@ -182,6 +199,12 @@ public class ApiAppUsersController {
             + "password. Needs `MANAGE_APP_USERS`, and the user within reach. Written to the platform activity log as "
             + "`appuser.resumed`.")
     @ApiResponse(responseCode = "200", description = "The user as changed.")
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.write-failed`: the server could not write its user file; nothing was changed.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public AppUserView resume(@Parameter(description = ID) @PathVariable String id,
                                @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                Authentication authentication) {
@@ -195,6 +218,15 @@ public class ApiAppUsersController {
             + "user within reach. Written to the platform activity log as `appuser.password-reset`.")
     @ApiResponse(responseCode = "200", description = "Set; the user.", content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = AppUserView.class)))
+    @ApiResponse(responseCode = "400", description = "`user.invalid-password`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, `user.pinned-credentials`, "
+            + "`user.issuer-password`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.write-failed`: the server could not write its user file; nothing was changed.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> resetPassword(@Parameter(description = ID) @PathVariable String id,
                                            @RequestBody ApiSiteSuperadminsController.PasswordBody body,
                                            @Parameter(description = DRY_RUN) @RequestParam(required = false)
@@ -214,8 +246,14 @@ public class ApiAppUsersController {
             + "pinned superadmin. Needs `MANAGE_APP_USERS`, and the user within reach. Written to the platform "
             + "activity log as `appuser.deleted`.")
     @ApiResponse(responseCode = "200", description = "Deleted; the user as they were.")
+    @ApiResponse(responseCode = "409", description = "`user.pinned-delete`, `user.self-delete` (the token's issuer).",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "404", description = "`user.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.write-failed`: the server could not write its user file; nothing was changed.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public AppUserView delete(@Parameter(description = ID) @PathVariable String id,
                                @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                Authentication authentication) {

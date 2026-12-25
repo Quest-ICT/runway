@@ -143,17 +143,18 @@ public class SiteSuperadminOperations {
     /** Changes a superadmin's display name and recovery address; an unset field keeps. Needs {@code MANAGE_TENANT_MASTERS}. */
     public SuperadminView edit(Caller caller, String id, Patch<String> displayName, Patch<String> email, Mode mode) {
         requireWriter(caller, false);
-        User user = existing(id);
-        User updated = profileChecked(() -> ConsoleUserService.withProfile(user,
-                displayName.set() ? displayName.value() : user.displayName(),
-                email.set() ? email.value() : user.recoveryEmail()));
-        if (caller instanceof mx.quest.runway.ops.Caller.Token
-                && !updated.recoveryEmail().equals(user.recoveryEmail())) {
-            guard.requireAny(caller, Permissions.SET_CREDENTIALS); // the address receives password-reset links
-        }
+        User updated = change(id, mode, user -> {
+            User next = profileChecked(() -> ConsoleUserService.withProfile(user,
+                    displayName.set() ? displayName.value() : user.displayName(),
+                    email.set() ? email.value() : user.recoveryEmail()));
+            if (caller instanceof mx.quest.runway.ops.Caller.Token
+                    && !next.recoveryEmail().equals(user.recoveryEmail())) {
+                guard.requireAny(caller, Permissions.SET_CREDENTIALS); // the address receives password-reset links
+            }
+            return next;
+        });
         if (mode.applies()) {
-            masters.save(updated);
-            activity.record(caller.auditActor(), "master.edited", caller.withAuditDetail(user.username()));
+            activity.record(caller.auditActor(), "master.edited", caller.withAuditDetail(updated.username()));
         }
         return SuperadminView.of(updated);
     }
@@ -169,15 +170,20 @@ public class SiteSuperadminOperations {
         if (user.sites().contains(site)) {
             return SuperadminView.of(user);
         }
-        List<String> assigned = new ArrayList<>(user.sites());
-        assigned.add(site);
-        User updated = withSites(user, assigned);
+        User updated;
+        try {
+            updated = change(id, mode, stored -> {
+                if (stored.sites().contains(site)) {
+                    return stored;
+                }
+                List<String> assigned = new ArrayList<>(stored.sites());
+                assigned.add(site);
+                return withSites(stored, assigned);
+            });
+        } catch (UsernameTakenException e) {
+            throw taken(e.username());
+        }
         if (mode.applies()) {
-            try {
-                masters.save(updated);
-            } catch (UsernameTakenException e) {
-                throw taken(e.username());
-            }
             activity.record(caller.auditActor(), "master.assigned", caller.withAuditDetail(user.username() + " @ "
                     + site));
             siteLog.auditNow(site, caller.auditActor(), "master.assigned", caller.withAuditDetail(user.username()));
@@ -195,11 +201,15 @@ public class SiteSuperadminOperations {
                     + "' is not a superadmin of '" + site + "'.", "siteId", Map.of());
         }
         requireNotSole(user, site);
-        List<String> assigned = new ArrayList<>(user.sites());
-        assigned.remove(site);
-        User updated = withSites(user, assigned);
+        User updated = change(id, mode, stored -> {
+            // Checked again under the store's lock: of two calls that each take one of a site's last two superadmins
+            // away, the second finds the other gone.
+            requireNotSole(stored, site);
+            List<String> assigned = new ArrayList<>(stored.sites());
+            assigned.remove(site);
+            return withSites(stored, assigned);
+        });
         if (mode.applies()) {
-            masters.save(updated);
             activity.record(caller.auditActor(), "master.unassigned", caller.withAuditDetail(user.username() + " @ "
                     + site));
             if (sites.exists(site)) {
@@ -243,7 +253,8 @@ public class SiteSuperadminOperations {
                     Map.of());
         }
         if (mode.applies()) {
-            masters.save(user.withPasswordHash(passwords.encode(password)));
+            String hash = passwords.encode(password); // before the change, which holds the store's lock
+            change(id, mode, stored -> stored.withPasswordHash(hash));
             activity.record(caller.auditActor(), "master.password-reset", caller.withAuditDetail(user.username()));
             for (String site : user.sites()) {
                 if (sites.exists(site)) {
@@ -263,7 +274,10 @@ public class SiteSuperadminOperations {
             requireNotSole(user, site);
         }
         if (mode.applies()) {
-            masters.delete(user.principalId());
+            if (!masters.delete(user.principalId(), stored -> stored.sites().forEach(site -> requireNotSole(stored,
+                    site)))) {
+                throw notFound(id);
+            }
             activity.record(caller.auditActor(), "master.deleted", caller.withAuditDetail(user.username()));
         }
         return SuperadminView.of(user);
@@ -280,9 +294,21 @@ public class SiteSuperadminOperations {
     }
 
     private User existing(String id) {
-        return masters.findByPrincipalId(id == null ? "" : id).orElseThrow(() -> new OperationException(
-                Kind.NOT_FOUND, "superadmin.not-found", "There is no site superadmin with the id '" + id + "'.")
-                .withConsoleMessage("op.users.error.noSuchUser"));
+        return masters.findByPrincipalId(id == null ? "" : id).orElseThrow(() -> notFound(id));
+    }
+
+    private static OperationException notFound(String id) {
+        return new OperationException(Kind.NOT_FOUND, "superadmin.not-found", "There is no site superadmin with the id '"
+                + id + "'.").withConsoleMessage("op.users.error.noSuchUser");
+    }
+
+    /**
+     * Applies {@code change} to the superadmin as stored at that moment ({@link TenantMasterStore#update}), so another
+     * change made since the call began stands; a dry run applies it to the stored record and keeps nothing.
+     */
+    private User change(String id, Mode mode, java.util.function.UnaryOperator<User> change) {
+        return mode.applies() ? masters.update(id == null ? "" : id, change).orElseThrow(() -> notFound(id))
+                : change.apply(existing(id));
     }
 
     private String existingSite(String siteId) {

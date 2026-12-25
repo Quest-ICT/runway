@@ -5,6 +5,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -14,7 +16,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipInputStream;
 import mx.quest.runway.storage.AtomicFiles;
 import mx.quest.runway.storage.PathSafety;
@@ -39,8 +45,10 @@ import org.springframework.stereotype.Service;
  *
  * <p>All mutations are kernel-owned and operate only under the plugins root resolved traversal-safely by
  * {@link StorageLayout#pluginDir(String)}; an id that is unsafe or would escape the root is rejected before any
- * filesystem touch. Authority to <em>call</em> these methods is enforced at the controller (a platform op
- * reserved to the application master/wildcard admin); this service assumes an already-authorized caller.
+ * filesystem touch. They run one at a time ({@link #exclusively}), and a folder is put in place or taken away by
+ * rename ({@link PluginFolders}), so none leaves a half-written plugin. Authority to <em>call</em> these methods is
+ * enforced by the caller (a platform op reserved to the application master/wildcard admin); this service assumes an
+ * already-authorized caller.
  */
 @Service
 public class PluginAdminService {
@@ -60,6 +68,12 @@ public class PluginAdminService {
     static final int MAX_ARCHIVE_ENTRIES = 10_000;
     /** The archive's whole unpacked size may be at most this many times the per-entry cap (default 1 GiB). */
     static final int TOTAL_ENTRY_MULTIPLE = 8;
+    /** How much of an archive's {@code plugin.yml} {@link #archivedId} reads. */
+    private static final long MAX_DESCRIPTOR_BYTES = 1024 * 1024;
+
+    /** One plugin change at a time: the console and the admin API share it. */
+    private final ReentrantLock changes = new ReentrantLock();
+    private final PluginFolders folders = new PluginFolders();
 
     /** This boot's contained failures and refused contributions per plugin; {@code null} outside a context. */
     private final ContributionGuard guard;
@@ -182,8 +196,11 @@ public class PluginAdminService {
         ContributionGuard.PluginHealth health = loaded && guard != null ? guard.health(id)
                 : ContributionGuard.PluginHealth.CLEAN;
         List<String> warnings = loaded && compliance != null ? compliance.warnings(id) : List.of();
-        boolean quarantined = present && PluginQuarantine.read(layout.external(), id).isPresent()
-                && blockedReason != null && blockedReason.startsWith("quarantined");
+        // From the marker, not from the blocked reason: a quarantined plugin that is also disabled is not a candidate
+        // for the next boot, so it has no reason, but it would be blocked as soon as it is enabled.
+        boolean quarantined = present && wellFormed && PluginQuarantine.read(layout.external(), id)
+                .filter(marker -> PluginQuarantine.isBuild(marker, classification.descriptor(), root.resolve(id)))
+                .isPresent();
         return new PluginInstallation(id, classification.name(id), classification.version(), enabledOnDisk,
                 wellFormed, loaded, present, blockedReason, classification.malformedReason(), requiredBy,
                 status, drift, hasSettings, EssentialAllowlist.contains(id), health.failures(), health.lastError(),
@@ -282,40 +299,129 @@ public class PluginAdminService {
      * so the folder name always equals the id — the loader's hard rule), replacing a prior install of the same
      * id. The plugin does <b>not</b> load until the next restart.
      *
-     * @return the validated descriptor of the installed plugin
+     * <p>An upgrade keeps the plugin <b>enabled or disabled</b> as it was: that is the operator's choice, of which the
+     * package's own {@code plugin.yml} knows nothing, so its {@code enabled:} line is set as the installed one's was. On
+     * a first install the package decides. A quarantine marker is
+     * cleared only when it is about another build (another version or other jars): the build that broke a start stays
+     * quarantined when it is installed again.
+     *
      * <p>An archive whose id is an <b>essential</b> one ({@link EssentialAllowlist}) is refused before anything is
      * moved: the essential plugin's exemptions (no linkage scan or surface check, cannot be disabled or uninstalled,
      * its failure takes every tenant page to 503) are claimed by id, so the only copy the platform treats as essential
      * is the one the Runway installer/seed delivers.
      *
+     * @return the descriptor as installed; its {@link PluginDescriptor#isEnabled()} says whether the next start loads
+     *         the plugin
      * @throws IllegalArgumentException if the archive has no {@code plugin.yml}, the descriptor is invalid or names an
      *                                  essential plugin, or an entry path would escape the extraction root (zip-slip)
+     * @throws UncheckedIOException     if the server could not write its files; the prior version is then in place
      */
     public PluginDescriptor install(InputStream zip) {
+        return install(zip, id -> { });
+    }
+
+    /**
+     * {@link #install(InputStream)}, asking {@code allowed} with the archive's plugin id before anything installed is
+     * touched, under the lock of {@link #exclusively}: whatever it throws stops the install and leaves this method.
+     */
+    public PluginDescriptor install(InputStream zip, Consumer<String> allowed) {
         Path staging = createTempDir("runway-plugin-install");
         try {
             extractZip(zip, staging);
             Path descriptorFile = checkedDescriptor(staging);
             PluginDescriptor descriptor = parse(descriptorFile);
-            Path contentRoot = descriptorFile.getParent();
             Path target = layout.pluginDir(descriptor.id()); // traversal-safe; id already validated safe
-            mkdirs(target.getParent());
-            // Build the new version FULLY into a sibling before touching the existing one, so a cross-device
-            // copy that fails leaves the prior install intact. The final swap is a same-filesystem rename (the
-            // heavy copy already happened), so it cannot leave a half-written target.
-            Path incoming = target.resolveSibling(descriptor.id() + ".installing");
-            deleteRecursively(incoming); // clear any leftover from an aborted install
-            moveTree(contentRoot, incoming);
-            deleteRecursively(target);   // brief window: remove the old, then rename the new into place
-            moveTree(incoming, target);
-            // A new install is a different build: the plugin gets a fresh chance on the next boot.
-            if (PluginQuarantine.clear(layout.external(), descriptor.id())) {
-                log.info("cleared the quarantine marker of plugin '{}' (a new build was installed)", descriptor.id());
+            // The new version is built whole beside the installed one, outside the lock (a copy may take a while);
+            // the change itself is two renames.
+            Path work = folders.open(layout.plugins(), descriptor.id());
+            try {
+                Path incoming = folders.stage(descriptorFile.getParent(), work);
+                return exclusively(() -> {
+                    allowed.accept(descriptor.id());
+                    folders.recover(layout.plugins());
+                    boolean enabled = enabledOnceInstalled(descriptor);
+                    if (enabled != descriptor.isEnabled()) {
+                        writeEnabled(incoming.resolve(DESCRIPTOR), descriptor.id(), enabled);
+                    }
+                    PluginDescriptor installed = parse(incoming.resolve(DESCRIPTOR));
+                    folders.swapIn(work, target);
+                    folders.clearOldStaging(layout.plugins(), descriptor.id());
+                    clearOutdatedQuarantine(installed, target);
+                    log.info("installed plugin '{}' v{}{} (applies on restart)", installed.id(), installed.version(),
+                            installed.isEnabled() ? "" : ", disabled");
+                    return installed;
+                });
+            } finally {
+                folders.close(work);
             }
-            log.info("installed plugin '{}' v{} (applies on restart)", descriptor.id(), descriptor.version());
-            return descriptor;
         } finally {
-            deleteRecursively(staging);
+            folders.deleteQuietly(staging);
+        }
+    }
+
+    /** Deletes {@code installed}'s quarantine marker unless it is about this very build. */
+    private void clearOutdatedQuarantine(PluginDescriptor installed, Path folder) {
+        if (PluginQuarantine.read(layout.external(), installed.id())
+                .filter(marker -> PluginQuarantine.isBuild(marker, installed, folder)).isPresent()) {
+            log.warn("plugin '{}' v{} is the build that broke an earlier start: it stays quarantined until Retry",
+                    installed.id(), installed.version());
+        } else if (PluginQuarantine.clear(layout.external(), installed.id())) {
+            log.info("cleared the quarantine marker of plugin '{}' (another build was installed)", installed.id());
+        }
+    }
+
+    /**
+     * Whether the plugin {@code packaged} describes is enabled once installed: as the installed one is, on or off, since
+     * that is the operator's choice; for a first install, as the package says.
+     */
+    public boolean enabledOnceInstalled(PluginDescriptor packaged) {
+        return descriptor(packaged.id()).map(PluginDescriptor::isEnabled).orElse(packaged.isEnabled());
+    }
+
+    /**
+     * Runs {@code change} with no other plugin change of this node at the same time. Every change here takes this lock
+     * itself; a caller that checks a plugin's state before changing it holds it around both.
+     */
+    public <T> T exclusively(Supplier<T> change) {
+        changes.lock();
+        try {
+            return change.get();
+        } finally {
+            changes.unlock();
+        }
+    }
+
+    /**
+     * The id of the plugin in {@code archive}, read from its {@code plugin.yml} without unpacking the rest; empty when
+     * there is none to read (an install then says why).
+     */
+    public java.util.Optional<String> archivedId(Path archive) {
+        try (ZipFile zip = new ZipFile(archive.toFile())) {
+            ZipEntry descriptor = null;
+            Path found = null;
+            for (ZipEntry entry : java.util.Collections.list(zip.entries())) {
+                Path path = Path.of(entry.getName()).normalize();
+                if (entry.isDirectory() || path.getNameCount() > 2 || !path.endsWith(DESCRIPTOR)) {
+                    continue;
+                }
+                // As findDescriptor: at the root, else in the first wrapping folder by name (the folders are compared,
+                // not the whole paths: "a" comes before "a-b", but "a/plugin.yml" after "a-b/plugin.yml").
+                if (found == null || path.getNameCount() < found.getNameCount()
+                        || path.getNameCount() == 2 && found.getNameCount() == 2
+                        && path.getName(0).compareTo(found.getName(0)) < 0) {
+                    descriptor = entry;
+                    found = path;
+                }
+            }
+            if (descriptor == null) {
+                return java.util.Optional.empty();
+            }
+            try (InputStream in = zip.getInputStream(descriptor)) {
+                return java.util.Optional.ofNullable(PluginDescriptor.read(
+                        new java.io.ByteArrayInputStream(Zips.readBounded(in, MAX_DESCRIPTOR_BYTES))).id());
+            }
+        } catch (IOException | RuntimeException unreadable) {
+            return java.util.Optional.empty();
         }
     }
 
@@ -332,7 +438,7 @@ public class PluginAdminService {
             extractZip(zip, staging);
             return parse(checkedDescriptor(staging));
         } finally {
-            deleteRecursively(staging);
+            folders.deleteQuietly(staging);
         }
     }
 
@@ -368,10 +474,19 @@ public class PluginAdminService {
             throw new IllegalArgumentException("plugin '" + id + "' is an essential security-floor plugin and "
                     + "cannot be disabled — it provides the platform's abuse/brute-force protection");
         }
-        Path descriptorFile = requireFolder(id).resolve(DESCRIPTOR);
-        if (!Files.isRegularFile(descriptorFile)) {
-            throw new IllegalArgumentException("plugin '" + id + "' has no " + DESCRIPTOR);
-        }
+        exclusively(() -> {
+            Path descriptorFile = requireFolder(id).resolve(DESCRIPTOR);
+            if (!Files.isRegularFile(descriptorFile)) {
+                throw new IllegalArgumentException("plugin '" + id + "' has no " + DESCRIPTOR);
+            }
+            writeEnabled(descriptorFile, id, enabled);
+            log.info("plugin '{}' {} (applies on restart)", id, enabled ? "enabled" : "disabled");
+            return null;
+        });
+    }
+
+    /** Sets the one top-level {@code enabled:} line of a {@code plugin.yml}, leaving every other line as it is. */
+    private static void writeEnabled(Path descriptorFile, String id, boolean enabled) {
         List<String> lines = readLines(descriptorFile);
         String replacement = "enabled: " + enabled;
         boolean replaced = false;
@@ -387,8 +502,27 @@ public class PluginAdminService {
         if (!replaced) {
             lines.add(replacement);
         }
-        writeLines(descriptorFile, lines);
-        log.info("plugin '{}' {} (applies on restart)", id, enabled ? "enabled" : "disabled");
+        byte[] content = (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8);
+        requireReadsAs(content, id, enabled);
+        try {
+            AtomicFiles.write(descriptorFile, content);
+        } catch (IOException e) {
+            throw new UncheckedIOException("writing " + descriptorFile, e);
+        }
+    }
+
+    /** Refuses a rewrite that would not say what was asked: a file in YAML's bracket form has no line to set. */
+    private static void requireReadsAs(byte[] content, String id, boolean enabled) {
+        PluginDescriptor rewritten;
+        try {
+            rewritten = PluginDescriptor.read(new java.io.ByteArrayInputStream(content));
+        } catch (RuntimeException unreadable) {
+            rewritten = null;
+        }
+        if (rewritten == null || rewritten.isEnabled() != enabled) {
+            throw new IllegalArgumentException("the " + DESCRIPTOR + " of plugin '" + id + "' is written in a form "
+                    + "whose enabled: line cannot be set; add a line 'enabled: " + enabled + "' to it by hand");
+        }
     }
 
     /**
@@ -402,17 +536,22 @@ public class PluginAdminService {
         if (!PathSafety.isSafeId(id)) {
             throw new IllegalArgumentException("unsafe plugin id: " + id);
         }
-        boolean cleared = PluginQuarantine.clear(layout.external(), id);
+        boolean cleared = exclusively(() -> PluginQuarantine.clear(layout.external(), id));
         if (cleared) {
             log.info("cleared the quarantine marker of plugin '{}' — it will be tried again on the next boot", id);
         }
         return cleared;
     }
 
+    /** Whether {@code id} has a quarantine marker, which {@link #retry} would clear, whatever its state is. */
+    public boolean hasQuarantineMarker(String id) {
+        return PluginQuarantine.marked(layout.external(), id);
+    }
+
     /**
-     * Removes a plugin's install folder entirely. App-level settings ({@code external/plugin-settings/<id>.yml})
-     * and tenant-generated data live <b>outside</b> the install dir and are intentionally <b>not</b> touched, so
-     * a later reinstall resumes with its configuration. Applies on restart.
+     * Removes a plugin's install folder, whole or not at all. App-level settings
+     * ({@code external/plugin-settings/<id>.yml}) and tenant-generated data live <b>outside</b> the install dir and
+     * are intentionally <b>not</b> touched, so a later reinstall resumes with its configuration. Applies on restart.
      *
      * @throws IllegalArgumentException if the id is unsafe/escapes the root, no such plugin folder exists, or the
      *                                  plugin is an essential security-floor plugin
@@ -422,9 +561,11 @@ public class PluginAdminService {
             throw new IllegalArgumentException("plugin '" + id + "' is an essential security-floor plugin and "
                     + "cannot be uninstalled from the console");
         }
-        Path folder = requireFolder(id);
-        deleteRecursively(folder);
-        log.info("uninstalled plugin '{}' (applies on restart)", id);
+        exclusively(() -> {
+            folders.remove(layout.plugins(), id, requireFolder(id));
+            log.info("uninstalled plugin '{}' (applies on restart)", id);
+            return null;
+        });
     }
 
     // ---- internals --------------------------------------------------------------------------------------
@@ -433,9 +574,9 @@ public class PluginAdminService {
     private record Classification(boolean wellFormed, boolean enabled, PluginDescriptor descriptor,
                                   String malformedReason) {
         static Classification absentButRunning() {
-            // Running this boot but its folder is gone: it loaded, so treat it as well-formed + enabled for
-            // labelling; the row is flagged via present=false / drift and shows as PENDING (uninstall).
-            return new Classification(true, true, null, null);
+            // Running this boot but its folder is gone: it loaded, so it was well-formed, and no folder says enabled
+            // any more; the row is flagged via present=false / drift and shows as PENDING (uninstall).
+            return new Classification(true, false, null, null);
         }
 
         String name(String id) {
@@ -523,6 +664,9 @@ public class PluginAdminService {
      * unpacking may write: each entry to {@code maxEntryBytes}, the whole archive to {@value #TOTAL_ENTRY_MULTIPLE}
      * times that, and the count to {@value #MAX_ARCHIVE_ENTRIES} entries. A small upload of many highly compressed
      * entries would otherwise fill the temporary folder, each entry staying under its own cap.
+     *
+     * @throws IllegalArgumentException for an archive that cannot be unpacked
+     * @throws UncheckedIOException     when the server cannot write its temporary files
      */
     private void extractZip(InputStream zip, Path destRoot) {
         Path normalizedRoot = destRoot.toAbsolutePath().normalize();
@@ -547,7 +691,7 @@ public class PluginAdminService {
                     try (OutputStream out = Files.newOutputStream(resolved)) {
                         long cap = Math.min(maxEntryBytes, budget);
                         try {
-                            budget -= Zips.copyBounded(zin, out, cap);
+                            budget -= Zips.copyBounded(zin, new ServerWrites(out), cap);
                         } catch (IOException over) {
                             // Only the cap's own refusal is the budget running out; a corrupt entry or a full disk
                             // stays what it is.
@@ -562,7 +706,47 @@ public class PluginAdminService {
                 zin.closeEntry();
             }
         } catch (IOException e) {
-            throw new UncheckedIOException("extracting uploaded plugin archive", e);
+            if (isServerFault(e)) {
+                throw new UncheckedIOException("unpacking the plugin archive", e);
+            }
+            throw new IllegalArgumentException("unpacking the plugin archive", e);
+        }
+    }
+
+    /** Whether creating a file failed for the server's own reasons, not for a name or a shape the archive holds. */
+    private static boolean isServerFault(IOException e) {
+        if (e instanceof AccessDeniedException) {
+            return true;
+        }
+        String reason = e instanceof FileSystemException file ? file.getReason() : null;
+        return reason != null && (reason.contains("No space left") || reason.contains("Read-only")
+                || reason.contains("quota") || reason.contains("Too many open files"));
+    }
+
+    /**
+     * Writes whose failure is the server's (a full disk, say), told apart from an archive that cannot be read: it
+     * leaves as an {@link UncheckedIOException}, which the reading side's handler does not take for its own.
+     */
+    private static final class ServerWrites extends OutputStream {
+
+        private final OutputStream out;
+
+        ServerWrites(OutputStream out) {
+            this.out = out;
+        }
+
+        @Override
+        public void write(int b) {
+            write(new byte[] {(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] bytes, int offset, int length) {
+            try {
+                out.write(bytes, offset, length);
+            } catch (IOException e) {
+                throw new UncheckedIOException("unpacking the plugin archive", e);
+            }
         }
     }
 
@@ -585,55 +769,6 @@ public class PluginAdminService {
         return null;
     }
 
-    private static void moveTree(Path from, Path to) {
-        try {
-            Files.move(from, to);
-        } catch (IOException atomicFailed) {
-            copyTree(from, to); // cross-device or non-empty: fall back to a recursive copy
-        }
-    }
-
-    private static void copyTree(Path from, Path to) {
-        try (var walk = Files.walk(from)) {
-            for (Path source : walk.sorted().toList()) {
-                Path destination = to.resolve(from.relativize(source).toString());
-                if (Files.isDirectory(source)) {
-                    Files.createDirectories(destination);
-                } else {
-                    Files.createDirectories(destination.getParent());
-                    Files.copy(source, destination);
-                }
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("copying plugin tree into place", e);
-        }
-    }
-
-    private static void deleteRecursively(Path path) {
-        if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        try (var walk = Files.walk(path)) {
-            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
-                try {
-                    Files.deleteIfExists(p);
-                } catch (IOException e) {
-                    throw new UncheckedIOException("deleting " + p, e);
-                }
-            });
-        } catch (IOException e) {
-            throw new UncheckedIOException("deleting " + path, e);
-        }
-    }
-
-    private static void mkdirs(Path dir) {
-        try {
-            Files.createDirectories(dir);
-        } catch (IOException e) {
-            throw new UncheckedIOException("creating " + dir, e);
-        }
-    }
-
     private static Path createTempDir(String prefix) {
         try {
             return Files.createTempDirectory(prefix);
@@ -647,14 +782,6 @@ public class PluginAdminService {
             return new ArrayList<>(Files.readAllLines(file, StandardCharsets.UTF_8));
         } catch (IOException e) {
             throw new UncheckedIOException("reading " + file, e);
-        }
-    }
-
-    private static void writeLines(Path file, List<String> lines) {
-        try {
-            AtomicFiles.write(file, (String.join("\n", lines) + "\n").getBytes(StandardCharsets.UTF_8));
-        } catch (IOException e) {
-            throw new UncheckedIOException("writing " + file, e);
         }
     }
 

@@ -50,6 +50,9 @@ public class ApiAppPermissionsController {
     private static final String DRY_RUN = ApiPlatformSettingsController.DRY_RUN;
     private static final String BASE = ApiPaths.APP;
     private static final String PROBLEM = ApiProblem.MEDIA_TYPE;
+    private static final String ROLE_REFUSALS = "`auth.forbidden`; `permission.beyond-authority` or "
+            + "`role.beyond-authority`: the change touches a permission the token does not hold, or a user who holds the "
+            + "role holds more than the token does (a change of a role reaches every holder).";
     private static final String REFUSALS = "`permissions.not-allowed`, `permission.beyond-authority`, "
             + "`role.beyond-authority`, `user.beyond-authority`, or a missing permission.";
 
@@ -74,11 +77,13 @@ public class ApiAppPermissionsController {
     @PutMapping(BASE + "/users/{userId}/roles/{role}")
     @Operation(summary = "Assign a role to a user", description = "Needs `MANAGE_APP_USERS`; the token must hold every "
             + "key the role carries. Written to the platform activity log as `permissions.role-assigned`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
     @ApiResponse(responseCode = "403", description = REFUSALS, content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`permissions.invalid`: no such role.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView assignRole(@Parameter(description = USER_ID) @PathVariable String userId,
                                       @Parameter(description = ROLE) @PathVariable String role,
                                       @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
@@ -92,8 +97,10 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Take a role from a user", description = "Not the user's access tier, which is changed on "
             + "the user. Needs `MANAGE_APP_USERS`; the token must hold every key the role carries. Written to the "
             + "platform activity log as `permissions.role-revoked`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
     @ApiResponse(responseCode = "403", description = REFUSALS, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView revokeRole(@Parameter(description = USER_ID) @PathVariable String userId,
                                       @Parameter(description = ROLE) @PathVariable String role,
@@ -108,9 +115,11 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Grant a permission to a user",
             description = "Needs `MANAGE_APP_USERS`; the token must hold the "
             + "key. Written to the platform activity log as `permissions.permission-granted`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
     @ApiResponse(responseCode = "422", description = "`permission.not-found`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView grantPermission(@Parameter(description = USER_ID) @PathVariable String userId,
                                            @Parameter(description = KEY_PARAM) @PathVariable String key,
                                            @Parameter(description = DRY_RUN) @RequestParam(required = false)
@@ -124,7 +133,9 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Remove a permission granted to a user", description = "Removes a direct grant; what the "
             + "user's roles carry is unchanged. Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the "
             + "platform activity log as `permissions.permission-revoked`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView revokePermission(@Parameter(description = USER_ID) @PathVariable String userId,
                                             @Parameter(description = KEY_PARAM) @PathVariable String key,
                                             @Parameter(description = DRY_RUN) @RequestParam(required = false)
@@ -146,7 +157,7 @@ public class ApiAppPermissionsController {
     @PostMapping(BASE + "/roles")
     @Operation(summary = "Create a custom role", description = "Creates a role that carries no permission of its own "
             + "yet. Needs `MANAGE_APP_USERS`. Written to the platform activity log as `permissions.role-created`.")
-    @ApiResponse(responseCode = "201", description = "Created; the matrix after the change.", content = @Content(
+    @ApiResponse(responseCode = "201", description = "Created; the matrix after the change (for a dry run, as it still is).", content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = PlatformPermissionsView.class)))
     @ApiResponse(responseCode = "422", description = "`permissions.invalid`: a malformed or taken name, or an unknown "
             + "role inherited.", content = @Content(mediaType = PROBLEM,
@@ -170,7 +181,9 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Delete a custom role", description = "Refused while another role inherits it. Users who "
             + "held it lose what it carried. Needs `MANAGE_APP_USERS`. Written to the platform activity log as "
             + "`permissions.role-deleted`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
+    @ApiResponse(responseCode = "403", description = ROLE_REFUSALS, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`permissions.invalid`: not a custom role, or still inherited.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView deleteRole(@Parameter(description = CUSTOM_ROLE) @PathVariable String role,
@@ -185,7 +198,12 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Add a permission to a role", description = "Every holder of the role gains it. Not on "
             + "`SYSTEMADMIN`, which holds every key already. Needs `MANAGE_APP_USERS`; the token must hold the key. "
             + "Written to the platform activity log as `permissions.role-permission-granted`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
+    @ApiResponse(responseCode = "403", description = ROLE_REFUSALS, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "422", description = "`permissions.invalid`: no such role, or one that cannot be "
+            + "changed; `permission.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView grantToRole(@Parameter(description = ROLE) @PathVariable String role,
                                        @Parameter(description = KEY_PARAM) @PathVariable String key,
                                        @Parameter(description = DRY_RUN) @RequestParam(required = false)
@@ -197,9 +215,14 @@ public class ApiAppPermissionsController {
 
     @DeleteMapping(BASE + "/roles/{role}/permissions/{key}")
     @Operation(summary = "Take a permission from a role", description = "Every holder of the role loses it, unless "
-            + "granted another way. Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the site's audit "
-            + "log as `permissions.role-permission-revoked`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+            + "granted another way. Needs `MANAGE_APP_USERS`; the token must hold the key. Written to the platform "
+            + "activity log as `permissions.role-permission-revoked`.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
+    @ApiResponse(responseCode = "403", description = ROLE_REFUSALS, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "422", description = "`permissions.invalid`: no such role, or one that cannot be "
+            + "changed; `permission.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView revokeFromRole(@Parameter(description = ROLE) @PathVariable String role,
                                           @Parameter(description = KEY_PARAM) @PathVariable String key,
                                           @Parameter(description = DRY_RUN) @RequestParam(required = false)
@@ -213,7 +236,12 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Make a custom role inherit another", description = "Holders of `role` gain what `parent` "
             + "carries; a cycle is refused. Needs `MANAGE_APP_USERS`; the token must hold every key of `parent`. "
             + "Written to the platform activity log as `permissions.role-inherit-added`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
+    @ApiResponse(responseCode = "403", description = ROLE_REFUSALS, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "422", description = "`permissions.invalid`: no such role, or one that cannot be "
+            + "changed; `permission.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`permissions.conflict`: the edge would make a cycle.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView addInherit(@Parameter(description = CUSTOM_ROLE) @PathVariable String role,
@@ -230,7 +258,12 @@ public class ApiAppPermissionsController {
     @Operation(summary = "Stop a custom role inheriting another",
             description = "Needs `MANAGE_APP_USERS`. Written to the "
             + "platform activity log as `permissions.role-inherit-removed`.")
-    @ApiResponse(responseCode = "200", description = "The matrix after the change.")
+    @ApiResponse(responseCode = "200", description = "The matrix after the change; for a dry run, as it still is.")
+    @ApiResponse(responseCode = "403", description = ROLE_REFUSALS, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "422", description = "`permissions.invalid`: no such role, or one that cannot be "
+            + "changed; `permission.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PlatformPermissionsView removeInherit(@Parameter(description = CUSTOM_ROLE) @PathVariable String role,
                                          @Parameter(description = "The inherited custom role.") @PathVariable
                                          String parent,

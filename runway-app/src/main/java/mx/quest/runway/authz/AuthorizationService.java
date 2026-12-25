@@ -195,6 +195,16 @@ public class AuthorizationService {
         return keys;
     }
 
+    /**
+     * Whether {@code principal} holds {@code roleName} in the scope: as its access tier, assigned, or inherited by a
+     * role it holds. A change of that role changes what this principal may do.
+     */
+    public boolean holdsRole(RunwayUserDetails principal, String tenancyId, String roleName) {
+        RoleGraph graph = graphFor(principal.realm(), tenancyId);
+        return assignedRoleNames(principal, tenancyId).stream()
+                .anyMatch(held -> graph.effectiveRoleNames(held).contains(roleName));
+    }
+
     private Set<String> assignedRoleNames(RunwayUserDetails principal, String tenancyId) {
         Set<String> names = new HashSet<>(principal.roles());
         names.addAll(grantsFor(principal.realm(), tenancyId).rolesOf(principal.principalId()));

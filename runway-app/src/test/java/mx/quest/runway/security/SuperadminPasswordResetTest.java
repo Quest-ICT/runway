@@ -125,8 +125,36 @@ class SuperadminPasswordResetTest {
                 new ByteArrayInputStream("Piped-pw-1\nignored\n".getBytes(StandardCharsets.UTF_8)),
                 new PrintStream(err));
         assertThat(new String(read)).isEqualTo("Piped-pw-1");
+        assertThat(err.toString(StandardCharsets.UTF_8)).as("a person typing there is told that it shows")
+                .contains("standard input", "shown as it is typed").doesNotContain("Piped-pw-1");
         assertThat(SuperadminPasswordReset.string(Map.of("server", Map.of("port", 9090)), "server", "port"))
                 .contains("9090");
+    }
+
+    @Test
+    void theCommandLineNamesTheDataFolderAndForce() {
+        var plain = SuperadminPasswordReset.Options.of(new String[] {"--reset-superadmin-password"});
+        assertThat(plain.external()).as("the configured folder").isNull();
+        assertThat(plain.force()).isFalse();
+        var full = SuperadminPasswordReset.Options.of(new String[] {"--reset-superadmin-password", "--force",
+                "--runway.storage.external=/opt/runway-data/external"});
+        assertThat(full.external()).isEqualTo(Path.of("/opt/runway-data/external"));
+        assertThat(full.force()).isTrue();
+    }
+
+    /** The configuration may sit in the installation folder and the data elsewhere, as an installed service has it. */
+    @Test
+    void theDataFolderComesFromTheConfigurationAndADisabledLogStaysEmpty(@TempDir Path install) throws IOException {
+        Path config = install.resolve("application.yml");
+        Files.writeString(config, "runway:\n  security:\n    app-master-id: app-master\n  storage:\n    external: \""
+                + external + "\"\n  app-activity:\n    enabled: false\n");
+        int code = SuperadminPasswordReset.reset(config, null, "Brand-new-1".toCharArray(), false,
+                (host, port) -> false, new PrintStream(out, true, StandardCharsets.UTF_8),
+                new PrintStream(err, true, StandardCharsets.UTF_8));
+        assertThat(code).as(text(err)).isEqualTo(0);
+        assertThat(hash()).isNotEqualTo(OLD);
+        assertThat(external.resolve("activity")).as("the log is off").doesNotExist();
+        assertThat(install.resolve("app-users.yml")).doesNotExist();
     }
 
     private int reset(String password, boolean force, SuperadminPasswordReset.PortProbe probe) {

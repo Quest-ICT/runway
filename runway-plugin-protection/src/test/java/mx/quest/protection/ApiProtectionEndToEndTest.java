@@ -3,6 +3,9 @@ package mx.quest.protection;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.SocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,9 +15,11 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 import mx.quest.runway.RunwayApplication;
+import mx.quest.runway.api.ApiDescriptionChecks;
 import mx.quest.runway.api.ApiListener;
 import mx.quest.runway.api.token.ApiTokenService;
 import mx.quest.runway.log.AppActivityLog;
@@ -34,23 +39,44 @@ import mx.quest.runway.spi.model.Realm;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
+import org.eclipse.jetty.server.ConnectionMetaData;
+import org.eclipse.jetty.server.Connector;
+import org.eclipse.jetty.server.HttpConfiguration;
+import org.eclipse.jetty.server.Request;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.jetty.servlet.JettyServletWebServerFactory;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The protection group of the admin API over HTTP, on the whole application with this module installed as its
  * essential plugin, called with real API tokens: which keys each call needs, that a site token never reaches the
- * platform's protection and one site's token never reaches another site's, the block rules, and the activity lines.
+ * platform's protection and one site's token never reaches another site's, the block rules, the activity lines, and
+ * that a block turns the blocked peer away at the edge. The served description lists the group, and meets the checks
+ * the kernel's operations do.
  */
 @SpringBootTest(classes = RunwayApplication.class, webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(ApiProtectionEndToEndTest.PeerFromHeader.class)
 class ApiProtectionEndToEndTest {
 
     private static final String PW = "Secret-Pass-7";
     private static final String APP = "/__api/v1/app/protection";
     private static final String BLOCKS = APP + "/blocks";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
     private static Path external;
 
     @DynamicPropertySource
@@ -108,7 +134,177 @@ class ApiProtectionEndToEndTest {
     @Autowired
     private PluginManager plugins;
 
+    @LocalServerPort
+    private int port;
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    private RequestMappingHandlerMapping handlerMapping;
+
     private final HttpClient client = HttpClient.newHttpClient();
+
+    /**
+     * Lets a request on the public port say which peer it comes from, below everything Runway does: Jetty itself then
+     * renders that peer's address for the application, in its own form.
+     */
+    @TestConfiguration(proxyBeanMethods = false)
+    static class PeerFromHeader {
+
+        @Bean
+        WebServerFactoryCustomizer<JettyServletWebServerFactory> peerFromHeader() {
+            HttpConfiguration.Customizer customizer = (request, headers) -> {
+                String peer = request.getHeaders().get("X-Test-Peer");
+                return peer == null ? request : new Request.Wrapper(request) {
+                    @Override
+                    public ConnectionMetaData getConnectionMetaData() {
+                        return new ConnectionMetaData.Wrapper(super.getConnectionMetaData()) {
+                            @Override
+                            public SocketAddress getRemoteSocketAddress() {
+                                return new InetSocketAddress(InetAddress.ofLiteral(peer), 40_000);
+                            }
+                        };
+                    }
+                };
+            };
+            return factory -> factory.addServerCustomizers(server -> {
+                for (Connector connector : server.getConnectors()) {
+                    connector.getConnectionFactories().forEach(protocol -> {
+                        if (protocol instanceof HttpConfiguration.ConnectionFactory http) {
+                            http.getHttpConfiguration().addCustomizer(customizer);
+                        }
+                    });
+                }
+            });
+        }
+
+        /** Shows the address the application sees, and lets the request go on. */
+        @Bean
+        SeenPeers seenPeers() {
+            return new SeenPeers();
+        }
+    }
+
+    /** The peers' addresses as the servlet API gave them. */
+    static final class SeenPeers implements jakarta.servlet.ServletRequestListener {
+
+        private final Set<String> seen = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+        @Override
+        public void requestInitialized(jakarta.servlet.ServletRequestEvent event) {
+            seen.add(event.getServletRequest().getRemoteAddr());
+        }
+    }
+
+    @Autowired
+    private SeenPeers peers;
+
+    /**
+     * An operator blocks an address as people write it; the peer arrives as Jetty writes it, bracketed and in full;
+     * it is refused before any site is looked up, on every page, and served again once unblocked.
+     */
+    @Test
+    void aBlockedIpv6PeerIsRefusedAtTheEdge() throws Exception {
+        String master = token("e-master", Set.of("MANAGE_PROTECTION"));
+        String peer = "2001:db8:42::7";
+        assertThat(from(peer).statusCode()).as("before the block").isNotEqualTo(403);
+        assertThat(peers.seen).as("the form the address arrives in").contains("[2001:db8:42:0:0:0:0:7]");
+
+        HttpResponse<String> blocked = post(master, BLOCKS, "{\"ip\":\"2001:DB8:42:0::7\",\"seconds\":0}");
+        assertThat(blocked.statusCode()).isEqualTo(200);
+        assertThat(blocked.body()).as("the answer names the canonical form").contains("\"ip\":\"" + peer + "\"");
+        HttpResponse<String> refused = from(peer);
+        assertThat(refused.statusCode()).isEqualTo(403);
+        assertThat(refused.body()).contains("Forbidden");
+        assertThat(from("2001:db8:42::8").statusCode()).as("its neighbour").isNotEqualTo(403);
+
+        assertThat(delete(master, BLOCKS + "?ip=" + peer).body()).contains("\"removed\":true");
+        assertThat(from(peer).statusCode()).isNotEqualTo(403);
+    }
+
+    private HttpResponse<String> from(String peer) throws Exception {
+        return send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/")).header("X-Test-Peer", peer)
+                .GET());
+    }
+
+    @Test
+    void theBlocksComeInPagesWithTheirTotals() throws Exception {
+        String master = token("g-master", Set.of("MANAGE_PROTECTION"));
+        for (int i = 1; i <= 3; i++) {
+            assertThat(post(master, BLOCKS, "{\"ip\":\"2001:db8:77:" + i + "::/64\",\"seconds\":0}").statusCode())
+                    .isEqualTo(200);
+        }
+        try {
+            JsonNode first = JSON.readTree(get(master, BLOCKS + "?limit=2&manual=true").body());
+            assertThat(first.path("blocks").size()).isEqualTo(2);
+            assertThat(first.path("manualTotal").asInt()).isEqualTo(3);
+            assertThat(first.path("automaticTotal").asInt()).isZero();
+            String next = java.net.URLEncoder.encode(first.path("next").asString(),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            JsonNode last = JSON.readTree(get(master, BLOCKS + "?limit=2&manual=true&cursor=" + next).body());
+            assertThat(last.path("blocks").size()).isEqualTo(1);
+            assertThat(last.has("next")).as("absent on the last page").isFalse();
+            JsonNode whole = JSON.readTree(get(master, BLOCKS).body());
+            assertThat(whole.path("blocks").size()).as("a call as before shows them all").isEqualTo(3);
+            assertThat(whole.has("offenders") && whole.has("ended")).isTrue();
+        } finally {
+            for (int i = 1; i <= 3; i++) {
+                delete(master, BLOCKS + "?ip=2001:db8:77:" + i + "::/64");
+            }
+        }
+        for (String bad : List.of("?limit=0", "?limit=501", "?limit=x", "?cursor=junk", "?manual=maybe")) {
+            HttpResponse<String> refused = get(master, BLOCKS + bad);
+            assertThat(refused.statusCode()).as(bad).isEqualTo(400);
+            assertThat(refused.body()).as(bad).contains("request.invalid-parameter");
+        }
+    }
+
+    @Test
+    void theLockoutHasItsRangeAndANullCaptchaKeepsIt() throws Exception {
+        String master = token("l-master", Set.of("MANAGE_PROTECTION"));
+        String before = get(master, APP).body();
+        for (String bad : List.of("{\"maxAttempts\":1}", "{\"lockoutSeconds\":2147483647}",
+                "{\"windowSeconds\":99999999999}")) {
+            HttpResponse<String> refused = patch(master, APP, bad);
+            assertThat(refused.statusCode()).as(bad).isEqualTo(400);
+            assertThat(refused.body()).as(bad).contains("protection.invalid-lockout");
+        }
+        HttpResponse<String> kept = patch(master, APP, "{\"captcha\":null}");
+        assertThat(kept.statusCode()).isEqualTo(200);
+        assertThat(kept.body()).as("null keeps the CAPTCHA's fields, as documented").isEqualTo(before);
+        assertThat(patch(master, APP, "{\"captcha\":{\"scoreThreshold\":null}}").statusCode())
+                .as("a score cannot be null, and is not documented as one that can").isEqualTo(400);
+    }
+
+    // --- the served description ---
+
+    @Test
+    void theServedDescriptionListsThisModulesOperationsAndDescribesThemInFull() throws Exception {
+        ObjectNode document = ApiDescriptionChecks.fetch(listener.boundPort(),
+                token("d-reader", Set.of("VIEW_APP_DASHBOARD")));
+        Map<RequestMappingInfo, HandlerMethod> all = ApiDescriptionChecks.apiHandlers(handlerMapping);
+        Map<RequestMappingInfo, HandlerMethod> own = new java.util.LinkedHashMap<>(all);
+        own.values().removeIf(handler -> !handler.getBeanType().getPackageName().equals("mx.quest.protection"));
+        assertThat(own).as("this module's operations").hasSize(7);
+
+        assertThat(ApiDescriptionChecks.undescribed(own.values())).isEmpty();
+        assertThat(ApiDescriptionChecks.problems(document, own)).isEmpty();
+        assertThat(document.path("tags").valueStream().map(tag -> tag.path("name").asString()))
+                .contains("Protection", "Sites");
+        Map<String, Set<String>> operations = Map.of(APP, Set.of("get", "patch"),
+                BLOCKS, Set.of("get", "post", "delete"), "/__api/v1/sites/{siteId}/protection", Set.of("get", "patch"));
+        operations.forEach((path, methods) -> {
+            JsonNode described = document.path("paths").path(path);
+            assertThat(Set.copyOf(described.propertyNames())).as(path).isEqualTo(methods);
+            methods.forEach(method -> assertThat(described.path(method).path("tags").valueStream()
+                    .map(JsonNode::asString)).as(method + " " + path).containsExactly("Protection"));
+        });
+
+        // Among this module's types and the kernel's together: one class's fields must never show for another's.
+        Map<String, Set<String>> names = ApiDescriptionChecks.schemaNames(all.values());
+        assertThat(names).containsKeys("SiteView", "Blocks", "AppProtectionView", "ChangeDoc", "Problem");
+        assertThat(ApiDescriptionChecks.shared(names)).as("schema names used by more than one class").isEmpty();
+        assertThat(document.path("paths").path(BLOCKS).path("post").path("responses").path("403")
+                .path("description").asString()).contains("protection.range-too-wide", "protection.coverage-too-wide");
+    }
 
     @Test
     void theModuleIsInstalledAndItsApiIsServed() throws Exception {

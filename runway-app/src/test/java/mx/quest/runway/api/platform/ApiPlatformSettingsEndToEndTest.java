@@ -95,6 +95,8 @@ class ApiPlatformSettingsEndToEndTest {
     private PlatformSettingsStore platform;
     @Autowired
     private PlatformSettingsOperations operations;
+    @Autowired
+    private mx.quest.runway.recovery.RecoveryTokenStore recoveryTokens;
 
     private final HttpClient client = HttpClient.newHttpClient();
     private String reader;
@@ -106,7 +108,8 @@ class ApiPlatformSettingsEndToEndTest {
         platform.update(current -> new PlatformSettings(null, null, null, null, null, null, null, current.settings(),
                 current.siteQuotas(), current.embedHosts(), current.logLevels(), current.siteStorageCeilings()));
         reader = issue("settings-reader-" + System.nanoTime(), Set.of("READ_SETTINGS")).token();
-        writerIssued = issue("settings-writer-" + System.nanoTime(), Set.of("CONFIGURE_PLATFORM"));
+        writerIssued = issue("settings-writer-" + System.nanoTime(), Set.of("CONFIGURE_PLATFORM", "SET_CREDENTIALS",
+                "MANAGE_TENANCIES"));
         writer = writerIssued.token();
     }
 
@@ -190,7 +193,24 @@ class ApiPlatformSettingsEndToEndTest {
                 "{\"compression\":{\"enabled\":\"yes\"}}");
         assertThat(type.statusCode()).isEqualTo(400);
         assertThat(type.body()).contains("request.invalid-field");
-        assertThat(platform.get().nodeName()).as("nothing saved by a refused change").isNull();
+    }
+
+    /** One refused field refuses the whole change, wherever it is checked: nothing is saved and nothing audited. */
+    @Test
+    void aChangeWithOneRefusedValueSavesNoneOfTheOthers() throws Exception {
+        for (String refused : List.of("\"defaultSiteId\":\"nope\"", "\"passwordStrength\":\"max\"",
+                "\"smtp\":{\"port\":70000}", "\"smtp\":{\"pass\":\"x\"}", "\"nodename\":\"x\"",
+                "\"compression\":{\"enabled\":\"yes\"}", "\"compression\":{\"gzip\":false}")) {
+            HttpResponse<String> answer = patch(writer, "/__api/v1/app/settings",
+                    "{\"nodeName\":\"half-saved\"," + refused + "}");
+            assertThat(answer.statusCode()).as(refused + " -> " + answer.body()).isIn(400, 409);
+            assertThat(platform.get().nodeName()).as("saved with " + refused).isNull();
+        }
+        String actor = "api:" + writerIssued.record().id();
+        assertThat(activity.tail(200)).noneMatch(line -> line.contains(actor));
+        assertThat(patch(writer, "/__api/v1/app/settings", "{\"nodeName\":\"half-saved\"}").statusCode())
+                .as("the valid field alone is accepted").isEqualTo(200);
+        assertThat(platform.get().nodeName()).isEqualTo("half-saved");
     }
 
     @Test
@@ -254,6 +274,94 @@ class ApiPlatformSettingsEndToEndTest {
         assertThat(platform.get().smtp()).isNull();
     }
 
+    /** Reset links travel through platform mail, so saying where it goes is worth a sign-in. */
+    @Test
+    void changingTheMailAccountNeedsTheCredentialsKeyRevokesLinksAndAwaitsTheSuperadmin() throws Exception {
+        String plain = issue("settings-plain-" + System.nanoTime(), Set.of("CONFIGURE_PLATFORM")).token();
+        String account = "{\"smtp\":{\"host\":\"mail.example.test\",\"from\":\"noreply@example.test\"}}";
+        for (String path : List.of("/__api/v1/app/settings?dryRun=true", "/__api/v1/app/settings")) {
+            HttpResponse<String> refused = patch(plain, path, account);
+            assertThat(refused.statusCode()).isEqualTo(403);
+            assertThat(refused.body()).contains("SET_CREDENTIALS");
+        }
+        assertThat(platform.get().smtp()).isNull();
+        assertThat(patch(plain, "/__api/v1/app/settings", "{\"nodeName\":\"n1\"}").statusCode())
+                .as("the other settings need only CONFIGURE_PLATFORM").isEqualTo(200);
+
+        String link = recoveryTokens.issue(Realm.APPLICATION, null, "app-op", "operator",
+                java.time.Duration.ofHours(1), System.currentTimeMillis());
+        assertThat(patch(writer, "/__api/v1/app/settings?dryRun=true", account).statusCode()).isEqualTo(200);
+        assertThat(recoveryTokens.peek(link, System.currentTimeMillis())).as("a dry run revokes nothing").isPresent();
+        HttpResponse<String> moved = patch(writer, "/__api/v1/app/settings", account);
+        String actor = "api:" + writerIssued.record().id();
+        assertThat(moved.statusCode()).isEqualTo(200);
+        assertThat(moved.body()).contains("\"mailChangedBy\":\"" + actor + "\"");
+        assertThat(recoveryTokens.peek(link, System.currentTimeMillis())).as("links sent before are revoked").isEmpty();
+
+        // Nor may the key's lack be worked around with a field that also says who reads the mail.
+        for (String field : List.of("\"from\":\"x@evil.test\"", "\"port\":2525", "\"username\":\"other\"",
+                "\"starttls\":true", "\"auth\":true", "\"host\":\"evil.test\"")) {
+            assertThat(patch(plain, "/__api/v1/app/settings", "{\"smtp\":{" + field + "}}").statusCode())
+                    .as(field).isEqualTo(403);
+        }
+        assertThat(patch(plain, "/__api/v1/app/settings", "{\"smtp\":{\"host\":\"MAIL.example.test\"}}")
+                .statusCode()).as("the same account again is no move").isEqualTo(200);
+
+        // Only the superadmin in person confirms; changing the account themselves needs no confirmation.
+        Caller root = Caller.person(new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow()), null);
+        String shown = PlatformSettingsOperations.mailFingerprint(platform.get().smtp());
+        assertThatThrownBy(() -> operations.confirmMail(Caller.person(new RunwayUserDetails(
+                appUsers.findByPrincipalId("app-op").orElseThrow()), null), shown)).isInstanceOf(OperationException.class);
+        // Moved again between the page and the button: what was shown is not what would be confirmed.
+        patch(writer, "/__api/v1/app/settings", "{\"smtp\":{\"host\":\"evil.example.test\"}}");
+        assertThatThrownBy(() -> operations.confirmMail(root, shown)).isInstanceOf(OperationException.class)
+                .hasFieldOrPropertyWithValue("code", "settings.mail-changed-again");
+        assertThat(platform.get().mailChangedBy()).isEqualTo(actor);
+        patch(writer, "/__api/v1/app/settings", "{\"smtp\":{\"host\":\"mail.example.test\"}}");
+        assertThat(operations.confirmMail(root, shown)).isTrue();
+        assertThat(platform.get().mailChangedBy()).isNull();
+        assertThat(activity.tail(20)).anyMatch(line -> line.contains("platform.mail-confirmed")
+                && line.contains(actor));
+        assertThat(operations.confirmMail(root, shown)).as("nothing left to confirm").isFalse();
+        PlatformSettingsOperations.SmtpChange own = new PlatformSettingsOperations.SmtpChange(
+                Patch.of("mail2.example.test"), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(),
+                Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep(), Patch.keep());
+        operations.update(root, new PlatformSettingsOperations.Change(Patch.keep(), Patch.keep(), Patch.keep(),
+                Patch.keep(), Patch.keep(), Patch.keep(), Patch.of(own)), Mode.APPLY);
+        assertThat(platform.get().smtp().host()).isEqualTo("mail2.example.test");
+        assertThat(platform.get().mailChangedBy()).isNull();
+    }
+
+    /** The console's own reset links go to the default site's address, so choosing that site chooses who gets them. */
+    @Test
+    void anotherDefaultSiteNeedsManageTenancies() throws Exception {
+        String plain = issue("default-plain-" + System.nanoTime(), Set.of("CONFIGURE_PLATFORM")).token();
+        platform.update(current -> current.withDefaultSiteId("acme"));
+        for (String query : List.of("?dryRun=true", "")) {
+            for (String site : List.of("\"beta\"", "null")) {
+                HttpResponse<String> refused = patch(plain, "/__api/v1/app/settings" + query,
+                        "{\"defaultSiteId\":" + site + "}");
+                assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+                assertThat(refused.body()).contains("site.link-origin");
+            }
+        }
+        assertThat(platform.get().defaultSiteId()).isEqualTo("acme");
+        assertThat(patch(plain, "/__api/v1/app/settings", "{\"defaultSiteId\":\"acme\",\"nodeName\":\"n1\"}")
+                .statusCode()).as("the same site again").isEqualTo(200);
+    }
+
+    /** A token of the superadmin's is not the superadmin: it neither confirms nor counts as their own change. */
+    @Test
+    void theSuperadminsOwnTokenCannotConfirm() {
+        platform.update(current -> current.withMailChangedBy("someone"));
+        Caller token = Caller.token(new mx.quest.runway.authz.TokenPrincipal("t1", "confirmer", Realm.APPLICATION, null,
+                Set.of("CONFIGURE_PLATFORM", "SET_CREDENTIALS"),
+                new RunwayUserDetails(appUsers.findByPrincipalId("app-master").orElseThrow())), "127.0.0.1");
+        assertThatThrownBy(() -> operations.confirmMail(token,
+                PlatformSettingsOperations.mailFingerprint(platform.get().smtp()))).isInstanceOf(OperationException.class);
+        assertThat(platform.get().mailChangedBy()).isEqualTo("someone");
+    }
+
     @Test
     void aDryRunReportsButSavesAndAuditsNothing() throws Exception {
         HttpResponse<String> dry = patch(writer, "/__api/v1/app/settings?dryRun=true", "{\"nodeName\":\"dry-node\"}");
@@ -281,6 +389,16 @@ class ApiPlatformSettingsEndToEndTest {
                 "{\"to\":\"ops@example.test\"}");
         assertThat(dry.statusCode()).isEqualTo(200);
         assertThat(dry.body()).contains("\"to\":\"ops@example.test\"", "\"sent\":false");
+
+        // A list or a group is refused before anything is sent, so the dry run refuses it as well, with the same answer.
+        for (String several : List.of("a@example.test, b@example.test", "team: a@example.test, b@example.test;")) {
+            String body = "{\"to\":\"" + several + "\"}";
+            HttpResponse<String> dryRefused = post(writer, "/__api/v1/app/settings/test-email?dryRun=true", body);
+            HttpResponse<String> refused = post(writer, "/__api/v1/app/settings/test-email", body);
+            assertThat(dryRefused.statusCode()).as(several + " -> " + dryRefused.body()).isEqualTo(422);
+            assertThat(dryRefused.body()).contains("mail.send-failed", "one recipient address")
+                    .isEqualTo(refused.body());
+        }
 
         HttpResponse<String> failed = post(writer, "/__api/v1/app/settings/test-email", null);
         assertThat(failed.statusCode()).isEqualTo(422);

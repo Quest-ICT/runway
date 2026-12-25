@@ -72,6 +72,27 @@ class SearchEnginesFilterTest {
     }
 
     @Test
+    void noHeaderMethodChangesTheHeader() throws Exception {
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter(HIDDEN).doFilter(get("/page"), response, (req, res) -> {
+            HttpServletResponse http = (HttpServletResponse) res;
+            http.setHeader("x-robots-tag", "index");
+            http.addHeader("X-Robots-Tag", "index");
+            http.setIntHeader("X-Robots-Tag", 1);
+            http.addIntHeader("x-robots-tag", 2);
+            http.setDateHeader("X-ROBOTS-TAG", 3);
+            http.addDateHeader("X-Robots-Tag", 4);
+            http.setIntHeader("X-Count", 1);
+            http.addIntHeader("X-Count", 2);
+            http.setDateHeader("X-When", 0);
+            http.addDateHeader("X-When", 0);
+        });
+        assertThat(response.getHeaders("X-Robots-Tag")).containsExactly("noindex, nofollow");
+        assertThat(response.getHeaders("X-Count")).as("other headers pass").containsExactly("1", "2");
+        assertThat(response.getHeaders("X-When")).hasSize(2);
+    }
+
+    @Test
     void anErrorDispatchAfterTheBindingEndedStillFindsTheSite() throws Exception {
         SiteResolver resolver = mock(SiteResolver.class);
         when(resolver.current()).thenReturn(Optional.empty());

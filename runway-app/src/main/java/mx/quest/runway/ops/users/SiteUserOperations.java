@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.authz.AuthorizationAdminService;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.authz.Role;
@@ -145,6 +146,10 @@ public class SiteUserOperations {
      */
     public record NewSiteUser(String username, String password, String tier, List<String> customRoles,
                               String displayName, String email) {
+        @Override
+        public String toString() {
+            return "NewSiteUser[username=" + username + ", password=***, tier=" + tier + ", customRoles=" + customRoles + "]";
+        }
     }
 
     /**
@@ -253,7 +258,18 @@ public class SiteUserOperations {
     public SiteUserView edit(Caller caller, String siteId, String id, Patch<String> displayName, Patch<String> email,
                              Patch<String> tier, Mode mode) {
         requireWriter(caller, siteId, Permissions.MANAGE_USERS, false);
-        User target = editable(caller, siteId, id);
+        User updated = change(siteId, id, mode, target -> edited(caller, siteId, target, displayName, email, tier));
+        if (mode.applies()) {
+            siteLog.auditNow(siteId, caller.auditActor(), "user.updated", caller.withAuditDetail(updated.username()
+                    + " (" + String.join(",", new TreeSet<>(updated.roles())) + ")"));
+        }
+        return view(caller, siteId, updated);
+    }
+
+    /** {@code target}, the record as stored now, with the changes of an edit; every rule is checked on it. */
+    private User edited(Caller caller, String siteId, User target, Patch<String> displayName, Patch<String> email,
+                        Patch<String> tier) {
+        requireEditable(caller, siteId, target);
         User updated = profileChecked(() -> ConsoleUserService.withProfile(target,
                 displayName.set() ? displayName.value() : target.displayName(),
                 email.set() ? email.value() : target.recoveryEmail()));
@@ -267,15 +283,7 @@ public class SiteUserOperations {
             }
         }
         String newTier = tier.set() && tier.value() != null && !tier.value().isBlank() ? tier.value().trim() : null;
-        if (newTier != null && !target.hasRole(newTier)) {
-            updated = withTier(caller, siteId, updated, newTier);
-        }
-        if (mode.applies()) {
-            users.save(siteId, updated);
-            siteLog.auditNow(siteId, caller.auditActor(), "user.updated", caller.withAuditDetail(updated.username()
-                    + " (" + String.join(",", new TreeSet<>(updated.roles())) + ")"));
-        }
-        return view(caller, siteId, updated);
+        return newTier != null && !target.hasRole(newTier) ? withTier(caller, siteId, updated, newTier) : updated;
     }
 
     /**
@@ -284,15 +292,16 @@ public class SiteUserOperations {
      */
     public SiteUserView setEnabled(Caller caller, String siteId, String id, boolean enabled, Mode mode) {
         requireWriter(caller, siteId, Permissions.MANAGE_USERS, false);
-        User target = editable(caller, siteId, id);
-        if (!enabled && caller.actingPerson().principalId().equals(target.principalId())) {
-            throw refused("selfSuspend", "you cannot suspend your own account", Kind.CONFLICT);
-        }
-        User updated = target.withEnabled(enabled);
+        User updated = change(siteId, id, mode, target -> {
+            requireEditable(caller, siteId, target);
+            if (!enabled && caller.actingPerson().principalId().equals(target.principalId())) {
+                throw refused("selfSuspend", "you cannot suspend your own account", Kind.CONFLICT);
+            }
+            return target.withEnabled(enabled);
+        });
         if (mode.applies()) {
-            users.save(siteId, updated);
             siteLog.auditNow(siteId, caller.auditActor(), enabled ? "user.resumed" : "user.suspended",
-                    caller.withAuditDetail(target.username()));
+                    caller.withAuditDetail(updated.username()));
         }
         return view(caller, siteId, updated);
     }
@@ -304,7 +313,21 @@ public class SiteUserOperations {
      */
     public SiteUserView resetPassword(Caller caller, String siteId, String id, String password, Mode mode) {
         requireWriter(caller, siteId, Permissions.MANAGE_USERS, true);
-        User target = existing(siteId, id);
+        requirePasswordSettable(caller, siteId, existing(siteId, id), password);
+        // Hashed before the change, which holds the store's lock: the hash takes long on purpose.
+        String hash = mode.applies() ? passwords.encode(password) : "";
+        User updated = change(siteId, id, mode, target -> {
+            requirePasswordSettable(caller, siteId, target, password);
+            return target.withPasswordHash(hash);
+        });
+        if (mode.applies()) {
+            siteLog.auditNow(siteId, caller.auditActor(), "user.password-reset",
+                    caller.withAuditDetail(updated.username()));
+        }
+        return view(caller, siteId, updated);
+    }
+
+    private void requirePasswordSettable(Caller caller, String siteId, User target, String password) {
         rules.requireMayActOn(caller, siteId, target);
         if (password == null || password.isBlank()) {
             throw new OperationException(Kind.INVALID, "user.invalid-password", "Send the new password.", "password",
@@ -314,12 +337,6 @@ public class SiteUserOperations {
             throw new OperationException(Kind.FORBIDDEN, "user.issuer-password", "A token cannot set the password of "
                     + "the person who issued it; they change it on their Account screen.");
         }
-        User updated = target.withPasswordHash(passwords.encode(password));
-        if (mode.applies()) {
-            users.save(siteId, updated);
-            siteLog.auditNow(siteId, caller.auditActor(), "user.password-reset", caller.withAuditDetail(target.username()));
-        }
-        return view(caller, siteId, updated);
     }
 
     /** Deletes a user. Needs {@code DELETE_USERS}, within reach. Not reversible except by restoring a backup. */
@@ -327,7 +344,8 @@ public class SiteUserOperations {
         requireWriter(caller, siteId, Permissions.DELETE_USERS, false);
         User target = existing(siteId, id);
         rules.requireMayActOn(caller, siteId, target);
-        if (mode.applies() && users.delete(siteId, target.principalId())) {
+        if (mode.applies() && users.delete(siteId, target.principalId(),
+                stored -> rules.requireMayActOn(caller, siteId, stored))) {
             siteLog.auditNow(siteId, caller.auditActor(), "user.deleted", caller.withAuditDetail(target.username()));
         }
         return view(caller, siteId, target);
@@ -358,19 +376,29 @@ public class SiteUserOperations {
     }
 
     private User existing(String siteId, String id) {
-        return users.findByPrincipalId(siteId, id == null ? "" : id).orElseThrow(() -> new OperationException(
-                Kind.NOT_FOUND, "user.not-found", "There is no user with the id '" + id + "' on this site.")
-                .withConsoleMessage("op.users.error.noSuchUser"));
+        return users.findByPrincipalId(siteId, id == null ? "" : id).orElseThrow(() -> notFound(id));
     }
 
-    /** An existing user the caller may reach and that this store may edit (never a superadmin record). */
-    private User editable(Caller caller, String siteId, String id) {
-        User target = existing(siteId, id);
+    private static OperationException notFound(String id) {
+        return new OperationException(Kind.NOT_FOUND, "user.not-found", "There is no user with the id '" + id
+                + "' on this site.").withConsoleMessage("op.users.error.noSuchUser");
+    }
+
+    /**
+     * Applies {@code change} to the user as stored at that moment ({@link SiteUserStore#update}), so a suspension or a
+     * deletion made since the call began stands; a dry run applies it to the stored record and keeps nothing.
+     */
+    private User change(String siteId, String id, Mode mode, UnaryOperator<User> change) {
+        return mode.applies() ? users.update(siteId, id == null ? "" : id, change).orElseThrow(() -> notFound(id))
+                : change.apply(existing(siteId, id));
+    }
+
+    /** Refuses a user the caller may not reach, or that this store may not edit (never a superadmin record). */
+    private void requireEditable(Caller caller, String siteId, User target) {
         rules.requireMayActOn(caller, siteId, target);
         if (target.master() || target.hasRole(Roles.SUPERADMIN) || target.realm() != Realm.TENANT) {
             throw refused("protected", "this account cannot be edited here", Kind.CONFLICT);
         }
-        return target;
     }
 
     private User withTier(Caller caller, String siteId, User user, String newTier) {

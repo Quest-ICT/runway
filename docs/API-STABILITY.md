@@ -50,6 +50,7 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 |---|---|
 | `1.4.0` | `v1` itself: System (about, health, dashboard, template cache), Jobs, Uploads, Token, Sites, Site superadmins, Site templates, Backups (and restore), Site users, Site roles and permissions. |
 | `1.5.0` | Restart (in System); Platform settings; Kernel settings; Embed hosts; Log levels; Platform activity (with bandwidth); Platform users; Platform roles and permissions; Plugins (with their platform settings); Site plugins and widgets; Site search engines; Protection (served by the protection module, so present only while it runs). New fields: `searchEngines` on sites, a site's dashboard, restores and creates from a backup; `applied` on a widget settings change; `hiddenFromSearchEngines` on the platform dashboard. |
+| `1.5.1` | New fields: `mailChangedBy` on the platform settings, `hiddenFromSearchEnginesCount` on the platform dashboard, `siteCount` on embed hosts, `quarantinedSiteCount`, `unreadableSites` and `unreadableSiteCount` on the health report (which is `DEGRADED` while a site's record cannot be read), `raisedTo` on log levels, `before` in a restore's `searchEngines`, `present` and `applied` on a plugin, `source` and `overridden` on a plugin setting, `enabled` in an install's report, `dropped` on a widget, `next`, `manualTotal`, `automaticTotal` and `unsaved` on the blocks (which take `limit`, `cursor` and `manual`). Security fixes that narrow what some tokens may do: changing where platform mail goes also needs `SET_CREDENTIALS`; changing where a site's links point (its base URL or, without one, its first host) also needs `MANAGE_TENANCIES`, whether the hosts are edited or a restore takes them from the archive, and so does choosing the default site; a site created from a backup takes the archive's base URL only with it; a token changes a role only while every holder is within its reach; `hiddenFromSearchEngines`, an embed host's `sites` and `quarantinedSites` are empty for a caller without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`; an IPv6 range wider than a `/32`, or IPv6 ranges together above a `/24`, need `MANAGE_PROTECTION`; lockout values have a range. The activity log's cursor is now an opaque text: one taken from an earlier release answers `400`. |
 
 ## What a client should do to stay compatible
 
@@ -62,14 +63,20 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
   ignore it (an upload resumes by its own id), and so do the ones that set a state (a plugin's enable, disable and
   retry; a user's or a site superadmin's suspend, resume, enable and disable; a site template's reset; a kernel
   setting's adopt; blocking an address): sent again, they set the same state again, and a repeated block starts its
-  period again. A site's suspend, resume and CAPTCHA switch-off do take the key. A refusal about an upload that is
-  not complete yet is not kept under the key, so the retry works once the upload is complete. A retry of a call that started a job answers with the
-  same job; one that was refused answers with the same refusal. A password is not part of what makes two requests the
+  period again. A site's suspend, resume and CAPTCHA switch-off do take the key. A retry of a call that started a job
+  answers with the same job; one that was refused answers with the same refusal, except two kinds that are not kept
+  under the key, so that the retry is checked again: a refusal about the upload itself (not found, not complete, or of
+  the wrong kind), and a missing permission (`auth.*`). A password is not part of what makes two requests the
   same (the server keeps no digest of it), so a retry that changes only a password is answered with the first answer:
-  send a new key to set a different one.
+  send a new key to set a different one. The server keeps up to 50,000 keys per token, each for 7 days; past that a
+  new key is refused with `429 idempotency.too-many-keys` and `Retry-After`. Use a key per operation, not per attempt.
 - **Honour `Retry-After`.** API calls pass the same rate limiter as every other request; a throttled call gets `429`
   with `Retry-After`, and the retry should keep its `Idempotency-Key`.
-- **Use `?dryRun=true` where it is offered** before an irreversible call: it runs every check and changes nothing.
+- **Expect `503 job.shutting-down` around a restart.** Once a restart is accepted the node takes no new jobs, and jobs
+  still queued end `failed` with `job.interrupted` after it: they did not start, so send them again.
+- **Treat a list's `next` as opaque** and stop when it is `null`. Start again without a cursor when one is refused.
+- **Use `?dryRun=true` where it is offered** before an irreversible call: it runs every check that can be made without
+  acting, and changes nothing.
 - **Read what waits for a restart.** A kernel-settings save and a plugin's platform settings save answer
   `pendingRestart`: the keys saved since the node started, which apply after the next restart. The plugin list
   answers `restartRequired`, and `GET /__api/v1/app/about` reports plugin changes and pending kernel settings under
@@ -92,8 +99,9 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 - **The `detail` text** of a problem document, log and audit line formats, and the text of job log lines.
 - **The console** (`/__app/…`, `/__admin/…`): screens, forms and their routes may change in any release.
 - **Operations not yet in the API.** The API grows by whole groups per release; a console action that has no API
-  operation yet is not a promise of its eventual shape. `docs/api/console-coverage.yml` lists every console route
-  with its API operation, the release it is planned for, or the reason it stays with people.
+  operation yet is not a promise of its eventual shape. `docs/api/console-coverage.yml` lists every route of
+  the kernel's console with its API operation, the release it is planned for, or the reason it stays with people. (The
+  protection module's screens are not in it; that module describes its own operations while it runs.)
 - **The OpenAPI document's layout** (ordering, formatting, schema names chosen by the generator). Its meaning is
   covered; its bytes are not.
 - **Performance and limits** beyond the documented defaults, which are configuration (`runway.api.*`).
@@ -101,8 +109,9 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 ## The human-only list
 
 Some console actions stay with people on purpose: the first-run wizard, issuing and managing API tokens, signing in
-and out, password recovery and a person's own account screen, the console language switch, and the browser defences
-on sign-in (CAPTCHA, "remember this device"). Form and chrome pages that hold no data of their own (a new-item form,
+and out, password recovery and a person's own account screen, the console language switch, answering the browser defences
+on sign-in (CAPTCHA, "remember this device"), and the application superadmin's confirmation of a mail account someone
+else changed. Form and chrome pages that hold no data of their own (a new-item form,
 the preview window, the console home pages) are not mirrored either: their data is served by the API's reads. The
 full list, with the reason for each route, is `docs/api/console-coverage.yml`; a test keeps it in step with the
 console.

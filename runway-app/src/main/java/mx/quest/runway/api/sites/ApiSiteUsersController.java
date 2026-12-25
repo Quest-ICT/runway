@@ -1,6 +1,7 @@
 package mx.quest.runway.api.sites;
 
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -36,7 +37,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 
 /**
  * A site's users and its dashboard in the admin API: an adapter over
@@ -164,12 +164,17 @@ public class ApiSiteUsersController {
             + "`user.updated`.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = EditDoc.class))))
     @ApiResponse(responseCode = "200", description = "The user as changed.")
-    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, `user.tier-not-allowed`.",
+    @ApiResponse(responseCode = "400", description = "`user.invalid-tier`, `user.invalid-email`, `user.display-name-too-long`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, `user.tier-not-allowed`, "
+            + "`user.issuer-password` (the recovery address of the token's issuer), or a missing permission.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "409", description = "`user.self-tier`, `user.protected`.", content = @Content(
             mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public SiteUserView edit(@Parameter(description = SITE_ID) @PathVariable String siteId,
-                             @Parameter(description = ID) @PathVariable String id, @RequestBody JsonNode body,
+                             @Parameter(description = ID) @PathVariable String id, @RequestBody PatchBody body,
                              @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                              Authentication authentication) {
         JsonPatch patch = JsonPatch.of(body, "displayName", "email", "tier");
@@ -182,8 +187,12 @@ public class ApiSiteUsersController {
             + "next request; the password is kept. Not the token's issuer. Needs `MANAGE_USERS`, and the user within "
             + "reach. Written to the site's audit log as `user.suspended`.")
     @ApiResponse(responseCode = "200", description = "The user as changed.")
-    @ApiResponse(responseCode = "409", description = "`user.self-suspend`.", content = @Content(mediaType = PROBLEM,
+    @ApiResponse(responseCode = "409", description = "`user.self-suspend`, `user.protected`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public SiteUserView suspend(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                 @Parameter(description = ID) @PathVariable String id,
                                 @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
@@ -196,6 +205,12 @@ public class ApiSiteUsersController {
             + "password. Needs `MANAGE_USERS`, and the user within reach. Written to the site's audit log as "
             + "`user.resumed`.")
     @ApiResponse(responseCode = "200", description = "The user as changed.")
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`user.protected`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public SiteUserView resume(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                @Parameter(description = ID) @PathVariable String id,
                                @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
@@ -210,6 +225,12 @@ public class ApiSiteUsersController {
             + "user within reach. Written to the site's audit log as `user.password-reset`.")
     @ApiResponse(responseCode = "200", description = "Set; the user.", content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = SiteUserView.class)))
+    @ApiResponse(responseCode = "400", description = "`user.invalid-password`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, `user.issuer-password`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`user.not-found`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> resetPassword(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                            @Parameter(description = ID) @PathVariable String id,
                                            @RequestBody ApiSiteSuperadminsController.PasswordBody body,
@@ -230,6 +251,8 @@ public class ApiSiteUsersController {
     @ApiResponse(responseCode = "200", description = "Deleted; the user as they were.")
     @ApiResponse(responseCode = "404", description = "`user.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public SiteUserView delete(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                @Parameter(description = ID) @PathVariable String id,
                                @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,

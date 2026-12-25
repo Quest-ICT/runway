@@ -69,7 +69,9 @@ public final class Permissions {
      * Edit a site's routing hosts (the {@link mx.quest.runway.site.Site#hosts} set) from the app Sites screen.
      * Grantable — so an operator can delegate host management to a role or user without handing over the
      * master-only tenancy lifecycle (create / suspend / delete stay {@link #MANAGE_TENANCIES}). A host change is
-     * a routing edit only; it can never move data or cross tenant isolation.
+     * a routing edit only; it can never move data or cross tenant isolation. It cannot change where the site's own
+     * links point either (the base URL or, without one, the first host): password-reset mails link there, so that
+     * change needs {@link #MANAGE_TENANCIES} too.
      */
     public static final Permission MANAGE_SITE_HOSTS = app("MANAGE_SITE_HOSTS");
     public static final Permission VIEW_BANDWIDTH = app("VIEW_BANDWIDTH");

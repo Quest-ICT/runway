@@ -18,6 +18,8 @@ import mx.quest.runway.ops.Caller;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.ops.sites.LinkOrigin;
+import mx.quest.runway.recovery.RecoveryTokenStore;
 import mx.quest.runway.ops.Patch;
 import mx.quest.runway.platform.HostSettings;
 import mx.quest.runway.platform.PlatformSettings;
@@ -44,6 +46,11 @@ import org.springframework.stereotype.Service;
  * change these settings who does not know the secret could point the account at a server of theirs and have Runway
  * send it there. A secret dropped this way is reported in {@link Saved#cleared()}; an OAuth2 account whose client
  * secret was dropped is refused, since it cannot sign in without one.
+ *
+ * <p><b>Platform mail carries password-reset links</b>, so whoever says where it goes can read them. A change of the
+ * mail account other than of its password or client secret therefore (1) needs {@code SET_CREDENTIALS} as well,
+ * (2) revokes every reset link already sent, and (3), made by anyone but the application superadmin in the console,
+ * stops reset links for that account until they confirm it ({@link #confirmMail}).
  */
 @Service
 public class PlatformSettingsOperations {
@@ -52,6 +59,8 @@ public class PlatformSettingsOperations {
     public static final String SETTINGS_CHANGED = "platform.settings-changed";
     /** The action written to the platform activity log for a mail test. */
     public static final String TEST_EMAIL = "platform.test-email";
+    /** The action written when the application superadmin confirms a mail account someone else changed. */
+    public static final String MAIL_CONFIRMED = "platform.mail-confirmed";
 
     /** The host-settable keys behind the three compression switches. */
     public static final String COMPRESSION_ENABLED = "runway.compression.enabled";
@@ -67,11 +76,13 @@ public class PlatformSettingsOperations {
     private final PlatformMailer mailer;
     private final AppActivityLog activity;
     private final HostSettings host;
+    private final RecoveryTokenStore recoveryTokens;
 
     public PlatformSettingsOperations(OperationGuard guard, PlatformSettingsStore platform, SiteStore sites,
                                       RunwaySecurityProperties security, CompressionFilter compression,
                                       SecretCipher cipher, PlatformMailer mailer, AppActivityLog activity,
-                                      HostSettings host) {
+                                      HostSettings host, RecoveryTokenStore recoveryTokens) {
+        this.recoveryTokens = recoveryTokens;
         this.guard = guard;
         this.platform = platform;
         this.sites = sites;
@@ -114,7 +125,7 @@ public class PlatformSettingsOperations {
                 new CompressionView(compression.enabled(), compression.brotliOn(), compression.gzipOn(),
                         lockedBy(COMPRESSION_ENABLED), lockedBy(BROTLI_ENABLED), lockedBy(GZIP_ENABLED),
                         compression.brotliNativeAvailable()),
-                mail);
+                mail, current.mailChangedBy());
     }
 
     // ---- change --------------------------------------------------------------------------------------------
@@ -131,7 +142,10 @@ public class PlatformSettingsOperations {
      *
      * @throws OperationException {@code settings.invalid} (with the field) for a refused value,
      *                            {@code settings.locked-by-host} for a value for a compression switch the server itself
-     *                            sets ({@code null} is accepted and drops a value stored before)
+     *                            sets ({@code null} is accepted and drops a value stored before);
+     *                            {@code auth.forbidden} for a change of the mail account without
+     *                            {@code SET_CREDENTIALS} (see the class comment); {@code site.link-origin} for
+     *                            another default site without {@code MANAGE_TENANCIES} ({@link LinkOrigin})
      */
     public Saved update(Caller caller, Change change, Mode mode) {
         guard.requirePlatform(caller);
@@ -151,10 +165,15 @@ public class PlatformSettingsOperations {
                 throw invalid("defaultSiteId", "There is no site '" + site + "'. Send the id of an existing site, or "
                         + "null for no default site.");
             }
+            LinkOrigin.requireDefaultSite(guard, caller, normalize(current.defaultSiteId()), normalize(site));
             cleared.clear();
             PlatformSettings.Smtp smtp = current.smtp();
             if (change.smtp().set()) {
                 smtp = change.smtp().value() == null ? null : smtp(current.smtp(), change.smtp().value(), cleared);
+            }
+            boolean moved = mailMoved(current.smtp(), smtp);
+            if (moved) {
+                guard.requireAny(caller, Permissions.SET_CREDENTIALS);
             }
             PlatformSettings next = new PlatformSettings(site,
                     change.passwordStrength().set() ? strength : current.passwordStrength(),
@@ -163,13 +182,17 @@ public class PlatformSettingsOperations {
                     change.brotliEnabled().or(current.brotliEnabled()),
                     change.gzipEnabled().or(current.gzipEnabled()),
                     smtp, current.settings(), current.siteQuotas(), current.embedHosts(), current.logLevels(),
-                    current.siteStorageCeilings());
+                    current.siteStorageCeilings(),
+                    !moved ? current.mailChangedBy() : isSuperadmin(caller) ? null : caller.auditActor());
             before.set(current);
             after.set(next);
             return next;
         };
         if (mode.applies()) {
             platform.update(apply);
+            if (mailMoved(before.get().smtp(), after.get().smtp())) {
+                recoveryTokens.revokeAll(); // after the change: a link issued before it is gone (PasswordRecoveryService)
+            }
         } else {
             apply.apply(platform.get());
         }
@@ -181,6 +204,88 @@ public class PlatformSettingsOperations {
         }
         return new Saved(view(mode.applies() ? platform.get() : before.get()), List.copyOf(changed),
                 List.copyOf(cleared), mode.applies());
+    }
+
+    /**
+     * Confirms the platform mail account as the application superadmin, after someone else changed it, so "Forgot your
+     * password?" mails that account links again. Only that person, in the console: never an administrator or a token.
+     *
+     * @param shown the {@link #mailFingerprint} of the account the person was shown: one changed since is not confirmed
+     * @return whether there was anything to confirm
+     */
+    public boolean confirmMail(Caller caller, String shown) {
+        guard.requirePlatform(caller);
+        guard.requireAny(caller, Permissions.CONFIGURE_PLATFORM);
+        if (!isSuperadmin(caller)) {
+            throw new OperationException(OperationException.Kind.FORBIDDEN, "settings.superadmin-only",
+                    "Only the application superadmin can confirm the platform mail account.")
+                    .withConsoleMessage("op.settings.platform.smtp.confirm.refused");
+        }
+        AtomicReference<String> by = new AtomicReference<>();
+        platform.update(current -> {
+            by.set(current.mailChangedBy());
+            if (current.mailChangedBy() != null && !mailFingerprint(current.smtp()).equals(shown)) {
+                throw new OperationException(OperationException.Kind.CONFLICT, "settings.mail-changed-again",
+                        "The mail account was changed again after you opened the page, so it was not confirmed. Check it, "
+                                + "then confirm.").withConsoleMessage("op.settings.platform.smtp.confirm.changed");
+            }
+            return current.withMailChangedBy(null);
+        });
+        if (by.get() == null) {
+            return false;
+        }
+        activity.record(caller.auditActor(), MAIL_CONFIRMED, caller.withAuditDetail("changed by " + by.get()));
+        return true;
+    }
+
+    /** A digest of what {@link #mailMoved} compares, for a page to say which account it showed. Holds no secret. */
+    public static String mailFingerprint(PlatformSettings.Smtp smtp) {
+        String text = smtp == null ? "" : String.join("\n",
+                String.valueOf(normalize(smtp.host())).toLowerCase(Locale.ROOT), // as sameHost compares it
+                String.valueOf(smtp.port()), String.valueOf(on(smtp.auth())), String.valueOf(on(smtp.starttls())),
+                String.valueOf(on(smtp.ssl())), String.valueOf(smtp.usesOAuth2()),
+                String.valueOf(normalize(smtp.username())), String.valueOf(normalize(smtp.from())),
+                String.valueOf(normalize(smtp.oauthTokenUrl())), String.valueOf(normalize(smtp.oauthClientId())),
+                String.valueOf(normalize(smtp.oauthScope())));
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is required but unavailable", e);
+        }
+    }
+
+    /** Whether the caller is the application superadmin in person; a token of theirs is not. */
+    private boolean isSuperadmin(Caller caller) {
+        String pin = security.getAppMasterId();
+        return caller instanceof Caller.Person && pin != null && !pin.isBlank()
+                && pin.equals(caller.actingPerson().principalId());
+    }
+
+    /**
+     * Whether platform mail goes somewhere else, or as someone else, after a change: anything of the account but its
+     * stored secrets. The From address counts too: a message that cannot be delivered is returned to it, link included.
+     */
+    static boolean mailMoved(PlatformSettings.Smtp before, PlatformSettings.Smtp after) {
+        if (after == null) {
+            return false; // no account, no mail; setting one again is a move from none
+        }
+        return before == null || !sameHost(before.host(), after.host()) || !Objects.equals(before.port(), after.port())
+                || on(before.auth()) != on(after.auth()) || on(before.starttls()) != on(after.starttls())
+                || on(before.ssl()) != on(after.ssl())
+                || before.usesOAuth2() != after.usesOAuth2()
+                || !same(before.username(), after.username()) || !same(before.from(), after.from())
+                || !same(before.oauthTokenUrl(), after.oauthTokenUrl())
+                || !same(before.oauthClientId(), after.oauthClientId())
+                || !same(before.oauthScope(), after.oauthScope());
+    }
+
+    private static boolean on(Boolean value) {
+        return Boolean.TRUE.equals(value);
+    }
+
+    private static boolean same(String a, String b) {
+        return Objects.equals(normalize(a), normalize(b));
     }
 
     private void lockedSwitch(Patch<Boolean> patch, String key, String field) {
@@ -374,11 +479,12 @@ public class PlatformSettingsOperations {
     /**
      * Sends a diagnostic message through the platform mail account, to {@code to} or, when blank, to the account's
      * From address. Needs {@code CONFIGURE_PLATFORM}. Applied, it writes {@value #TEST_EMAIL} with the recipient. A
-     * dry run checks the caller and that an account is configured, and sends nothing.
+     * dry run checks the caller, that an account is configured and that the recipient is one address, and sends
+     * nothing: whether the mail server takes the message is known only by sending it.
      *
      * @throws OperationException {@code mail.not-configured} when no account is set; {@code mail.token-failed} when
-     *                            the OAuth2 token could not be had; {@code mail.send-failed} when the mail server
-     *                            refused or could not be reached
+     *                            the OAuth2 token could not be had; {@code mail.send-failed} when the recipient is
+     *                            not one address, or the mail server refused or could not be reached
      */
     public TestEmailSent testEmail(Caller caller, String to, Mode mode) {
         guard.requirePlatform(caller);
@@ -389,10 +495,11 @@ public class PlatformSettingsOperations {
                     "Configure and save the platform mail account first (at least its host and From address).");
         }
         String recipient = normalize(to) != null ? normalize(to) : smtp.from();
-        if (!mode.applies()) {
-            return new TestEmailSent(recipient, false);
-        }
         try {
+            PlatformMailer.recipient(recipient); // in a dry run too: it refuses what sending would refuse
+            if (!mode.applies()) {
+                return new TestEmailSent(recipient, false);
+            }
             mailer.send(recipient, "Runway platform mail test",
                     "This is a test message from Runway.\n\n"
                             + "If you received it, the platform mail account is configured correctly and can be "
@@ -473,6 +580,12 @@ public class PlatformSettingsOperations {
                              Patch<String> password, Patch<String> from, Patch<Boolean> starttls, Patch<Boolean> ssl,
                              Patch<String> authMethod, Patch<String> oauthTokenUrl, Patch<String> oauthClientId,
                              Patch<String> oauthClientSecret, Patch<String> oauthScope) {
+        /** Which fields are set, and never a value: two of them are secrets. */
+        @Override
+        public String toString() {
+            return "SmtpChange[password=" + (password.set() ? "***" : "kept") + ", oauthClientSecret="
+                    + (oauthClientSecret.set() ? "***" : "kept") + ", …]";
+        }
     }
 
     /**
@@ -484,6 +597,7 @@ public class PlatformSettingsOperations {
      * @param nodeName                the stored node name, or {@code null}
      * @param compression             response compression as this node runs it
      * @param smtp                    the platform mail account, or {@code null} when none is set
+     * @param mailChangedBy           who changed the mail account, while the superadmin has not confirmed it
      */
     public record SettingsView(
             @Schema(description = "The catch-all site that answers hosts no other site claims, or `null`.")
@@ -495,7 +609,10 @@ public class PlatformSettingsOperations {
             @Schema(description = "The stored node name, or `null` (then `runway.node.name`, else the host name).")
             String nodeName,
             @Schema(description = "Response compression as this node runs it.") CompressionView compression,
-            @Schema(description = "The platform mail account, or `null` when none is set.") SmtpView smtp) {
+            @Schema(description = "The platform mail account, or `null` when none is set.") SmtpView smtp,
+            @Schema(description = "Who last changed the mail account, while the application superadmin has not "
+                    + "confirmed it in the console: until then their own account is mailed no password-reset link. "
+                    + "`null` when nothing awaits them.") String mailChangedBy) {
     }
 
     /**

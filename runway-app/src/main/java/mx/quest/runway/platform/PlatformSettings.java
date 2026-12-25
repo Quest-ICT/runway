@@ -56,12 +56,15 @@ import java.util.TreeMap;
  *                          platform mail configured (recovery links cannot be sent). This is entirely separate
  *                          from a site's own contact-form relay — the platform never sends a tenant's mail with
  *                          it. Applies immediately (the mailer reads it live).
+ * @param mailChangedBy    who last changed where platform mail goes, when that was not the application superadmin
+ *                          themselves: until they confirm the account, no "Forgot your password?" link for their own
+ *                          account goes through it. {@code null} ⇒ theirs, or confirmed.
  */
 public record PlatformSettings(String defaultSiteId, String passwordStrength, String nodeName,
                                Boolean compressionEnabled, Boolean brotliEnabled, Boolean gzipEnabled,
                                Smtp smtp, Map<String, String> settings, Map<String, Long> siteQuotas,
                                List<EmbedHost> embedHosts, Map<String, String> logLevels,
-                               Map<String, Long> siteStorageCeilings) {
+                               Map<String, Long> siteStorageCeilings, String mailChangedBy) {
 
     /** Normalizes the maps and the list to immutable, never-{@code null} values. */
     public PlatformSettings {
@@ -70,6 +73,15 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
         embedHosts = embedHosts == null ? List.of() : embedHosts.stream().filter(java.util.Objects::nonNull).toList();
         logLevels = present(logLevels);
         siteStorageCeilings = present(siteStorageCeilings);
+    }
+
+    /** The form before {@code mailChangedBy}. */
+    public PlatformSettings(String defaultSiteId, String passwordStrength, String nodeName,
+                            Boolean compressionEnabled, Boolean brotliEnabled, Boolean gzipEnabled, Smtp smtp,
+                            Map<String, String> settings, Map<String, Long> siteQuotas, List<EmbedHost> embedHosts,
+                            Map<String, String> logLevels, Map<String, Long> siteStorageCeilings) {
+        this(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled, gzipEnabled, smtp, settings,
+                siteQuotas, embedHosts, logLevels, siteStorageCeilings, null);
     }
 
     /** The form before {@code siteStorageCeilings}. */
@@ -244,19 +256,25 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
     /** This value with a new {@link #defaultSiteId} ({@code null}/blank clears the catch-all); others preserved. */
     public PlatformSettings withDefaultSiteId(String id) {
         return new PlatformSettings(id, passwordStrength, nodeName, compressionEnabled, brotliEnabled, gzipEnabled, smtp,
-                settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings);
+                settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
     }
 
     /** This value with a new {@link #passwordStrength} ({@code null}/blank restores the default); others preserved. */
     public PlatformSettings withPasswordStrength(String strength) {
         return new PlatformSettings(defaultSiteId, strength, nodeName, compressionEnabled, brotliEnabled, gzipEnabled,
-                smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings);
+                smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
     }
 
     /** This value with a new {@link #smtp} platform-mail block ({@code null} clears it); others preserved. */
     public PlatformSettings withSmtp(Smtp mail) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, mail, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings);
+                gzipEnabled, mail, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
+    }
+
+    /** With {@code who} as the one who last changed where platform mail goes ({@code null}: the superadmin's own). */
+    public PlatformSettings withMailChangedBy(String who) {
+        return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, who);
     }
 
     /**
@@ -265,19 +283,19 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
      */
     public PlatformSettings withSettings(Map<String, String> newSettings) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, newSettings, siteQuotas, embedHosts, logLevels, siteStorageCeilings);
+                gzipEnabled, smtp, newSettings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
     }
 
     /** With {@code levels} as the console's log levels (logger name → level). */
     public PlatformSettings withLogLevels(Map<String, String> levels) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, embedHosts, levels, siteStorageCeilings);
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, levels, siteStorageCeilings, mailChangedBy);
     }
 
     /** With {@code hosts} as the approved embed hosts. */
     public PlatformSettings withEmbedHosts(List<EmbedHost> hosts) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, hosts, logLevels, siteStorageCeilings);
+                gzipEnabled, smtp, settings, siteQuotas, hosts, logLevels, siteStorageCeilings, mailChangedBy);
     }
 
     /**
@@ -292,7 +310,7 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
             next.put(siteId, bytes);
         }
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, next, embedHosts, logLevels, siteStorageCeilings);
+                gzipEnabled, smtp, settings, next, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
     }
 
     /**
@@ -307,7 +325,7 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
             next.put(siteId, bytes);
         }
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, next);
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, next, mailChangedBy);
     }
 
     private static Optional<String> trimmed(String s) {

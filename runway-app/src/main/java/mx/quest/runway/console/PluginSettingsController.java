@@ -174,7 +174,7 @@ public class PluginSettingsController {
         model.addAttribute("sections", SettingsForm.build(rendered, descriptor,
                 SettingsForm.appValues(descriptor, environment)));
         model.addAttribute("strayKeys", settings.strayKeys(id, schema));
-        model.addAttribute("pendingKeys", settings.pendingRestartKeys(id, schema, environment::getProperty));
+        model.addAttribute("pendingKeys", settings.pendingRestartKeys(id, schema));
         model.addAttribute("siteOverrides", siteOverrides(id, descriptor));
     }
 

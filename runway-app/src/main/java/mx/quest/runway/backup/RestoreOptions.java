@@ -1,6 +1,8 @@
 package mx.quest.runway.backup;
 
 import java.util.Objects;
+import java.util.function.BiConsumer;
+import mx.quest.runway.site.Site;
 
 /**
  * How a restore treats the accounts and the routing the archive carries.
@@ -16,8 +18,17 @@ import java.util.Objects;
  *                      a site manager never lifts a platform suspension by restoring)
  * @param searchEngines whether the restored site is hidden from search engines as the archive says, or as the site is
  *                      now
+ * @param routingCheck  asked, for {@link Routing#ARCHIVE}, whether the site may take the archive's hosts and base URL:
+ *                      it gets the record as stored now ({@code null} when unreadable) and as it would be, and refuses
+ *                      by throwing. Asked in a dry run too, and in a restore at the moment of the swap
  */
-public record RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines) {
+public record RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines,
+                             BiConsumer<Site, Site> routingCheck) {
+
+    /** Options whose routing nobody checks: for a caller allowed to change where the site's links point. */
+    public RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines) {
+        this(users, routing, keepLiveState, searchEngines, null);
+    }
 
     /**
      * Whether the restored site is hidden from search engines. {@link #FROM_BACKUP} is the default: a restore brings
@@ -84,6 +95,7 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
         Objects.requireNonNull(users, "users");
         Objects.requireNonNull(routing, "routing");
         searchEngines = searchEngines == null ? SearchEnginesChoice.FROM_BACKUP : searchEngines;
+        routingCheck = routingCheck == null ? (before, after) -> { } : routingCheck;
         if (users == Users.NONE) {
             throw new IllegalArgumentException("users: none is for creating a site from a backup");
         }
@@ -101,6 +113,11 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
 
     /** These options with the given search-engines choice ({@code null}: {@link SearchEnginesChoice#FROM_BACKUP}). */
     public RestoreOptions withSearchEngines(SearchEnginesChoice choice) {
-        return new RestoreOptions(users, routing, keepLiveState, choice);
+        return new RestoreOptions(users, routing, keepLiveState, choice, routingCheck);
+    }
+
+    /** These options with {@code check} deciding whether the archive's hosts and base URL may be taken. */
+    public RestoreOptions withRoutingCheck(BiConsumer<Site, Site> check) {
+        return new RestoreOptions(users, routing, keepLiveState, searchEngines, check);
     }
 }

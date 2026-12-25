@@ -24,7 +24,8 @@
     <attr sel="#us-reset-form" th:attr="action='/__app/users/reset-password'"/>
     <attr sel=".us-reset-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
-    <attr sel=".us-opt" th:each="u : ${users}" th:value="${u.principalId()}" th:text="${u.username()}"/>
+    <!-- The pinned superadmin is left out: only its own Account screen sets its password. -->
+    <attr sel=".us-opt" th:each="u : ${users}" th:if="${u.principalId() != masterId}" th:value="${u.principalId()}" th:text="${u.username()}"/>
 
     <!-- Users table -->
     <attr sel="#us-h-user" th:text="#{op.users.col.user}"/>
@@ -50,7 +51,10 @@
     <attr sel="#us-row//.u-edit-l-name" th:text="#{op.users.col.name}"/>
     <attr sel="#us-row//.u-edit-name" th:attr="value=${u.displayName()}"/>
     <attr sel="#us-row//.u-edit-l-email" th:text="#{op.users.col.email}"/>
-    <attr sel="#us-row//.u-edit-email" th:attr="value=${u.recoveryEmail()}"/>
+    <!-- The pinned superadmin's address is shown but not sent: only its own Account screen changes it. -->
+    <attr sel="#us-row//.u-edit-email" th:attr="value=${u.recoveryEmail()}" th:disabled="${u.principalId() == masterId}"/>
+    <attr sel="#us-row//.u-edit-email-fixed" th:if="${u.principalId() == masterId}"
+          th:text="#{op.users.edit.emailFixed}"/>
     <attr sel="#us-row//.u-edit-tier-group" th:if="${u.principalId() != masterId and u.principalId() != selfId}"/>
     <attr sel="#us-row//.u-edit-l-tier" th:text="#{op.users.tier}"/>
     <attr sel="#us-row//.u-edit-tier-op" th:text="#{op.users.roleOperator}"
@@ -76,8 +80,8 @@
     <attr sel="#us-row//.u-roles" th:text="${#strings.setJoin(u.roles(), ', ')}"/>
     <attr sel="#us-row//.u-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
-    <!-- The pinned superadmin is protected: no delete form, a 'protected' marker instead. -->
-    <attr sel="#us-row//.u-delete" th:if="${u.principalId() != masterId}"
+    <!-- The pinned superadmin is protected: no delete form, a 'protected' marker instead. Nor on your own row. -->
+    <attr sel="#us-row//.u-delete" th:if="${u.principalId() != masterId and u.principalId() != selfId}"
           th:attr="action='/__app/users/' + ${u.principalId()} + '/delete'"/>
     <attr sel="#us-row//.u-del-btn" th:attr="data-confirm='Delete user ' + ${u.username()} + '?'"/>
     <attr sel="#us-row//.u-protected" th:if="${u.principalId() == masterId}"/>

@@ -5,6 +5,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
 import java.util.regex.Pattern;
@@ -56,6 +57,10 @@ public class LogLevelService {
      * and the protection log at {@code WARN}, so a quieter level would silence the record of who reached the server
      * and what the guards refused. The root logger may not go {@code OFF} (it would hide every error); a quieter root
      * is allowed, and the two logs then keep writing only if they have a level of their own.
+     *
+     * <p>A quieter level can still be in {@code platform.yml}: an earlier release accepted it, or a person wrote it
+     * there. It is then applied as the quietest level allowed, with a warning in the log, and left as stored: the
+     * screen and the API show both.
      */
     private static final Map<String, String> FLOORS = Map.of("runway.access", "INFO", "runway.protect", "WARN");
 
@@ -72,8 +77,13 @@ public class LogLevelService {
         this.environment = environment;
     }
 
-    /** One logger as the screen shows it. */
-    public record Row(String name, String effective, String chosen, String lockedBy) {
+    /**
+     * One logger as the screen shows it.
+     *
+     * @param raisedTo the level applied in place of {@code chosen}, when the stored level is quieter than this logger
+     *                 may be; otherwise {@code null}
+     */
+    public record Row(String name, String effective, String chosen, String lockedBy, String raisedTo) {
 
         /** Whether the screen has a sentence for this logger: only the common ones do. */
         public boolean described() {
@@ -106,7 +116,11 @@ public class LogLevelService {
             LoggerConfiguration config = logging.getLoggerConfiguration(name);
             String effective = config == null || config.getEffectiveLevel() == null ? ""
                     : config.getEffectiveLevel().name();
-            out.add(new Row(name, effective, stored.get(name), hostOrigin(name).orElse(null)));
+            String chosen = stored.get(name);
+            String locked = hostOrigin(name).orElse(null);
+            String applied = allowed(name, chosen);
+            out.add(new Row(name, effective, chosen, locked,
+                    locked != null || Objects.equals(applied, chosen) ? null : applied));
         }
         return out;
     }
@@ -122,7 +136,7 @@ public class LogLevelService {
         String chosen = checked.level();
         // Applied first: if the logging system refuses, nothing is stored and the screen still tells the truth.
         // If storing then fails, the previous level is put back, so no unrecorded DEBUG or TRACE stays live.
-        String previous = storedLevel(platform.get().logLevels(), logger);
+        String previous = allowed(logger, storedLevel(platform.get().logLevels(), logger));
         apply(logger, chosen);
         try {
             platform.update(current -> {
@@ -161,17 +175,12 @@ public class LogLevelService {
         if (chosen != null && !LEVELS.contains(chosen)) {
             throw new Invalid("badLevel", "not a log level: " + level);
         }
-        if ("OFF".equals(chosen) && ROOT_NAME.equals(logger)) {
-            throw new Invalid("silenced", "ROOT cannot be turned off; ERROR is the quietest level for it");
-        }
-        // A parent silences its children too ("runway" holds "runway.access"), and a child of a log is part of it.
-        for (Map.Entry<String, String> floor : FLOORS.entrySet()) {
-            String kept = floor.getKey();
-            boolean covers = logger.equals(kept) || logger.startsWith(kept + ".") || kept.startsWith(logger + ".");
-            if (chosen != null && covers && LEVELS.indexOf(chosen) < LEVELS.indexOf(floor.getValue())) {
-                throw new Invalid("silenced", logger + " would silence " + kept + ", which writes at "
-                        + floor.getValue() + "; " + floor.getValue() + " is the quietest level for it");
-            }
+        Floor floor = floor(logger);
+        if (quieter(chosen, floor)) {
+            throw new Invalid("silenced", floor.log() == null
+                    ? "ROOT cannot be turned off; " + floor.level() + " is the quietest level for it"
+                    : logger + " would silence " + floor.log() + ", which writes at " + floor.level() + "; "
+                            + floor.level() + " is the quietest level for it");
         }
         Map<String, String> stored = platform.get().logLevels();
         if (chosen != null && stored.size() >= MAX_STORED
@@ -180,6 +189,38 @@ public class LogLevelService {
                     + "to Default first");
         }
         return new Checked(logger, chosen);
+    }
+
+    /** The quietest level a logger may have, and the log it would silence below that ({@code null} for the root). */
+    private record Floor(String log, String level) {
+    }
+
+    /** The floor of {@code logger}: the loudest of those that cover it, or {@code null} when it may go silent. */
+    private static Floor floor(String logger) {
+        if (ROOT_NAME.equalsIgnoreCase(logger)) {
+            return new Floor(null, "ERROR");
+        }
+        Floor loudest = null;
+        // A parent silences its children too ("runway" holds "runway.access"), and a child of a log is part of it.
+        for (Map.Entry<String, String> floor : FLOORS.entrySet()) {
+            String kept = floor.getKey();
+            boolean covers = logger.equals(kept) || logger.startsWith(kept + ".") || kept.startsWith(logger + ".");
+            if (covers && (loudest == null || quieter(loudest.level(), new Floor(kept, floor.getValue())))) {
+                loudest = new Floor(kept, floor.getValue());
+            }
+        }
+        return loudest;
+    }
+
+    private static boolean quieter(String level, Floor floor) {
+        return level != null && floor != null && LEVELS.contains(level)
+                && LEVELS.indexOf(level) < LEVELS.indexOf(floor.level());
+    }
+
+    /** {@code level}, or the quietest level {@code logger} may have when {@code level} is quieter than that. */
+    private static String allowed(String logger, String level) {
+        Floor floor = floor(logger);
+        return quieter(level, floor) ? floor.level() : level;
     }
 
     /**
@@ -201,7 +242,10 @@ public class LogLevelService {
         return ROOT_NAME.equals(logger) ? ROOT_NAME.equalsIgnoreCase(key) : logger.equals(key);
     }
 
-    /** Applies the stored levels once the server is up; a logger the server sets keeps the server's level. */
+    /**
+     * Applies the stored levels once the server is up. A logger the server sets keeps the server's level, and a stored
+     * level that would silence a log that must keep writing (see {@link #FLOORS}) is raised, with a warning.
+     */
     @EventListener(ApplicationReadyEvent.class)
     public void applyStored() {
         Map<String, String> applied = new LinkedHashMap<>();
@@ -214,8 +258,14 @@ public class LogLevelService {
             if (!ROOT_NAME.equals(name) && ROOT_NAME.equalsIgnoreCase(name) && stored.containsKey(ROOT_NAME)) {
                 return;
             }
-            apply(name, level);
-            applied.put(name, level);
+            String allowed = allowed(name, level);
+            if (!allowed.equals(level)) {
+                log.warn("the stored log level {} of {} would silence a log that must keep writing; {} is applied "
+                        + "instead. Set {} again on Activity > Logs > Log levels, or return it to Default.", level, name,
+                        allowed, name);
+            }
+            apply(name, allowed);
+            applied.put(name, allowed);
         });
         if (!applied.isEmpty()) {
             log.info("applied log levels set in the console: {}", applied);

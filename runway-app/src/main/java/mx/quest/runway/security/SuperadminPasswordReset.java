@@ -64,15 +64,7 @@ public final class SuperadminPasswordReset {
 
     /** Runs the tool on the real terminal and returns the process exit code (0 when the password was set). */
     public static int run(String[] args) {
-        Path external = null;
-        boolean force = false;
-        for (String arg : args) {
-            if (arg.startsWith(EXTERNAL)) {
-                external = Path.of(arg.substring(EXTERNAL.length()));
-            } else if (arg.equals(FORCE)) {
-                force = true;
-            }
-        }
+        Options options = Options.of(args);
         char[] password;
         try {
             password = readPassword(System.console(), System.in, System.err);
@@ -86,10 +78,32 @@ public final class SuperadminPasswordReset {
         try {
             // The configuration the server reads (spring.config.import of external/application.yml, from the
             // installation folder), whatever data folder it names.
-            return reset(Path.of("external", "application.yml"), external, password, force,
+            return reset(Path.of("external", "application.yml"), options.external(), password, options.force(),
                     SuperadminPasswordReset::answers, System.out, System.err);
         } finally {
             Arrays.fill(password, '\0');
+        }
+    }
+
+    /**
+     * What the command line says besides {@link #SWITCH}.
+     *
+     * @param external the data folder it names, or {@code null} for the configured one
+     * @param force    skip the check for a running server
+     */
+    record Options(Path external, boolean force) {
+
+        static Options of(String[] args) {
+            Path external = null;
+            boolean force = false;
+            for (String arg : args) {
+                if (arg.startsWith(EXTERNAL)) {
+                    external = Path.of(arg.substring(EXTERNAL.length()));
+                } else if (arg.equals(FORCE)) {
+                    force = true;
+                }
+            }
+            return new Options(external, force);
         }
     }
 
@@ -162,7 +176,7 @@ public final class SuperadminPasswordReset {
             return 1;
         }
         String hash = PasswordEncoders.argon2id(strength).encode(new String(password));
-        store.save(file, master.get().withPasswordHash(hash));
+        store.update(file, pin, stored -> stored.withPasswordHash(hash));
         if (!"false".equalsIgnoreCase(string(config, "runway", "app-activity", "enabled").orElse("true").strip())) {
             try {
                 mx.quest.runway.log.AppActivityLog.appendOffline(external, "cli", "appuser.password-reset",
@@ -244,6 +258,7 @@ public final class SuperadminPasswordReset {
 
     /**
      * Reads the new password: twice without echo on a terminal, or one line from {@code in} without one (a script).
+     * The second way says so on {@code err}, since a person may be typing there: their input shows and is asked once.
      *
      * @return the password, or {@code null} when the two entries differ (reported on {@code err})
      */
@@ -258,6 +273,8 @@ public final class SuperadminPasswordReset {
             Arrays.fill(second, '\0');
             return first;
         }
+        err.println("Reading the new password from standard input: one line, shown as it is typed. To enter it hidden, "
+                + "run this in a terminal without redirecting its input or output.");
         String line = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8)).readLine();
         return line == null ? new char[0] : line.toCharArray();
     }

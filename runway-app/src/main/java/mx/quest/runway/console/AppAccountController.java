@@ -1,6 +1,9 @@
 package mx.quest.runway.console;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.security.AppUserStore;
 import mx.quest.runway.security.LoginAttemptGate;
@@ -63,12 +66,8 @@ public class AppAccountController {
                          @RequestParam String confirmPassword, Authentication authentication,
                          RedirectAttributes redirect, HttpServletRequest request) {
         User self = self(authentication);
-        // The save consumer fires only on a successful change, so recording inside it audits success only.
         return AccountSupport.changePassword(self, currentPassword, newPassword, confirmPassword, checks(self),
-                updated -> {
-                    users.save(updated);
-                    activity.record(self.username(), "account.password-changed", "");
-                }, redirect, request);
+                journaled(self, "account.password-changed"), redirect, request);
     }
 
     /** Saves your own display name and recovery email ({@link AccountSupport#changeProfile}). */
@@ -79,10 +78,13 @@ public class AppAccountController {
                           RedirectAttributes redirect, HttpServletRequest request) {
         User self = self(authentication);
         return AccountSupport.changeProfile(self, displayName, recoveryEmail, currentPassword, checks(self),
-                updated -> {
-                    users.save(updated);
-                    activity.record(self.username(), "account.profile-changed", "");
-                }, redirect, request);
+                journaled(self, "account.profile-changed"), redirect, request);
+    }
+
+    /** The update of the caller's own record, journaled only when it changed something. */
+    private Function<UnaryOperator<User>, Optional<User>> journaled(User self, String action) {
+        return change -> AccountSupport.journaled(own -> users.update(self.principalId(), own), change,
+                () -> activity.record(self.username(), action, ""));
     }
 
     private AccountSupport.Checks checks(User self) {

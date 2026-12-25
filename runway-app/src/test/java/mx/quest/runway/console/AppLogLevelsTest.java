@@ -164,6 +164,26 @@ class AppLogLevelsTest {
     }
 
     @Test
+    void aStoredLevelThatIsNotAppliedIsShownWithTheOneThatIs() throws Exception {
+        platform.update(p -> p.withLogLevels(java.util.Map.of("runway.access", "OFF")));
+        try {
+            MockHttpSession admin = login("admin");
+            assertTrue(page(admin).contains("OFF is stored, but it would silence a log that must keep writing: INFO "
+                    + "applies."));
+            mvc.perform(post("/__app/logs/levels").session(admin).with(csrf()).param("logger", "runway.access")
+                    .param("level", "")).andExpect(flash().attributeExists("flash"));
+            assertFalse(page(admin).contains("is stored, but"), "gone once it is set back to Default");
+        } finally {
+            platform.update(p -> p.withLogLevels(java.util.Map.of()));
+        }
+    }
+
+    private String page(MockHttpSession session) throws Exception {
+        return mvc.perform(get("/__app/logs/levels").session(session)).andExpect(status().isOk()).andReturn()
+                .getResponse().getContentAsString();
+    }
+
+    @Test
     void onlyPlatformAdministratorsMayChangeLevels() throws Exception {
         MockHttpSession op = login("operator");
         mvc.perform(get("/__app/logs/levels").session(op)).andExpect(status().isForbidden());

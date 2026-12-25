@@ -75,8 +75,8 @@ public class AppBackupsController {
     /** Flash: the restore kept the site's own hosts, so the review panel must not say the backup's were applied. */
     static final String REVIEW_KEPT = "reviewHostsKept";
 
-    /** One site row: its id and the backups stored for it on the server. */
-    public record SiteBackups(String siteId, List<StoredBackup> stored) {
+    /** One site row: its id, the backups stored for it on the server, and whether it is hidden from search engines. */
+    public record SiteBackups(String siteId, List<StoredBackup> stored, boolean hidden) {
     }
 
     @GetMapping("/__app/backups")
@@ -84,7 +84,7 @@ public class AppBackupsController {
         platformAuthority.require(authentication);
         List<SiteBackups> rows = new ArrayList<>();
         for (Site site : sites.findAll()) {
-            rows.add(new SiteBackups(site.id(), backups.list(site.id())));
+            rows.add(new SiteBackups(site.id(), backups.list(site.id()), site.hiddenFromSearchEngines()));
         }
         model.addAttribute("rows", rows);
         // After a restore (or a site created from a backup), how the site is reached now: the hosts and base URL may
@@ -306,13 +306,19 @@ public class AppBackupsController {
     }
 
     /**
-     * A sentence for a restore or create whose site ends up hidden from search engines (empty otherwise): a site
-     * hidden by its archive is easy to miss, and the opposite case shows on the dashboard.
+     * A sentence for a restore or create whose site ends up hidden from search engines, or was hidden and is visible
+     * again (empty otherwise): the archive decided it, and either is easy to miss.
      */
     String hiddenNote(mx.quest.runway.backup.RestoreReport report) {
-        return report != null && report.searchEngines() != null && "hidden".equals(report.searchEngines().result())
-                ? " " + message("op.restore.searchEngines.hiddenNote",
-                        "The site is hidden from search engines.") : "";
+        if (report == null || report.searchEngines() == null) {
+            return "";
+        }
+        if (report.searchEngines().exposed()) {
+            return " " + message("op.restore.searchEngines.exposedNote", "The site was hidden from search engines and "
+                    + "is visible to them again, as the backup records it.");
+        }
+        return "hidden".equals(report.searchEngines().result()) ? " " + message(
+                "op.restore.searchEngines.hiddenNote", "The site is hidden from search engines.") : "";
     }
 
     /** The refusal of another site's archive, in the operator's language. */

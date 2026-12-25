@@ -9,10 +9,12 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.Optional;
 import mx.quest.runway.api.ApiAccess;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.api.ApiProblem;
 import mx.quest.runway.api.JsonPatch;
+import mx.quest.runway.api.PatchBody;
 import mx.quest.runway.api.idempotency.IdempotencyService;
 import mx.quest.runway.api.job.ApiJob;
 import mx.quest.runway.api.job.ApiJobScheduler;
@@ -36,7 +38,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -50,10 +51,18 @@ import tools.jackson.databind.json.JsonMapper;
 public class ApiPluginsController {
 
     private static final String PROBLEM = ApiPlatformSettingsController.PROBLEM;
-    private static final String FORBIDDEN = ApiPlatformSettingsController.FORBIDDEN;
+    private static final String FORBIDDEN = ApiPlatformSettingsController.FORBIDDEN
+            + " `auth.wrong-realm`: a site token.";
     private static final String DRY_RUN = ApiPlatformSettingsController.DRY_RUN;
     private static final String KEY = ApiPlatformSettingsController.KEY;
     private static final String ID = "The plugin's id.";
+    private static final String NOT_RUNNING = "`plugin.not-found`: not installed, or uninstalled and running only "
+            + "until the next restart.";
+    private static final String PENDING = "`plugin.install-pending`: an install of it is queued or running; `jobs` "
+            + "names the job to wait for.";
+    private static final String REFUSED = "`plugin.refused`: the detail says why.";
+    private static final String WRITE_FAILED = "`plugin.write-failed`: the server could not write its files; the "
+            + "server log says why.";
     private static final String BASE = ApiPaths.APP + "/plugins";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -98,8 +107,12 @@ public class ApiPluginsController {
     @PostMapping(BASE)
     @Operation(summary = "Install or upgrade a plugin", description = "Installs the plugin in an uploaded archive, or "
             + "upgrades it when its id is installed: the folder is replaced whole, its app-level settings and every "
-            + "site's data are kept. Runs as a job on the platform lane; the job's report names the plugin and its "
-            + "version. Applies after the next restart. An essential plugin's id is refused (it comes with Runway). "
+            + "site's data are kept, and it stays enabled or disabled as it was. The build that is quarantined stays "
+            + "quarantined when it is installed again (see retry); another one is tried at the next start. Runs as a "
+            + "job on the platform lane; the job's report names the plugin, its version and whether it is enabled. "
+            + "Until the job ends, enabling, disabling, retrying and uninstalling that plugin answer "
+            + "`409 plugin.install-pending`. Applies after the next restart. An essential plugin's id is refused (it "
+            + "comes with Runway). "
             + "Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.installed`. With "
             + "`dryRun=true` the archive is checked as an install checks it, answers `200`, and nothing is "
             + "installed (the upload is kept).")
@@ -109,11 +122,25 @@ public class ApiPluginsController {
             mediaType = "application/json", schema = @Schema(implementation = PluginOperations.Installed.class)))
     @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "404", description = "`upload.not-found`: no completed upload of kind `plugin` with "
-            + "that id for this token.", content = @Content(mediaType = PROBLEM,
+    @ApiResponse(responseCode = "400", description = "`upload.wrong-kind`: the upload is of another kind; "
+            + "`request.malformed-body`; `idempotency.invalid-key`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "422", description = "`plugin.invalid`: the archive cannot be installed; the detail "
-            + "says why.", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`upload.not-found`: no upload with that id for this token.",
+            content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`upload.not-complete`: complete the upload first; "
+            + "`idempotency.mismatch` or `idempotency.in-flight`: the key belongs to another request, or to one still "
+            + "running.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "410", description = "`idempotency.expired`: the job this key started is no longer "
+            + "kept.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "422", description = "Dry run, and the job's error otherwise: `plugin.invalid`: the "
+            + "archive cannot be installed; the detail says why.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "Dry run, and the job's error otherwise: "
+            + WRITE_FAILED + " Starting a job: `job.shutting-down`: the server is stopping.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> install(@RequestBody InstallBody body,
                                      @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                      @Parameter(description = KEY) @RequestHeader(name = "Idempotency-Key",
@@ -132,6 +159,7 @@ public class ApiPluginsController {
                 () -> {
                     Path archive = IdempotencyService.notStored(() -> uploads.consume(
                             caller.principal().tokenId(), "platform", null, uploadId, "plugin"));
+                    Optional<String> plugin = operations.archivedId(caller, archive); // before the job uses it up
                     ApiJob job = jobs.submit("plugin.install", "platform", null, caller.principal().tokenId(),
                             Permissions.MANAGE_PLUGINS.key(), ApiJobScheduler.Lane.PLATFORM, id -> {
                                 try {
@@ -140,6 +168,7 @@ public class ApiPluginsController {
                                     uploads.delete(uploadId);
                                 }
                             });
+                    plugin.ifPresent(id -> operations.installQueued(id, job.id(), () -> jobs.pending(job.id())));
                     return ResponseEntity.status(HttpStatus.ACCEPTED)
                             .header(HttpHeaders.LOCATION, IdempotencyService.jobLocation(job)).body(JobView.of(job));
                 });
@@ -149,8 +178,15 @@ public class ApiPluginsController {
     @Operation(summary = "Enable a plugin", description = "Marks the plugin enabled; it runs after the next restart. "
             + "Needs `MANAGE_PLUGINS`. Written to the platform activity log as `plugin.enabled`. With `dryRun=true` "
             + "it checks and changes nothing.")
-    @ApiResponse(responseCode = "200", description = "The plugin; `enabled` is what the next start uses.")
-    @ApiResponse(responseCode = "404", description = "`plugin.not-found`.", content = @Content(mediaType = PROBLEM,
+    @ApiResponse(responseCode = "200", description = "The plugin; `enabled` is what the next start uses. A dry run "
+            + "answers it as it is, with `applied` false.")
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = NOT_RUNNING, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = PENDING + " " + REFUSED, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = WRITE_FAILED, content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public PluginOperations.PluginView enable(@Parameter(description = ID) @PathVariable String id,
                                               @Parameter(description = DRY_RUN) @RequestParam(required = false)
@@ -160,11 +196,21 @@ public class ApiPluginsController {
 
     @PostMapping(BASE + "/{id}/disable")
     @Operation(summary = "Disable a plugin", description = "Marks the plugin disabled; it stops after the next "
-            + "restart. An essential plugin is refused. Needs `MANAGE_PLUGINS`. Written to the platform activity log "
-            + "as `plugin.disabled`. With `dryRun=true` it checks and changes nothing.")
-    @ApiResponse(responseCode = "200", description = "The plugin; `enabled` is what the next start uses.")
-    @ApiResponse(responseCode = "409", description = "`plugin.refused`: an essential plugin.", content = @Content(
-            mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+            + "restart. Plugins that require it are then blocked too, and this is not refused: read `requiredBy` "
+            + "first, for example with `dryRun=true`. An essential plugin is refused. Needs "
+            + "`MANAGE_PLUGINS`. Written to the platform activity log as `plugin.disabled`. With `dryRun=true` it "
+            + "checks and changes nothing.")
+    @ApiResponse(responseCode = "200", description = "The plugin; `enabled` is what the next start uses. A dry run "
+            + "answers it as it is, with `applied` false.")
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = NOT_RUNNING, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = PENDING + " " + REFUSED + " An essential plugin cannot be "
+            + "disabled.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = WRITE_FAILED, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PluginOperations.PluginView disable(@Parameter(description = ID) @PathVariable String id,
                                                @Parameter(description = DRY_RUN) @RequestParam(required = false)
                                                Boolean dryRun, Authentication authentication) {
@@ -174,9 +220,18 @@ public class ApiPluginsController {
     @PostMapping(BASE + "/{id}/retry")
     @Operation(summary = "Retry a quarantined plugin", description = "A plugin that broke a start is quarantined "
             + "and skipped. This clears its marker, so the next restart tries it again (and quarantines it again if "
-            + "it still breaks the start). Needs `MANAGE_PLUGINS`. Written to the platform activity log as "
-            + "`plugin.retried`. With `dryRun=true` it reports whether it is quarantined and changes nothing.")
+            + "it still breaks the start). It clears the marker of a disabled plugin too. Needs "
+            + "`MANAGE_PLUGINS`. Written to the platform activity log as `plugin.retried`. With `dryRun=true` it "
+            + "reports whether it is quarantined and changes nothing.")
     @ApiResponse(responseCode = "200", description = "Whether there was a quarantine to clear.")
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`plugin.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = PENDING, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = WRITE_FAILED, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PluginOperations.Retried retry(@Parameter(description = ID) @PathVariable String id,
                                           @Parameter(description = DRY_RUN) @RequestParam(required = false)
                                           Boolean dryRun, Authentication authentication) {
@@ -186,11 +241,22 @@ public class ApiPluginsController {
     @DeleteMapping(BASE + "/{id}")
     @Operation(summary = "Uninstall a plugin", description = "Removes the plugin's install folder; it stops after the "
             + "next restart. Its app-level settings and every site's data are kept, so a reinstall resumes with them. "
-            + "An essential plugin is refused. Needs `MANAGE_PLUGINS`. Written to the platform activity log as "
-            + "`plugin.uninstalled`. With `dryRun=true` it checks and removes nothing.")
-    @ApiResponse(responseCode = "200", description = "The plugin as it was.")
-    @ApiResponse(responseCode = "409", description = "`plugin.refused`: an essential plugin.", content = @Content(
-            mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+            + "Plugins that require it are blocked from the next restart, and this is not refused: read `requiredBy` "
+            + "first, for example with `dryRun=true`. An essential plugin is refused. Needs `MANAGE_PLUGINS`. Written "
+            + "to the platform activity log as `plugin.uninstalled`. With `dryRun=true` it checks and removes nothing. "
+            + "Sent again while the removed plugin still runs, it answers `200` with `present` false and does "
+            + "nothing; after that, or for a plugin that was not running, `404`.")
+    @ApiResponse(responseCode = "200", description = "The plugin as it was before the call; `applied` says whether "
+            + "the call was applied. Read it again for its state now.")
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "`plugin.not-found`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = PENDING + " " + REFUSED + " An essential plugin cannot be "
+            + "uninstalled.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = WRITE_FAILED, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     public PluginOperations.PluginView uninstall(@Parameter(description = ID) @PathVariable String id,
                                                  @Parameter(description = DRY_RUN) @RequestParam(required = false)
                                                  Boolean dryRun, Authentication authentication) {
@@ -203,6 +269,8 @@ public class ApiPluginsController {
             + "node started. Secrets are never returned. Needs the plugin's `<id>|settings` permission when it "
             + "declares one, `READ_SETTINGS` or `CONFIGURE_PLATFORM`. Changes nothing.")
     @ApiResponse(responseCode = "200", description = "The settings.")
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "404", description = "`plugin.not-found`.", content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     public PluginOperations.PluginSettings settings(@Parameter(description = ID) @PathVariable String id,
@@ -212,21 +280,29 @@ public class ApiPluginsController {
 
     @PatchMapping(BASE + "/{id}/settings")
     @Operation(summary = "Change a plugin's app-level settings", description = "Sets the settings the body names, as "
-            + "`{\"key\": value}`; the others keep their value. `null` returns a setting to its default; for a secret "
-            + "a string sets it and `null` keeps it, while every setting it is bound to keeps its value (else it is "
-            + "dropped and listed in `dropped`). Saved at once; applies after the next restart. Needs the plugin's "
-            + "`<id>|settings` permission when it declares one, else `CONFIGURE_PLATFORM`. Written to the platform "
-            + "activity log as `plugin.settings-changed`, never with a value. With `dryRun=true` each value's type "
-            + "and range is checked and nothing is saved.", requestBody =
+            + "`{\"key\": value}`; the others keep their value, whatever it is, and are not checked. `null` "
+            + "returns a setting to its default; for a secret a string sets it and `null` keeps it, while every "
+            + "setting it is bound to keeps its value (else it is dropped and listed in `dropped`). Saved at once; "
+            + "applies after the next restart. Needs the plugin's `<id>|settings` permission when it declares one, "
+            + "else `CONFIGURE_PLATFORM`. Written to the platform activity log as `plugin.settings-changed`, never "
+            + "with a value. With `dryRun=true` every check runs, `dropped` lists what the change would drop, and "
+            + "nothing is saved.", requestBody =
             @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
                     schema = @Schema(type = "object", description = "Setting key to new value."))))
     @ApiResponse(responseCode = "200", description = "The settings after the change.")
-    @ApiResponse(responseCode = "400", description = "`settings.invalid` naming the key, `request.invalid-field`.",
-            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "400", description = "`settings.invalid` naming the key, `request.invalid-field`, "
+            + "`request.malformed-body`.", content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "403", description = FORBIDDEN, content = @Content(mediaType = PROBLEM,
+            schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "404", description = "`plugin.not-found`, `settings.unknown-key`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`settings.secret-on-server`: the server itself sets the secret "
+            + "(`secret`) that the setting named in `field` is bound to, so it cannot be dropped. Change the setting "
+            + "there, or, when the detail says so, send a new value for the secret in the same change.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public PluginOperations.PluginSettings updateSettings(@Parameter(description = ID) @PathVariable String id,
-                                                          @RequestBody JsonNode body,
+                                                          @RequestBody PatchBody body,
                                                           @Parameter(description = DRY_RUN) @RequestParam(
                                                                   required = false) Boolean dryRun,
                                                           Authentication authentication) {

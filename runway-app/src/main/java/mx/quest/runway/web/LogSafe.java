@@ -33,10 +33,17 @@ public final class LogSafe {
      * failure or shift a positional field.
      */
     public static String header(String raw) {
+        return value(raw, MAX_VALUE);
+    }
+
+    /** Any untrusted value rendered for a log line, as {@link #header} does, cut to {@code max} characters. */
+    public static String value(String raw, int max) {
         if (raw == null || raw.isBlank()) {
             return "-";
         }
-        String clean = raw.replaceAll("[\\r\\n\\t]", " ").trim();
-        return clean.length() <= MAX_VALUE ? clean : clean.substring(0, MAX_VALUE) + "…";
+        // Cut first: folding a value of megabytes only to keep its start would be the cost this class avoids.
+        String start = raw.length() <= max ? raw : raw.substring(0, max);
+        String clean = start.replaceAll("[\\p{Cntrl}\\x{85}\\x{2028}\\x{2029}]", " ").trim();
+        return raw.length() <= max ? clean : clean + "…";
     }
 }

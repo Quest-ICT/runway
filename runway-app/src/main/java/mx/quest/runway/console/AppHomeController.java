@@ -50,6 +50,8 @@ public class AppHomeController {
             model.addAttribute("countSites", counts.sites());
             model.addAttribute("countUsers", counts.appUsers());
             model.addAttribute("countPlugins", counts.plugins());
+            model.addAttribute("hiddenCount", counts.hiddenFromSearchEnginesCount());
+            // Empty for a viewer who may not list sites: the card then shows the number alone.
             model.addAttribute("hiddenSites", counts.hiddenFromSearchEngines());
         }
         model.addAttribute("dashboardCards",

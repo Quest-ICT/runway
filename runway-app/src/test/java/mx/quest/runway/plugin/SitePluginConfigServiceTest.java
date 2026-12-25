@@ -162,6 +162,52 @@ class SitePluginConfigServiceTest {
                 () -> svc.save(SITE, PLUGIN, List.of(def("max", "int", null, "1..100")), Map.of("max", "500")));
     }
 
+    // ---- a change that names its settings; dry runs -------------------------------------------------------
+
+    @Test
+    void aNamedNullReturnsADefaultTrueSwitchToItsDefault(@TempDir Path external) {
+        SitePluginConfigService svc = service(external);
+        List<PluginSettingDef> schema = List.of(def("flag", "boolean", "true", null));
+        Map<String, String> toDefault = new java.util.HashMap<>();
+        toDefault.put("flag", null);
+
+        svc.change(SITE, PLUGIN, schema, SettingSubmission.named(toDefault), true);
+        assertFalse(svc.config(SITE, PLUGIN).containsKey("flag"), "nothing stored: still nothing, not a false");
+
+        svc.save(SITE, PLUGIN, schema, Map.of("flag", "false"));
+        assertEquals(false, svc.config(SITE, PLUGIN).get("flag"));
+        svc.change(SITE, PLUGIN, schema, SettingSubmission.named(toDefault), true);
+        assertFalse(svc.config(SITE, PLUGIN).containsKey("flag"), "a stored false is removed: the default applies");
+
+        svc.save(SITE, PLUGIN, schema, Map.of()); // a form's unticked box posts nothing
+        assertEquals(false, svc.config(SITE, PLUGIN).get("flag"), "on a form, absent is off");
+    }
+
+    @Test
+    void aStoredValueTheChecksRefuseDoesNotStopAnotherSettingsChange(@TempDir Path external) throws IOException {
+        Files.createDirectories(file(external).getParent());
+        Files.writeString(file(external), "org.name: \"Acme\\tInc\"\nhand: kept\n");
+        SitePluginConfigService svc = service(external);
+        List<PluginSettingDef> schema = List.of(def("org.name", "string", null, null),
+                def("geo.region", "string", null, null));
+        SettingSubmission region = SettingSubmission.named(Map.of("geo.region", "MX"));
+
+        svc.change(SITE, PLUGIN, schema, region, false);
+        assertTrue(events.isEmpty(), "a dry run publishes nothing");
+        assertFalse(svc.config(SITE, PLUGIN).containsKey("geo.region"));
+
+        svc.change(SITE, PLUGIN, schema, region, true);
+        assertEquals(1, events.size());
+        assertEquals(Map.of("org.name", "Acme\tInc", "hand", "kept", "geo.region", "MX"), svc.config(SITE, PLUGIN));
+
+        svc.save(SITE, PLUGIN, schema, Map.of("org.name", "Acme\tInc", "geo.region", "US"));
+        assertEquals("US", svc.config(SITE, PLUGIN).get("geo.region"), "the form posts it back unchanged: it passes");
+        for (boolean apply : new boolean[] {false, true}) {
+            assertEquals("org.name", assertThrows(SettingValidationException.class, () -> svc.change(SITE, PLUGIN,
+                    schema, SettingSubmission.named(Map.of("org.name", "New\tName")), apply)).key());
+        }
+    }
+
     /**
      * Pins the per-site plugin-config path as {@code <site>/plugins/<id>.yml}.
      *

@@ -58,7 +58,7 @@ public class AppUsersController {
     public String list(Model model, Authentication authentication) {
         model.addAttribute("users", users.list());
         model.addAttribute("masterId", security.getAppMasterId());
-        // The signed-in operator's own row offers no Suspend and no tier change (the service refuses both).
+        // The signed-in operator's own row offers no Suspend, no Delete and no tier change (the service refuses them).
         model.addAttribute("selfId", authentication != null
                 && authentication.getPrincipal() instanceof RunwayUserDetails self ? self.principalId() : "");
         model.addAttribute("customRoles", roleStore.appRoleList().stream().map(Role::name).toList());

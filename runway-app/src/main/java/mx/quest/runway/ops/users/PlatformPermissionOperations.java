@@ -36,7 +36,8 @@ import org.springframework.stereotype.Service;
  * <p><b>Bounded</b> ({@link PlatformUserAuthorityRules}): a token hands out a role only when it holds every key the
  * role carries, a permission only when it holds it, an inheritance edge only when it holds every key of the inherited
  * role; it takes them away on the same terms; and it changes a user's roles or grants only for a user within its
- * reach. Every change is written to the platform activity log with the console's action names
+ * reach. A change of a role changes what every holder of it may do, so a token changes a role (its permissions, its
+ * inheritance, deleting it) only while everyone who holds it is within its reach. Every change is written to the platform activity log with the console's action names
  * ({@code permissions.*}). A change is an edge set or removed, so repeating it changes nothing. A dry run checks the
  * caller and the input and stores nothing; the store's own graph checks run only when applied.
  */
@@ -143,6 +144,7 @@ public class PlatformPermissionOperations {
     public void grantToRole(Caller caller, String role, String key, Mode mode) {
         require(caller);
         Permission permission = permission(caller, key);
+        rules.requireHoldersInReach(caller, role);
         change(caller, mode, () -> admin.grantToRole(caller.actingPerson(), null, role, permission),
                 "permissions.role-permission-granted", "role=" + role + " permission=" + key);
     }
@@ -151,6 +153,7 @@ public class PlatformPermissionOperations {
     public void revokeFromRole(Caller caller, String role, String key, Mode mode) {
         require(caller);
         Permission permission = permission(caller, key);
+        rules.requireHoldersInReach(caller, role);
         change(caller, mode, () -> admin.revokeFromRole(caller.actingPerson(), null, role, permission),
                 "permissions.role-permission-revoked", "role=" + role + " permission=" + key);
     }
@@ -174,6 +177,7 @@ public class PlatformPermissionOperations {
     public void deleteRole(Caller caller, String role, Mode mode) {
         require(caller);
         rules.requireCovers(caller, role, "role"); // its holders lose what it carries: a token takes only what it holds
+        rules.requireHoldersInReach(caller, role);
         change(caller, mode, () -> admin.deleteRole(caller.actingPerson(), null, role), "permissions.role-deleted",
                 "role=" + role);
     }
@@ -182,6 +186,7 @@ public class PlatformPermissionOperations {
     public void addInherit(Caller caller, String role, String parent, Mode mode) {
         require(caller);
         rules.requireCovers(caller, parent, "parent");
+        rules.requireHoldersInReach(caller, role);
         change(caller, mode, () -> admin.addRoleInherit(caller.actingPerson(), null, role, parent),
                 "permissions.role-inherit-added", "role=" + role + " inherits=" + parent);
     }
@@ -190,6 +195,7 @@ public class PlatformPermissionOperations {
     public void removeInherit(Caller caller, String role, String parent, Mode mode) {
         require(caller);
         rules.requireCovers(caller, parent, "parent");
+        rules.requireHoldersInReach(caller, role);
         change(caller, mode, () -> admin.removeRoleInherit(caller.actingPerson(), null, role, parent),
                 "permissions.role-inherit-removed", "role=" + role + " inherits=" + parent);
     }

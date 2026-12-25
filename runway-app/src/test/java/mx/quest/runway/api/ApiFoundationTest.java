@@ -28,6 +28,21 @@ class ApiFoundationTest {
     }
 
     @Test
+    void aRefusalThatSaysWhenToRetryCarriesRetryAfter() {
+        org.springframework.mock.web.MockHttpServletRequest request =
+                new org.springframework.mock.web.MockHttpServletRequest("POST", "/__api/v1/app/users");
+        ApiException refused = new ApiException(HttpStatus.TOO_MANY_REQUESTS, "idempotency.too-many-keys", "Wait.");
+        assertThat(new ApiExceptionAdvice().api(refused, request).getHeaders().getFirst("Retry-After")).isNull();
+        org.springframework.http.ResponseEntity<ApiProblem> answer = new ApiExceptionAdvice().api(
+                refused.withRetryAfter(java.time.Duration.ofMinutes(2)), request);
+        assertThat(answer.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(answer.getHeaders().getFirst("Retry-After")).isEqualTo("120");
+        assertThat(answer.getHeaders().getFirst("Cache-Control")).isEqualTo("no-store");
+        assertThat(answer.getHeaders().getContentType()).hasToString("application/problem+json");
+        assertThat(answer.getBody().code()).isEqualTo("idempotency.too-many-keys");
+    }
+
+    @Test
     void aSitePathNamesItsSiteOnlyWhenTheIdIsSafe() {
         assertThat(ApiPaths.siteId("/__api/v1/sites/acme")).contains("acme");
         assertThat(ApiPaths.siteId("/__api/v1/sites/acme/backups/x")).contains("acme");

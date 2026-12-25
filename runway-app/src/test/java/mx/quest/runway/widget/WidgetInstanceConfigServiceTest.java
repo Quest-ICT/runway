@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import mx.quest.runway.plugin.SettingSubmission;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -138,6 +139,49 @@ class WidgetInstanceConfigServiceTest {
         Files.createDirectories(file(external).getParent());
         Files.writeString(file(external), "this: : not: valid: yaml: [");
         assertTrue(svc.config(SITE, "carousel", "home").isEmpty(), "a hand-corrupted file must not throw");
+    }
+
+    /** A list shown as "[a, b]" would be stored as ["[a", "b]"] by the next save. */
+    @Test
+    void aStoredListIsShownJoinedAndSurvivesAnotherSettingsChange(@TempDir Path external) {
+        WidgetInstanceConfigService svc = service(external);
+        List<PluginSettingDef> schema = List.of(def("tags", "list", null, null), def("title", "string", null, null));
+        svc.save(SITE, "feed", "main", schema, Map.of("tags", "news, sports"));
+        String shown = svc.render(SITE, "feed", "main", schema).get(0).value();
+        assertEquals("news, sports", shown);
+
+        svc.change(SITE, "feed", "main", schema, SettingSubmission.named(Map.of("title", "Latest")), true);
+        assertEquals(List.of("news", "sports"), svc.config(SITE, "feed", "main").get("tags"));
+        svc.save(SITE, "feed", "main", schema, Map.of("tags", shown, "title", "Later"));
+        assertEquals(List.of("news", "sports"), svc.config(SITE, "feed", "main").get("tags"), "nor by the form");
+    }
+
+    @Test
+    void aNamedNullReturnsADefaultTrueSwitchToItsDefault(@TempDir Path external) {
+        WidgetInstanceConfigService svc = service(external);
+        List<PluginSettingDef> schema = List.of(def("loop", "boolean", true, null));
+        Map<String, String> toDefault = new java.util.HashMap<>();
+        toDefault.put("loop", null);
+        svc.change(SITE, "feed", "main", schema, SettingSubmission.named(toDefault), true);
+        assertTrue(svc.config(SITE, "feed", "main").isEmpty());
+        svc.save(SITE, "feed", "main", schema, Map.of("loop", "false"));
+        svc.change(SITE, "feed", "main", schema, SettingSubmission.named(toDefault), true);
+        assertTrue(svc.config(SITE, "feed", "main").isEmpty());
+    }
+
+    @Test
+    void aStoredValueTheChecksRefuseDoesNotStopAnotherSettingsChange(@TempDir Path external) throws IOException {
+        Files.createDirectories(file(external).getParent());
+        Files.writeString(file(external), "feed/main:\n  title: \"A\\tB\"\n");
+        WidgetInstanceConfigService svc = service(external);
+        List<PluginSettingDef> schema = List.of(def("title", "string", null, null), def("max", "int", null, "1..9"));
+        SettingSubmission max = SettingSubmission.named(Map.of("max", "3"));
+        svc.change(SITE, "feed", "main", schema, max, false);
+        assertFalse(svc.config(SITE, "feed", "main").containsKey("max"), "a dry run writes nothing");
+        svc.change(SITE, "feed", "main", schema, max, true);
+        assertEquals("A\tB", svc.config(SITE, "feed", "main").get("title"));
+        assertThrows(SettingValidationException.class, () -> svc.change(SITE, "feed", "main", schema,
+                SettingSubmission.named(Map.of("max", "30")), false));
     }
 
     private static SecretCipher fakeCipher() {

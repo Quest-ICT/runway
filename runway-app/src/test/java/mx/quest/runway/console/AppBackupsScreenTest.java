@@ -243,15 +243,32 @@ class AppBackupsScreenTest {
                     .andExpect(flash().attributeExists("flash"));
             sites.evict("acme");
             assertEquals(mx.quest.runway.site.SearchEngines.HIDDEN, sites.find("acme").orElseThrow().searchEngines());
+            assertTrue(selectedSearchChoice().startsWith("keep"), "a hidden site's form preselects keeping it so");
             mvc.perform(multipart("/__app/backups/acme/restore").file(file).session(sessionFor("admin"))
                             .with(csrf()).param("users", "replace").param("routing", "keep"))
-                    .andExpect(status().is3xxRedirection());
+                    .andExpect(status().is3xxRedirection())
+                    .andExpect(flash().attribute("flash", Matchers.containsString("visible to them again")));
+            assertTrue(selectedSearchChoice().startsWith("from-backup"), "a visible site's takes the backup's");
             sites.evict("acme");
             assertEquals(mx.quest.runway.site.SearchEngines.VISIBLE, sites.find("acme").orElseThrow().searchEngines(),
                     "the default takes the archive's setting");
         } finally {
             sites.save(original);
         }
+    }
+
+    /** The value of the option the first restore form of the acme card shows selected. */
+    private String selectedSearchChoice() throws Exception {
+        String html = mvc.perform(get("/__app/backups").session(sessionFor("admin"))).andReturn().getResponse()
+                .getContentAsString();
+        String card = html.substring(html.indexOf("/__app/backups/acme/restore"));
+        String select = card.substring(card.indexOf("sc-restore-search"));
+        var selected = java.util.regex.Pattern.compile("value=\"([^\"]+)\"[^>]*selected")
+                .matcher(select.substring(0, select.indexOf("</select>")));
+        assertTrue(selected.find(), select);
+        String value = selected.group(1);
+        assertTrue(!selected.find(), "one option is selected");
+        return value;
     }
 
     /** A site created from a backup without hosts is not the default site: the review says nothing reaches it. */

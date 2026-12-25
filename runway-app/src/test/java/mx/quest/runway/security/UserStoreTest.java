@@ -92,4 +92,74 @@ class UserStoreTest {
         // Forward-compatible parsing: an unknown key from a newer version must not break the read.
         assertEquals("alice", new UserStore(new YamlStore()).findByUsername(file, "alice").orElseThrow().username());
     }
+
+    @Test
+    void updateChangesTheRecordInTheFileAndNeverCreatesOne(@TempDir Path tmp) {
+        UserStore store = new UserStore(new YamlStore());
+        Path file = file(tmp);
+        store.save(file, user("u-1", "alice"));
+        assertEquals("alice", store.findByPrincipalId(file, "u-1").orElseThrow().username()); // cached here
+        new UserStore(new YamlStore()).update(file, "u-1", user -> user.withEnabled(false)); // another writer
+
+        User updated = store.update(file, "u-1", user -> user.withPasswordHash("new")).orElseThrow();
+        assertFalse(updated.enabled(), "the change sees the record as it is in the file, not as it was cached");
+        assertEquals("new", store.findByPrincipalId(file, "u-1").orElseThrow().passwordHash());
+
+        assertTrue(store.update(file, "u-9", user -> user.withEnabled(true)).isEmpty());
+        assertEquals(1, store.list(file).size(), "an unknown user is not created");
+    }
+
+    /** What a change reads through the store, while it holds the file, is the file as it is: a rule may depend on it. */
+    @Test
+    void aChangeSeesTheFileThroughTheStoreToo(@TempDir Path tmp) {
+        UserStore store = new UserStore(new YamlStore());
+        Path file = file(tmp);
+        store.save(file, user("u-1", "alice"));
+        store.save(file, user("u-2", "bob"));
+        store.update(file, "u-1", user -> {
+            store.list(file); // caches the list from before this change, as a reader at this moment would
+            return user.withEnabled(false);
+        });
+        store.update(file, "u-2", user -> {
+            assertFalse(store.findByPrincipalId(file, "u-1").orElseThrow().enabled(), "the change before is seen");
+            return user;
+        });
+        new UserStore(new YamlStore()).update(file, "u-1", user -> user.withPasswordHash("another-node"));
+        store.delete(file, "u-2", user -> assertEquals("another-node",
+                store.findByPrincipalId(file, "u-1").orElseThrow().passwordHash()));
+    }
+
+    @Test
+    void updateKeepsLoginNamesUniqueAndIdsFixed(@TempDir Path tmp) {
+        UserStore store = new UserStore(new YamlStore());
+        Path file = file(tmp);
+        store.save(file, user("u-1", "alice"));
+        store.save(file, user("u-2", "bob"));
+        org.junit.jupiter.api.Assertions.assertThrows(UsernameTakenException.class,
+                () -> store.update(file, "u-2", user -> user("u-2", "ALICE")));
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> store.update(file, "u-2", user -> user("u-3", "carol")));
+        assertEquals("bob", store.findByPrincipalId(file, "u-2").orElseThrow().username());
+    }
+
+    /**
+     * Outside the places that create a user, code changes users through {@code update}: a {@code save} of a record
+     * read earlier would undo what changed since.
+     */
+    @Test
+    void onlyCreatesSaveAWholeUser() throws IOException {
+        java.util.Set<String> creators = java.util.Set.of("UserStore.java", "AppUserStore.java", "SiteUserStore.java",
+                "TenantMasterStore.java", "TenantProvisioning.java", "WizardService.java", "AppUserOperations.java",
+                "SiteUserOperations.java");
+        java.util.regex.Pattern save = java.util.regex.Pattern.compile("(?i)(users|masters)(\\.|::)save\\b");
+        try (java.util.stream.Stream<Path> sources = Files.walk(Path.of("src/main/java"))) {
+            for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String text = Files.readString(source);
+                long saves = save.matcher(text).results().count();
+                String name = source.getFileName().toString();
+                assertTrue(saves == 0 || creators.contains(name), name + " saves a whole user record");
+                assertTrue(saves <= 1, name + " saves whole user records in more than its one create");
+            }
+        }
+    }
 }

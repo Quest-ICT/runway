@@ -17,6 +17,7 @@ import mx.quest.runway.ops.users.SiteUserAuthorityRules;
 import mx.quest.runway.plugin.PluginAdminService;
 import mx.quest.runway.plugin.PluginDescriptor;
 import mx.quest.runway.plugin.PluginSettingDef;
+import mx.quest.runway.plugin.SettingSubmission;
 import mx.quest.runway.plugin.SettingValidationException;
 import mx.quest.runway.plugin.SitePluginConfigService;
 import mx.quest.runway.spi.model.Realm;
@@ -98,8 +99,8 @@ public class SitePluginOperations {
     /**
      * Changes the named settings of a plugin for the site; the others keep their value. {@code null} returns a
      * setting to its default; for a secret, a value sets it and {@code null} keeps it while every setting it is bound
-     * to keeps its value (else it is dropped and listed). Applies at once. A dry run checks each value's type and
-     * range and saves nothing.
+     * to keeps its value (else it is dropped and listed). Applies at once. A dry run makes every check a save makes,
+     * lists the secrets a save would drop, and saves nothing.
      */
     public SitePluginSettings updateSettings(Caller caller, String siteId, String pluginId,
                                              Map<String, String> changes, Mode mode) {
@@ -116,9 +117,7 @@ public class SitePluginOperations {
                                                                  Mode mode) {
         requireSettingsWriter(caller, siteId, pluginId);
         List<PluginSettingDef> schema = descriptor(pluginId).siteSettings();
-        Map<String, String> submitted = SettingsForms.submission(schema, config.render(siteId, pluginId, schema),
-                changes);
-        return save(caller, siteId, pluginId, schema, submitted, mode);
+        return save(caller, siteId, pluginId, schema, SettingsForms.named(schema, changes), mode);
     }
 
     /** Saves the site console's form as submitted (every key; blank: the default, or a kept secret). */
@@ -135,18 +134,19 @@ public class SitePluginOperations {
                                                                    String pluginId,
                                                                    Map<String, String> submitted) {
         requireSettingsWriter(caller, siteId, pluginId);
-        return save(caller, siteId, pluginId, descriptor(pluginId).siteSettings(), submitted, Mode.APPLY);
+        return save(caller, siteId, pluginId, descriptor(pluginId).siteSettings(),
+                SettingSubmission.form(submitted), Mode.APPLY);
     }
 
     private SitePluginSettings save(Caller caller, String siteId, String pluginId, List<PluginSettingDef> schema,
-                                    Map<String, String> submitted, Mode mode) {
-        List<String> dropped = List.of();
+                                    SettingSubmission submission, Mode mode) {
+        List<String> dropped;
+        try {
+            dropped = config.change(siteId, pluginId, schema, submission, mode.applies());
+        } catch (SettingValidationException invalid) {
+            throw SettingsForms.refusal(invalid);
+        }
         if (mode.applies()) {
-            try {
-                dropped = config.save(siteId, pluginId, schema, submitted);
-            } catch (SettingValidationException invalid) {
-                throw SettingsForms.refusal(invalid);
-            }
             // Only WHICH plugin changed is recorded, never the values (a setting may be a secret).
             siteLog.auditNow(siteId, caller.auditActor(), "plugin.settings-changed", caller.withAuditDetail(
                     dropped.isEmpty() ? pluginId : pluginId + " (cleared " + String.join(", ", dropped) + ")"));
@@ -216,8 +216,9 @@ public class SitePluginOperations {
 
     /**
      * Changes the named settings of one widget instance; the others keep their value. Applies at once. Written to
-     * the site's audit log as {@value #WIDGET_CHANGED} with the instance, never a value. A dry run checks each value
-     * and saves nothing.
+     * the site's audit log as {@value #WIDGET_CHANGED} with the instance, never a value. A stored secret is dropped,
+     * and listed, when a setting it is bound to changes and no new value comes with it. A dry run makes every check a
+     * save makes, lists the secrets a save would drop, and saves nothing.
      */
     public WidgetInstanceView updateWidget(Caller caller, String siteId, String type, String instance,
                                            Map<String, String> changes, Mode mode) {
@@ -235,9 +236,7 @@ public class SitePluginOperations {
                                                                Mode mode) {
         requireWidgetWriter(caller, siteId);
         List<PluginSettingDef> schema = schemaOf(type, instance);
-        Map<String, String> submitted = SettingsForms.submission(schema, widgets.render(siteId, type, instance,
-                schema), changes);
-        return saveWidget(caller, siteId, type, instance, schema, submitted, mode);
+        return saveWidget(caller, siteId, type, instance, schema, SettingsForms.named(schema, changes), mode);
     }
 
     /** Saves the site console's widget form as submitted. */
@@ -255,22 +254,23 @@ public class SitePluginOperations {
                                                                  String instance,
                                                                  Map<String, String> submitted) {
         requireWidgetWriter(caller, siteId);
-        return saveWidget(caller, siteId, type, instance, schemaOf(type, instance), submitted, Mode.APPLY);
+        return saveWidget(caller, siteId, type, instance, schemaOf(type, instance),
+                SettingSubmission.form(submitted), Mode.APPLY);
     }
 
     private WidgetInstanceView saveWidget(Caller caller, String siteId, String type, String instance,
-                                          List<PluginSettingDef> schema, Map<String, String> submitted, Mode mode) {
-        if (mode.applies()) {
-            try {
-                widgets.save(siteId, type, instance, schema, submitted);
-            } catch (SettingValidationException invalid) {
-                throw SettingsForms.refusal(invalid);
-            }
-            siteLog.auditNow(siteId, caller.auditActor(), WIDGET_CHANGED, caller.withAuditDetail(type + "/"
-                    + instance));
-            return widget(caller, siteId, type, instance).saved();
+                                          List<PluginSettingDef> schema, SettingSubmission submission, Mode mode) {
+        List<String> dropped;
+        try {
+            dropped = widgets.change(siteId, type, instance, schema, submission, mode.applies());
+        } catch (SettingValidationException invalid) {
+            throw SettingsForms.refusal(invalid);
         }
-        return widget(caller, siteId, type, instance);
+        if (mode.applies()) {
+            siteLog.auditNow(siteId, caller.auditActor(), WIDGET_CHANGED, caller.withAuditDetail(type + "/" + instance
+                    + (dropped.isEmpty() ? "" : " (cleared " + String.join(", ", dropped) + ")")));
+        }
+        return widget(caller, siteId, type, instance).changed(dropped, mode.applies());
     }
 
     /**
@@ -296,7 +296,7 @@ public class SitePluginOperations {
         List<PluginSettingDef> schema = widgetCatalog.schemaFor(type);
         return new WidgetInstanceView(type, instance, List.copyOf(templates), !schema.isEmpty(),
                 schema.isEmpty() ? List.of() : SettingsForms.views(widgets.render(siteId, type, instance, schema),
-                        messages), false);
+                        messages), false, List.of());
     }
 
     private void requireWidgetReader(Caller caller, String siteId) {
@@ -314,15 +314,16 @@ public class SitePluginOperations {
     /**
      * @param pluginId the plugin
      * @param settings its settings for the site
-     * @param dropped  the secrets the change removed because a setting they are bound to changed
+     * @param dropped  the secrets the change removed, or for a dry run would remove, because a setting they are bound
+     *                 to changed
      * @param applied  {@code false} for a read or a dry run
      */
     public record SitePluginSettings(
             @Schema(description = "The plugin.") String pluginId,
             @Schema(description = "Its settings for the site, secrets redacted.")
             List<SettingsForms.SettingView> settings,
-            @Schema(description = "Stored secrets the change removed because a setting they are bound to changed: "
-                    + "enter them again.") List<String> dropped,
+            @Schema(description = "Stored secrets the change removed, or for a dry run would remove, because a "
+                    + "setting they are bound to changed: enter them again.") List<String> dropped,
             @Schema(description = "`true` when the change was saved; `false` for a read or a dry run.")
             boolean applied) {
     }
@@ -337,10 +338,13 @@ public class SitePluginOperations {
             @Schema(description = "Its settings, secrets redacted; empty when not configurable.")
             List<SettingsForms.SettingView> settings,
             @Schema(description = "`true` when the change was saved; `false` for a read or a dry run.")
-            boolean applied) {
+            boolean applied,
+            @Schema(description = "Stored secrets the change removed, or for a dry run would remove, because a "
+                    + "setting they are bound to changed: enter them again.") List<String> dropped) {
 
-        WidgetInstanceView saved() {
-            return new WidgetInstanceView(type, instance, templates, configurable, settings, true);
+        WidgetInstanceView changed(List<String> secrets, boolean saved) {
+            return new WidgetInstanceView(type, instance, templates, configurable, settings, saved,
+                    List.copyOf(secrets));
         }
     }
 }

@@ -10,6 +10,8 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.storage.StoreCache;
@@ -81,7 +83,57 @@ public class UserStore {
     }
 
     /**
-     * Upserts {@code user} (by principal id) into {@code file} atomically, then evicts the cache.
+     * Changes the stored user with {@code principalId}: {@code change} receives the record as it is in the file now
+     * and returns the new one, read and written under the file's lock. This is how every change of an existing user is
+     * made. A change built on a record read earlier would write back every field as it was then: a suspension made in
+     * between would be undone, and a user deleted in between would come back. Here the change sees the suspension, and
+     * nothing is written when the user is gone.
+     *
+     * <p>Keep {@code change} quick (hash a password before the call, not inside it). If it throws, nothing is written.
+     *
+     * @return the record now stored (the unchanged one when {@code change} returned an equal one), or empty when no
+     *         user has this id
+     * @throws UsernameTakenException if the change would introduce a login name another principal holds
+     */
+    public Optional<User> update(Path file, String principalId, UnaryOperator<User> change) {
+        Objects.requireNonNull(change, "change");
+        if (principalId == null) {
+            return Optional.empty();
+        }
+        // Dropped even when nothing is written: the record in the file may be newer than the one cached here (another
+        // node of a cluster wrote it), and a caller that finds it changed must read the new one next time.
+        cache.invalidate(key(file));
+        User next;
+        ReentrantLock lock = lockFor(file);
+        lock.lock();
+        try {
+            List<User> current = read(file).users();
+            cache.invalidate(key(file)); // the change may read the store: it must see the file as it is
+            User stored = current.stream().filter(user -> user.principalId().equals(principalId)).findFirst()
+                    .orElse(null);
+            if (stored == null) {
+                return Optional.empty();
+            }
+            next = Objects.requireNonNull(change.apply(stored), "change result");
+            if (!next.principalId().equals(principalId)) {
+                throw new IllegalArgumentException("a change cannot give a user another principal id");
+            }
+            if (next.equals(stored)) {
+                return Optional.of(stored);
+            }
+            requireFreeName(current, stored, next);
+            User replacement = next;
+            write(file, new UserFile(current.stream().map(user -> user == stored ? replacement : user).toList()));
+            cache.invalidate(key(file)); // before the lock goes: the next change must not see the list from before
+        } finally {
+            lock.unlock();
+        }
+        return Optional.of(next);
+    }
+
+    /**
+     * Stores a <b>new</b> {@code user} in {@code file} atomically, then evicts the cache. A user already stored under
+     * the same principal id is replaced; to change one, use {@link #update}, which works on the record as it is now.
      *
      * <p><b>Login names are unique within a file.</b> When the save <em>introduces</em> a name — a new principal,
      * or an existing one whose username changes other than in case — and another principal in the same file
@@ -99,14 +151,7 @@ public class UserStore {
             List<User> current = read(file).users();
             Optional<User> previous = current.stream()
                     .filter(existing -> existing.principalId().equals(user.principalId())).findFirst();
-            if (claimsNewName(previous, user)) {
-                boolean taken = current.stream()
-                        .anyMatch(other -> !other.principalId().equals(user.principalId())
-                                && other.username().equalsIgnoreCase(user.username()));
-                if (taken) {
-                    throw new UsernameTakenException(user.username());
-                }
-            }
+            requireFreeName(current, previous.orElse(null), user);
             List<User> updated = new ArrayList<>();
             boolean replaced = false;
             for (User existing : current) {
@@ -127,12 +172,29 @@ public class UserStore {
         cache.invalidate(key(file));
     }
 
+    /** Refuses {@code user} when it introduces a login name another principal of {@code current} holds. */
+    private static void requireFreeName(List<User> current, User previous, User user) {
+        if (claimsNewName(Optional.ofNullable(previous), user) && current.stream()
+                .anyMatch(other -> !other.principalId().equals(user.principalId())
+                        && other.username().equalsIgnoreCase(user.username()))) {
+            throw new UsernameTakenException(user.username());
+        }
+    }
+
     /**
      * Removes the user with {@code principalId} from {@code file} atomically.
      *
      * @return {@code true} if a user was removed
      */
     public boolean delete(Path file, String principalId) {
+        return delete(file, principalId, user -> { });
+    }
+
+    /**
+     * {@link #delete(Path, String)}, provided {@code check} accepts the record as it is stored now: it runs under the
+     * file's lock and refuses by throwing, so what it verified still holds when the user goes.
+     */
+    public boolean delete(Path file, String principalId, Consumer<User> check) {
         if (principalId == null) {
             return false;
         }
@@ -140,11 +202,14 @@ public class UserStore {
         lock.lock();
         try {
             List<User> current = read(file).users();
+            cache.invalidate(key(file)); // the check may read the store: it must see the file as it is
+            current.stream().filter(user -> user.principalId().equals(principalId)).findFirst().ifPresent(check);
             List<User> updated = current.stream().filter(u -> !u.principalId().equals(principalId)).toList();
             if (updated.size() == current.size()) {
                 return false;
             }
             write(file, new UserFile(updated));
+            cache.invalidate(key(file)); // before the lock goes, as in update
         } finally {
             lock.unlock();
         }

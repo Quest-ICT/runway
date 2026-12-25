@@ -6,7 +6,6 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import mx.quest.runway.crypto.SecretCipher;
@@ -125,15 +124,16 @@ public class SitePluginConfigService {
         List<RenderedSetting> out = new ArrayList<>(schema.size());
         for (PluginSettingDef def : schema) {
             Object raw = stored.get(def.key());
+            String source = raw != null ? RenderedSetting.SAVED : RenderedSetting.DEFAULT;
             if (SettingType.of(def.type()) == SettingType.SECRET) {
-                out.add(new RenderedSetting(def, "", raw != null && !String.valueOf(raw).isBlank()));
+                out.add(new RenderedSetting(def, "", raw != null && !String.valueOf(raw).isBlank(), source, false));
             } else {
-                // Use asString (which JOINS a list with ", ") for the stored value too — not String.valueOf,
+                // Use its text form (which JOINS a list with ", ") for the stored value too — not String.valueOf,
                 // which renders a List as "[a, b, c]" with brackets. That bracketed form was then re-split on
                 // the next save (coerceList keeps the '[' / ']' on the edge tokens) and re-rendered, so a list
                 // field like geo.speakable / org.sameas accumulated another bracket pair on every save.
-                String value = asString(raw != null ? raw : def.defaultValue());
-                out.add(new RenderedSetting(def, value == null ? "" : value, false));
+                String value = SettingSubmission.text(raw != null ? raw : def.defaultValue());
+                out.add(new RenderedSetting(def, value == null ? "" : value, false, source, false));
             }
         }
         return out;
@@ -155,13 +155,26 @@ public class SitePluginConfigService {
      */
     public List<String> save(String siteId, String pluginId, List<PluginSettingDef> schema,
                              Map<String, String> submitted) {
+        return change(siteId, pluginId, schema, SettingSubmission.form(submitted), true);
+    }
+
+    /**
+     * Applies {@code submission} as {@link #save} describes (a form, or only the settings it names; the values it
+     * leaves alone are neither checked nor rewritten) and, when {@code apply}, writes it. With {@code apply} false
+     * every check runs and nothing changes: no file, no event.
+     *
+     * @return the keys of the stored secrets the change removes, or would remove, because a bound setting changes
+     * @throws SettingValidationException naming the first refused value; nothing is written then
+     */
+    public List<String> change(String siteId, String pluginId, List<PluginSettingDef> schema,
+                               SettingSubmission submission, boolean apply) {
         Map<String, Object> before = readFile(siteId, pluginId);
-        Map<String, Object> merged = new LinkedHashMap<>(before); // unknown keys preserved
-        for (PluginSettingDef def : schema) {
-            applyOne(def, submitted == null ? null : submitted.get(def.key()), merged);
+        SiteSettingValues.Applied applied = SiteSettingValues.applied(schema, submission, before, cipher);
+        Map<String, Object> merged = applied.values();
+        List<String> dropped = applied.dropped();
+        if (!apply) {
+            return dropped;
         }
-        List<String> dropped = SecretBindings.toDrop(schema, submitted, before::get, merged::get);
-        dropped.forEach(merged::remove);
         writeFile(siteId, pluginId, merged);
         cache.invalidate(cacheKey(siteId, pluginId));
         events.publishEvent(new SitePluginConfigChangedEvent(siteId, pluginId));
@@ -177,40 +190,6 @@ public class SitePluginConfigService {
     /** Drops a tenancy's cached config (e.g. on a site delete/restore). */
     public void evict(String siteId, String pluginId) {
         cache.invalidate(cacheKey(siteId, pluginId));
-    }
-
-    private void applyOne(PluginSettingDef def, String raw, Map<String, Object> into) {
-        SettingType type = SettingType.of(def.type());
-        if (type == SettingType.SECRET) {
-            if (raw != null && !raw.isBlank()) {
-                if (!cipher.isAvailable()) {
-                    throw new SettingValidationException(def.key(),
-                            "cannot store a secret: no encryption key is configured (runway.security.secret-key)");
-                }
-                into.put(def.key(), cipher.encrypt(raw));
-            } // blank → keep whatever is already in the merged map
-            return;
-        }
-        if (type == SettingType.BOOLEAN) {
-            boolean value = "true".equalsIgnoreCase(raw) || "on".equalsIgnoreCase(raw) || "1".equals(raw);
-            boolean dflt = isDefaultTrue(def);
-            if (value == dflt) {
-                into.remove(def.key()); // equals the default → omit (the plugin default applies)
-            } else {
-                into.put(def.key(), value); // a default-true boolean turned off is written explicitly
-            }
-            return;
-        }
-        if (raw == null || raw.isBlank()) {
-            into.remove(def.key()); // blank = remove = the plugin default
-            return;
-        }
-        into.put(def.key(), type.coerce(def, raw)); // throws SettingValidationException on a bad value
-    }
-
-    private static boolean isDefaultTrue(PluginSettingDef def) {
-        Object dflt = def.defaultValue();
-        return dflt != null && "true".equalsIgnoreCase(String.valueOf(dflt));
     }
 
     @SuppressWarnings("unchecked")
@@ -259,16 +238,6 @@ public class SitePluginConfigService {
             throw new IOException("refusing to persist a secret-bearing plugin config without owner-only "
                     + "permissions: " + file, cannotProtect);
         }
-    }
-
-    private static String asString(Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof List<?> list) {
-            return String.join(", ", list.stream().map(String::valueOf).toList());
-        }
-        return String.valueOf(value);
     }
 
     private static String cacheKey(String siteId, String pluginId) {

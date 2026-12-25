@@ -42,6 +42,11 @@ public final class JsonPatch {
         return new JsonPatch(body);
     }
 
+    /** {@link #of(JsonNode, String...)} over a bound body. */
+    public static JsonPatch of(PatchBody body, String... allowed) {
+        return of(body == null ? null : body.node(), allowed);
+    }
+
     /** A string field: absent keeps, {@code null} or a string sets. */
     public Patch<String> text(String name) {
         if (!body.has(name)) {
@@ -182,6 +187,11 @@ public final class JsonPatch {
             }
         }
         return values;
+    }
+
+    /** {@link #settingValues(JsonNode)} over a bound body. */
+    public static java.util.Map<String, String> settingValues(PatchBody body) {
+        return settingValues(body == null ? null : body.node());
     }
 
     private static ApiException settingInvalid(String key) {

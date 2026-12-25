@@ -45,8 +45,13 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.thymeleaf.TemplateEngine;
+import org.thymeleaf.cache.ICache;
+import org.thymeleaf.cache.TemplateCacheKey;
+import org.thymeleaf.engine.TemplateModel;
 
 /**
  * The System group over HTTP on the loopback listener: about, health, dashboard,
@@ -104,6 +109,10 @@ class ApiSystemEndToEndTest {
     private AppActivityLog activity;
     @Autowired
     private SystemOperations system;
+    @Autowired
+    private TemplateEngine templates;
+    @LocalServerPort
+    private int publicPort;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -171,6 +180,21 @@ class ApiSystemEndToEndTest {
     }
 
     @Test
+    void aDryRunLeavesTheTemplateCacheAsItWas() throws Exception {
+        assertThat(client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + publicPort + "/app/login"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+        ICache<TemplateCacheKey, TemplateModel> cache = templates.getCacheManager().getTemplateCache();
+        Set<TemplateCacheKey> cached = Set.copyOf(cache.keySet());
+        assertThat(cached).as("the sign-in page left its template in the cache").isNotEmpty();
+
+        String token = token("cache-kept", Set.of("CONFIGURE_PLATFORM"));
+        assertThat(post(token, "/__api/v1/app/template-cache/clear?dryRun=true", null).statusCode()).isEqualTo(200);
+        assertThat(cache.keySet()).as("a dry run clears nothing").containsAll(cached);
+        assertThat(post(token, "/__api/v1/app/template-cache/clear", null).statusCode()).isEqualTo(200);
+        assertThat(cache.keySet()).as("positive control: the call itself clears it").isEmpty();
+    }
+
+    @Test
     void aRetryWithTheSameKeyReplaysInsteadOfActingTwice() throws Exception {
         ApiTokenService.Issued issued = issue("cache-retry", Set.of("CONFIGURE_PLATFORM"));
         String key = UUID.randomUUID().toString();
@@ -189,13 +213,13 @@ class ApiSystemEndToEndTest {
     }
 
     @Test
-    void anOperationsRefusalIsStoredAgainstItsKeyLikeAnyOther() throws Exception {
+    void aForbiddenCallKeepsNothingUnderItsKey() throws Exception {
         String blind = token("cache-key-blind", Set.of("VIEW_AUDIT"));
         String key = UUID.randomUUID().toString();
         assertThat(post(blind, "/__api/v1/app/template-cache/clear", key).statusCode()).isEqualTo(403);
         HttpResponse<String> again = post(blind, "/__api/v1/app/template-cache/clear", key);
         assertThat(again.statusCode()).isEqualTo(403);
-        assertThat(again.headers().firstValue("Idempotent-Replayed")).contains("true");
+        assertThat(again.headers().firstValue("Idempotent-Replayed")).as("checked again, not replayed").isEmpty();
         assertThat(again.body()).contains("auth.forbidden");
     }
 
@@ -250,11 +274,16 @@ class ApiSystemEndToEndTest {
         assertThat(StubRestarter.CALLS.get()).isEqualTo(before);
     }
 
+    /**
+     * The one test here that asks for the restart over HTTP: this server then takes no more jobs, as the real one
+     * would not in the moment before it stops.
+     */
     @Test
     void aRestartIsAJobThatAsksForTheRelaunchOnceAndIsAudited() throws Exception {
         ApiTokenService.Issued issued = issue("restarter", Set.of("RESTART"));
         int before = StubRestarter.CALLS.get();
-        HttpResponse<String> queued = post(issued.token(), "/__api/v1/app/restart", null);
+        String key = UUID.randomUUID().toString();
+        HttpResponse<String> queued = post(issued.token(), "/__api/v1/app/restart", key);
         assertThat(queued.statusCode()).isEqualTo(202);
         String location = queued.headers().firstValue("Location").orElseThrow();
         assertThat(location).startsWith("/__api/v1/app/jobs/j_");
@@ -267,6 +296,18 @@ class ApiSystemEndToEndTest {
         String actor = "api:" + issued.record().id();
         assertThat(activity.tail(50)).anyMatch(line -> line.contains(SystemOperations.RESTART_REQUESTED)
                 && line.contains(actor) && line.contains("via=api token=restarter issuer=app-master"));
+
+        // Retried with its key it is the same job; a new request is refused, and so is any other job.
+        HttpResponse<String> again = post(issued.token(), "/__api/v1/app/restart", key);
+        assertThat(again.statusCode()).isEqualTo(202);
+        assertThat(again.headers().firstValue("Idempotent-Replayed")).contains("true");
+        assertThat(again.headers().firstValue("Location")).contains(location);
+        for (HttpResponse<String> late : List.of(post(issued.token(), "/__api/v1/app/restart", null),
+                post(token("late-backup", Set.of("MANAGE_TENANCIES")), "/__api/v1/app/sites/acme/backups", null))) {
+            assertThat(late.statusCode()).as(late.body()).isEqualTo(503);
+            assertThat(late.body()).contains("\"code\":\"job.shutting-down\"", "about to restart");
+        }
+        assertThat(StubRestarter.CALLS.get()).isEqualTo(before + 1);
     }
 
     @Test
@@ -279,21 +320,6 @@ class ApiSystemEndToEndTest {
         assertThat(StubRestarter.CALLS.get()).isEqualTo(before);
         String actor = "api:" + issued.record().id();
         assertThat(activity.tail(200)).noneMatch(line -> line.contains(actor));
-    }
-
-    @Test
-    void aRestartRetriedWithItsKeyQueuesOneJob() throws Exception {
-        ApiTokenService.Issued issued = issue("restart-retry", Set.of("RESTART"));
-        int before = StubRestarter.CALLS.get();
-        String key = UUID.randomUUID().toString();
-        HttpResponse<String> first = post(issued.token(), "/__api/v1/app/restart", key);
-        HttpResponse<String> again = post(issued.token(), "/__api/v1/app/restart", key);
-        assertThat(first.statusCode()).isEqualTo(202);
-        assertThat(again.statusCode()).isEqualTo(202);
-        assertThat(again.headers().firstValue("Idempotent-Replayed")).contains("true");
-        assertThat(again.headers().firstValue("Location")).isEqualTo(first.headers().firstValue("Location"));
-        awaitJob(issued.token(), first.headers().firstValue("Location").orElseThrow());
-        assertThat(StubRestarter.CALLS.get()).isEqualTo(before + 1);
     }
 
     @Test
