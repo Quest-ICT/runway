@@ -19,11 +19,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.ToLongFunction;
 import java.util.stream.Stream;
+import mx.quest.runway.event.KernelEventOrder;
+import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.storage.AtomicFiles;
 import mx.quest.runway.storage.StorageLayout;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 
 /**
@@ -296,8 +300,8 @@ public class BandwidthService {
             }
         });
         Path file = statsFile(siteId);
-        if (file == null) {
-            return;
+        if (file == null || !siteExists(siteId)) {
+            return; // a deleted site: writing would bring its folder back with nothing but this file in it
         }
         AtomicFiles.write(file, csv.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
@@ -316,7 +320,7 @@ public class BandwidthService {
 
     private void reloadSite(String siteId) {
         Path file = statsFile(siteId);
-        if (file == null || !Files.isRegularFile(file)) {
+        if (file == null || !siteExists(siteId) || !Files.isRegularFile(file)) {
             return;
         }
         Map<Long, Counters> hours = new ConcurrentHashMap<>();
@@ -349,6 +353,36 @@ public class BandwidthService {
         lastPrune = today;
         long cutoff = currentHour() - (long) props.getRetentionDays() * 24;
         counters.values().forEach(hours -> hours.keySet().removeIf(hour -> hour < cutoff));
+    }
+
+    /**
+     * Forgets a deleted site's counts, and what an earlier site with the same id left on disk, so that a new site starts
+     * from zero (a backup carries no statistics).
+     */
+    @EventListener
+    @Order(KernelEventOrder.DERIVED)
+    public void onSiteChanged(SiteChangedEvent event) {
+        if (event.siteId() == null || (event.kind() != SiteChangedEvent.Kind.DELETED
+                && event.kind() != SiteChangedEvent.Kind.CREATED)) {
+            return;
+        }
+        counters.remove(event.siteId());
+        if (event.kind() == SiteChangedEvent.Kind.CREATED) {
+            Path left = statsFile(event.siteId());
+            try {
+                if (left != null) {
+                    Files.deleteIfExists(left);
+                }
+            } catch (IOException e) {
+                log.warn("could not delete the statistics an earlier site '{}' left: {}", event.siteId(), e.toString());
+            }
+        }
+        recomputeOverQuota(); // a cap the earlier site was over does not hold the new one
+    }
+
+    /** Whether the site's record is on disk (its folder alone may be what a deletion left behind). */
+    private boolean siteExists(String siteId) {
+        return Files.exists(layout.siteDir(siteId).resolve("site.yml"));
     }
 
     private Path statsFile(String siteId) {

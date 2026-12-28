@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import mx.quest.runway.site.SiteContextFilter;
 import mx.quest.runway.web.ClientIp;
+import mx.quest.runway.web.FinalStatus;
 import mx.quest.runway.web.LogSafe;
 import mx.quest.runway.web.RequestPaths;
 import org.slf4j.Logger;
@@ -57,21 +58,26 @@ public class AccessLogFilter extends OncePerRequestFilter {
             return;
         }
         long startNanos = System.nanoTime();
+        Throwable failure = null;
         try {
             chain.doFilter(request, response);
+        } catch (ServletException | IOException | RuntimeException | Error thrown) {
+            failure = thrown;
+            throw thrown;
         } finally {
+            int status = FinalStatus.of(response, failure);
             long millis = (System.nanoTime() - startNanos) / 1_000_000L;
             String ip = ClientIp.of(request);
             if (logUserAgent) {
                 log.info("{} {} {} -> {} ({}ms) ua={}", ip, request.getMethod(),
-                        request.getRequestURI(), response.getStatus(), millis,
+                        request.getRequestURI(), status, millis,
                         LogSafe.header(request.getHeader("User-Agent")));
             } else {
                 log.info("{} {} {} -> {} ({}ms)", ip, request.getMethod(),
-                        request.getRequestURI(), response.getStatus(), millis);
+                        request.getRequestURI(), status, millis);
             }
             if (request.getAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE) instanceof String siteId) {
-                siteLog.access(siteId, ip, request.getMethod(), request.getRequestURI(), response.getStatus());
+                siteLog.access(siteId, ip, request.getMethod(), request.getRequestURI(), status);
             }
         }
     }

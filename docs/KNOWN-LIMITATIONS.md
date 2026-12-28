@@ -115,6 +115,8 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
   `'strict-dynamic'` a same-origin script may load others from any host. The operator console is kept off site host
   names for this reason (Administration §8.6); separating a site's console onto a host name of its own is a design
   for after 1.0.
+- **A site's strict security policy and a captcha on a public form exclude each other.** The strict policy allows no
+  third-party script, and the captcha is one. The sign-in page is not affected.
 - **CSP is report-only out of the box.** `runway.csp.mode: enforce` is the operator's switch after reviewing
   the violation log (Administration §8.4).
 

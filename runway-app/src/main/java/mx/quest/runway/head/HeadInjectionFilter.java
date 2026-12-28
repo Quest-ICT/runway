@@ -10,9 +10,11 @@ import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import mx.quest.runway.plugin.ContributionGuard;
+import mx.quest.runway.site.SiteContextFilter;
 import mx.quest.runway.spi.model.HeadContext;
 import mx.quest.runway.web.CspScriptAllowlist;
 import mx.quest.runway.web.PublicPageNonce;
@@ -57,8 +59,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * {@code <iframe srcdoc>}), or a body whose tokenization the scanner cannot follow with certainty, withdraws the
  * nonce the same way as a copied nonce. Neither step runs once the nonce is
  * withdrawn: the host-allowlist policy blocks both scripts and preloads by itself. Buffering is therefore decoupled
- * from "any head contributor present": with the feature configured, every
- * non-{@code HEAD} response is buffered (it was already, wherever a contributor exists — i.e. every real install).
+ * from "any head contributor present": with the feature configured, every page is buffered. Any other body (a
+ * download, an image, a static HTML file) streams once it is larger than the little the wrapper holds
+ * ({@link mx.quest.runway.web.BufferingResponseWrapper}).
  *
  * <h2>Pass-through (never corrupt a response)</h2>
  * The body streams verbatim, with no rewrite, when any of these hold: the registry is empty and the nonce
@@ -108,6 +111,8 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
     private final PublicPageNonce publicNonce;
     /** Which scripts may carry the public nonce: those the host-allowlist {@code script-src} allowed. */
     private final CspScriptAllowlist scriptAllowlist;
+    /** Whether a site (by id) has the strict policy, which allows only the site's own scripts. */
+    private final Predicate<String> strictSite;
 
     public HeadInjectionFilter(HeadContributorRegistry registry) {
         this(registry, DEFAULT_MAX_BUFFER_BYTES, null, null);
@@ -125,7 +130,13 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
      */
     public HeadInjectionFilter(HeadContributorRegistry registry, PublicPageNonce publicNonce,
                                CspScriptAllowlist scriptAllowlist) {
-        this(registry, DEFAULT_MAX_BUFFER_BYTES, publicNonce, scriptAllowlist);
+        this(registry, publicNonce, scriptAllowlist, siteId -> false);
+    }
+
+    /** @param strictSite whether a site (by id) has the strict policy: its pages' scripts are then its own only */
+    public HeadInjectionFilter(HeadContributorRegistry registry, PublicPageNonce publicNonce,
+                               CspScriptAllowlist scriptAllowlist, Predicate<String> strictSite) {
+        this(registry, DEFAULT_MAX_BUFFER_BYTES, publicNonce, scriptAllowlist, strictSite);
     }
 
     /** Package-visible constructor letting tests exercise the overflow path with a small cap. */
@@ -139,6 +150,12 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
 
     HeadInjectionFilter(HeadContributorRegistry registry, long maxBufferBytes, PublicPageNonce publicNonce,
                         CspScriptAllowlist scriptAllowlist) {
+        this(registry, maxBufferBytes, publicNonce, scriptAllowlist, siteId -> false);
+    }
+
+    private HeadInjectionFilter(HeadContributorRegistry registry, long maxBufferBytes, PublicPageNonce publicNonce,
+                                CspScriptAllowlist scriptAllowlist, Predicate<String> strictSite) {
+        this.strictSite = strictSite;
         this.registry = registry;
         this.maxBufferBytes = maxBufferBytes;
         this.publicNonce = publicNonce;
@@ -175,7 +192,9 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
                 response.setHeader("Cache-Control", "no-store");
             }
         };
-        ValidatorHoldingResponse wrapper = new ValidatorHoldingResponse(response, maxBufferBytes, onOverflow);
+        ValidatorHoldingResponse wrapper = new ValidatorHoldingResponse(response, maxBufferBytes, onOverflow,
+                () -> headContext(request) != null
+                        || request.getAttribute(PublicPageNonce.REQUEST_ATTRIBUTE) != null);
         holder[0] = wrapper;
         chain.doFilter(request, wrapper);
         wrapper.flushBuffer();
@@ -190,7 +209,7 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
             return;
         }
 
-        byte[] body = wrapper.capturedBytes();
+        byte[] body = wrapper.takeCapturedBytes();
         HeadContext context = headContext(request);
         String nonce = request.getAttribute(PublicPageNonce.REQUEST_ATTRIBUTE) instanceof String n ? n : null;
         if ((context == null && nonce == null) || !isHtml(wrapper.getContentType())) {
@@ -237,13 +256,14 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
         boolean nonceWithdrawn = false;
         if (nonce != null) {
             URI document = documentUrl(request);
+            CspScriptAllowlist allowed = allowlistFor(request);
             if (ScriptNonceStamper.carriesNonce(out, nonce)) {
                 nonceWithdrawn = true;
                 PublicPageNonce.withdraw(request);
                 log.warn("Public page {} already contains its own CSP nonce (copied into the markup); served on the "
                         + "host-allowlist policy, unstamped and no-store", request.getRequestURI());
             } else {
-                ScriptPreloadStripper.Result preloads = ScriptPreloadStripper.strip(out, scriptAllowlist, document);
+                ScriptPreloadStripper.Result preloads = ScriptPreloadStripper.strip(out, allowed, document);
                 if (preloads.hidden()) {
                     nonceWithdrawn = true; // same consequences: allowlist policy, unstamped, no validators, no-store
                     PublicPageNonce.withdraw(request);
@@ -251,7 +271,7 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
                             + "markup the edge cannot read with certainty); served on the host-allowlist policy, "
                             + "unstamped and no-store", request.getRequestURI());
                 } else {
-                    out = ScriptNonceStamper.stamp(preloads.html(), nonce, scriptAllowlist, document);
+                    out = ScriptNonceStamper.stamp(preloads.html(), nonce, allowed, document);
                 }
             }
         }
@@ -317,12 +337,18 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
         }
     }
 
+    /** The scripts the policy of this response's site allows, the same as the header {@code CspFilter} sends. */
+    private CspScriptAllowlist allowlistFor(HttpServletRequest request) {
+        return request.getAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE) instanceof String siteId
+                && strictSite.test(siteId) ? CspScriptAllowlist.selfOnly() : scriptAllowlist;
+    }
+
     private static HeadContext headContext(HttpServletRequest request) {
         Object attribute = request.getAttribute(HEAD_CONTEXT_ATTRIBUTE);
         return (attribute instanceof HeadContext context) ? context : null;
     }
 
-    private static boolean isHtml(String contentType) {
+    static boolean isHtml(String contentType) {
         return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("text/html");
     }
 

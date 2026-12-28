@@ -5,6 +5,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import mx.quest.runway.web.KernelPageStyles;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.AccessDeniedHandlerImpl;
@@ -54,19 +55,7 @@ public final class CsrfExpiryAccessDeniedHandler implements AccessDeniedHandler 
         return "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
                 + "<meta name=\"robots\" content=\"noindex\"><title>Session expired</title>"
-                + "<style>"
-                + "*{box-sizing:border-box}html,body{height:100%;margin:0}"
-                + "body{display:flex;align-items:center;justify-content:center;min-height:100%;padding:1.5rem;"
-                + "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
-                + "background:#f6f8fb;color:#1d273b}"
-                + ".card{max-width:32rem;width:100%;background:#fff;border:1px solid #e6e9f0;border-radius:.75rem;"
-                + "box-shadow:0 1px 3px rgba(29,39,59,.08);padding:2.5rem;text-align:center}"
-                + ".icon{font-size:2.5rem;line-height:1}"
-                + ".title{margin:.5rem 0 0;font-size:1.35rem;font-weight:700}"
-                + ".msg{margin:.75rem 0 1.5rem;color:#667082}"
-                + ".signin{display:inline-block;padding:.5rem 1.1rem;border-radius:.5rem;background:#4263eb;"
-                + "color:#fff;text-decoration:none;font-weight:600}.signin:hover{background:#364fc7}"
-                + "</style></head><body><div class=\"card\">"
+                + "<style>" + KernelPageStyles.SESSION_EXPIRED + "</style></head><body><div class=\"card\">"
                 + "<div class=\"icon\">🔒</div>"
                 + "<p class=\"title\">Your session has expired</p>"
                 + "<p class=\"msg\">This page's security token is no longer valid — the page may have sat open "

@@ -130,7 +130,11 @@ public class SiteStaticController {
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + downloadName(path) + "\"")
                     .contentType(MediaType.APPLICATION_OCTET_STREAM);
         } else {
-            builder.contentType(MediaTypeFactory.getMediaType(staticRelPath).orElse(MediaType.APPLICATION_OCTET_STREAM));
+            builder.contentType(MediaTypeFactory.getMediaType(staticRelPath).orElse(MediaType.APPLICATION_OCTET_STREAM))
+                    // Said explicitly, with no filename: left unset, Spring adds "inline;filename=f.txt" to every
+                    // extension it does not know (.exe, .pdf, .css, .woff2), and a browser may save an installer as
+                    // f.txt. Without a filename it uses the one in the URL.
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "inline");
             if (isScriptableDocument(staticRelPath)) {
                 // An SVG or XML file opened directly is a document that can run script on the site's origin, and
                 // the page CSP only covers HTML. Sandboxed, it cannot; as an <img>, <use> or CSS background it is

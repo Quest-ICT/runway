@@ -99,4 +99,18 @@
     <attr sel="#cfg-embed//.cfg-embed-source" th:text="${h.source()}"/>
     <attr sel="#cfg-embed//.cfg-embed-dirs" th:text="${#strings.listJoin(h.directives(), ', ')}"/>
     <attr sel="#cfg-embeds-save" th:unless="${embedHosts.isEmpty()}" th:text="#{op.config.embeds.save}"/>
+
+    <!-- Strict security policy: this site's public pages load only what the site serves, plus the hosts above. -->
+    <attr sel="#cfg-strict-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#cfg-l-strict" th:text="#{op.config.strict}"/>
+    <attr sel="#cfg-strict-intro" th:text="#{op.config.strict.intro}"/>
+    <attr sel="#cfg-strict-need-style" th:text="#{op.config.strict.need.style}"/>
+    <attr sel="#cfg-strict-need-script" th:text="#{op.config.strict.need.script}"/>
+    <attr sel="#cfg-strict-need-captcha" th:text="#{op.config.strict.need.captcha}"/>
+    <attr sel="#cfg-strict-unreadable" th:if="${policyUnreadable}" th:text="#{op.config.strict.unreadable}"/>
+    <attr sel="#cfg-strict-off-note" th:if="${policyOff}" th:text="#{op.config.strict.platform-off}"/>
+    <attr sel="#cfg-strict" th:checked="${strictPolicy}"/>
+    <attr sel="#cfg-strict-label" th:text="#{op.config.strict.label}"/>
+    <attr sel="#cfg-strict-save" th:text="#{op.config.strict.save}"/>
 </thlogic>

@@ -8,6 +8,7 @@ import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
@@ -336,7 +337,12 @@ public class SiteLogService {
         Instant when = Instant.ofEpochMilli(event.epochMillis());
         String date = DAY.format(when.atZone(ZONE));
         Path file = dir.resolve(event.kind().prefix() + "-" + date + ".log");
-        Files.createDirectories(dir);
+        if (!Files.isDirectory(dir)) {
+            if (!Files.exists(dir.resolveSibling("site.yml"))) {
+                throw new NoSuchFileException(dir.toString(), null, "the site is gone"); // never bring its folder back
+            }
+            Files.createDirectories(dir);
+        }
 
         List<String> fields = new ArrayList<>(event.fields());
         if (event.kind() == LogKind.ACCESS && !fields.isEmpty() && configs.get(event.siteId()).anonymize()) {

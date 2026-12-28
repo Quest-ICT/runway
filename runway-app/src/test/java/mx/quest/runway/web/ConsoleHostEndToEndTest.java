@@ -131,6 +131,12 @@ class ConsoleHostEndToEndTest {
         assertFalse(refused.body().contains("Back to the console"), refused.body());
         assertEquals(unknown.body(), refused.body(), "the same 404 page as an unknown page on that host");
         assertEquals(unknown.body(), get("shop.test", "/app/login").body());
+        for (String path : List.of("/__app", "/app/login")) {
+            for (String header : List.of("content-security-policy", "content-security-policy-report-only")) {
+                assertEquals(unknown.header(header), get("shop.test", path).header(header),
+                        "nor does its policy tell them apart: " + path);
+            }
+        }
     }
 
     @Test

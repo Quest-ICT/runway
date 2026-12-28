@@ -1,5 +1,6 @@
 package mx.quest.runway.web;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.ServletOutputStream;
@@ -79,7 +80,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * decides purely from the response's content type and the pre-built policy — it never reads
  * {@code SiteResolver.current()}. The policy is platform-wide, except on a site's <b>public</b> pages: there, at
  * commit, the site that answered ({@link mx.quest.runway.site.SiteContextFilter#SITE_ID_ATTRIBUTE}) may have switched
- * on some of the operator's approved embed hosts, and {@link SiteCspPolicies} supplies the policy with them added.
+ * on some of the operator's approved embed hosts, or a strict policy of its own (always enforced, whatever the
+ * platform's mode, unless that is {@code off}), and {@link SiteCspPolicies} supplies it.
  * The consoles, sign-in and recovery pages never get a site's additions.
  */
 public class CspFilter extends OncePerRequestFilter {
@@ -111,8 +113,8 @@ public class CspFilter extends OncePerRequestFilter {
      *  configured off). Captured once; the policy template carries the placeholder only when on. */
     private final boolean strictDynamicEnabled;
 
-    /** Site id → that site's public-page policy template, or {@code null}; see the constructor. */
-    private final java.util.function.Function<String, String> sitePolicy;
+    /** Site id → that site's public-page policy, or {@code null}; see the constructor. */
+    private final java.util.function.Function<String, SiteCspPolicies.SitePolicy> sitePolicy;
 
     public CspFilter(RunwayCspProperties props) {
         this(props, java.util.List.of());
@@ -127,11 +129,11 @@ public class CspFilter extends OncePerRequestFilter {
     }
 
     /**
-     * @param sitePolicy for a site id, the policy template for that site's public pages, or {@code null} for the
+     * @param sitePolicy for a site id, the policy for that site's public pages, or {@code null} for the
      *                   platform one ({@link SiteCspPolicies}); {@code null} turns per-site policies off
      */
     public CspFilter(RunwayCspProperties props, java.util.List<String> pluginHosts,
-                     java.util.function.Function<String, String> sitePolicy) {
+                     java.util.function.Function<String, SiteCspPolicies.SitePolicy> sitePolicy) {
         this.sitePolicy = sitePolicy;
         this.headerName = props.headerName();
         this.policy = props.buildPolicy(pluginHosts);
@@ -148,9 +150,25 @@ public class CspFilter extends OncePerRequestFilter {
         return headerName == null;
     }
 
+    /** An error page rendered after {@code sendError} or an exception is a page of the site like any other. */
+    @Override
+    protected boolean shouldNotFilterErrorDispatch() {
+        return false;
+    }
+
+    @Override
+    protected void doFilterNestedErrorDispatch(HttpServletRequest request, HttpServletResponse response,
+                                               FilterChain chain) throws ServletException, IOException {
+        doFilterInternal(request, response, chain);
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        boolean error = request.getDispatcherType() == DispatcherType.ERROR;
+        if (error) {
+            PublicPageNonce.withdraw(request); // it belonged to the page that failed; nothing stamps an error page
+        }
         // A per-request nonce is minted ONLY for the kernel surfaces whose templates actually carry
         // nonce="${cspNonce}". A public tenant page never gets one: it would make an otherwise-identical
         // SHARED-CACHEABLE response (`public, max-age=300`) vary per request, and a cache that stored header+body
@@ -158,17 +176,19 @@ public class CspFilter extends OncePerRequestFilter {
         // Public pages get the ETag-DERIVED PublicPageNonce instead, picked up at commit — see the class Javadoc.
         // Decided on the decoded path the dispatcher routes on (RequestPaths), so /app/%6Cogin gets the sign-in page's
         // nonce and policy like /app/login: the page rendered is the same.
-        boolean kernelSurface = noncedKernelSurface(RequestPaths.normalized(request));
+        // An error page is the console's or the site's as RunwayErrorController decides.
+        boolean kernelSurface = error ? RunwayErrorController.isConsoleError(request)
+                : noncedKernelSurface(RequestPaths.normalized(request));
         // Mint in PRE — BEFORE the handler renders — and publish it so the render layer and the header share ONE
         // value (the migration's core invariant: header nonce == body nonce). shouldNotFilter already skipped this
         // filter when CSP is OFF, so a nonce is only ever minted when a policy will be sent.
-        String nonce = kernelSurface ? freshNonce() : null;
+        String nonce = kernelSurface && !error ? freshNonce() : null; // no error page has a script with a nonce
         if (nonce != null) {
             request.setAttribute(NONCE_REQUEST_ATTRIBUTE, nonce);
         }
         // 'strict-dynamic' rides the same surfaces, and can be switched off estate-wide for rollback (the nonce
         // stays, so the nonce-only behaviour remains).
-        boolean strict = strictDynamicEnabled && kernelSurface;
+        boolean strict = strictDynamicEnabled && nonce != null;
         // Wrap so the header is stamped at the first commit-triggering call (see class Javadoc) — before any inner
         // filter's write reaches the wire, regardless of filter ordering or whether compression is buffering.
         CspHeaderResponse wrapped = new CspHeaderResponse(response, request, nonce, strict, kernelSurface);
@@ -249,18 +269,17 @@ public class CspFilter extends OncePerRequestFilter {
         }
 
         /**
-         * The platform policy, or — on a site's public page, when the site switched on approved embed hosts — the
-         * site's. The site id comes from the request attribute, which outlives the thread binding (a 304 is stamped
+         * The site's own policy, on a public page of a site that has one ({@link SiteCspPolicies}), else {@code null}:
+         * the platform policy. The site id comes from the request attribute, which outlives the thread binding (a 304 is stamped
          * after the chain returned).
          */
-        private String policyForThisResponse() {
+        private SiteCspPolicies.SitePolicy sitePolicyForThisResponse() {
             if (sitePolicy == null || kernelSurface
                     || !(request.getAttribute(mx.quest.runway.site.SiteContextFilter.SITE_ID_ATTRIBUTE)
                             instanceof String siteId)) {
-                return policy;
+                return null;
             }
-            String site = sitePolicy.apply(siteId);
-            return site != null ? site : policy;
+            return sitePolicy.apply(siteId);
         }
 
         /**
@@ -293,7 +312,9 @@ public class CspFilter extends OncePerRequestFilter {
                 // public page version) or nothing, then 'strict-dynamic' or nothing. Every other directive is constant.
                 String effectiveNonce = nonce != null ? nonce : pageNonce;
                 boolean effectiveStrict = strict || (pageNonce != null && strictDynamicEnabled);
-                real.setHeader(headerName, policyForThisResponse()
+                SiteCspPolicies.SitePolicy site = sitePolicyForThisResponse();
+                real.setHeader(site != null && site.enforced() ? "Content-Security-Policy" : headerName,
+                        (site != null ? site.template() : policy)
                         .replace(RunwayCspProperties.NONCE_PLACEHOLDER,
                                 effectiveNonce == null ? "" : "'nonce-" + effectiveNonce + "' ")
                         .replace(RunwayCspProperties.STRICT_DYNAMIC_PLACEHOLDER,
@@ -345,6 +366,21 @@ public class CspFilter extends OncePerRequestFilter {
         public void flushBuffer() throws IOException {
             applyHeaderIfHtml();
             super.flushBuffer();
+        }
+
+        /** Another body follows, perhaps of another type: decide again. A header already stamped stays (and is kept). */
+        @Override
+        public void resetBuffer() {
+            super.resetBuffer();
+            settled = false;
+        }
+
+        @Override
+        public void reset() {
+            super.reset();
+            settled = false;
+            writer = null; // the next body may use the other kind of output
+            outputStream = null;
         }
 
         @Override

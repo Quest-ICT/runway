@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import mx.quest.runway.web.BufferingResponseWrapper;
 
 /**
@@ -25,9 +26,32 @@ final class ValidatorHoldingResponse extends BufferingResponseWrapper {
 
     private final List<String[]> held = new ArrayList<>();
     private boolean released;
+    private final BooleanSupplier page;
 
-    ValidatorHoldingResponse(HttpServletResponse response, long maxBufferBytes, Runnable onOverflow) {
+    /** @param page whether the request turned out to be for a page the filter has something to do to */
+    ValidatorHoldingResponse(HttpServletResponse response, long maxBufferBytes, Runnable onOverflow,
+                             BooleanSupplier page) {
         super(response, maxBufferBytes, onOverflow);
+        this.page = page;
+    }
+
+    /** Only a page is rewritten; any other large body streams, an HTML file that is not a page of the site included. */
+    @Override
+    protected boolean wanted() {
+        return page.getAsBoolean() && HeadInjectionFilter.isHtml(getContentType());
+    }
+
+    /** Such a body is the one its validators describe. */
+    @Override
+    protected void beforePassThrough() {
+        releaseValidators();
+    }
+
+    /** The container forgets every header on a reset, so the held ones go too. */
+    @Override
+    public void reset() {
+        super.reset();
+        held.clear();
     }
 
     private static boolean isValidator(String name) {

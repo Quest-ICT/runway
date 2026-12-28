@@ -243,7 +243,7 @@ class SiteStaticControllerTest {
             ResponseEntity<Resource> response = controller().serve("/" + name);
             assertEquals(HttpStatus.OK, response.getStatusCode(), name);
             assertEquals("sandbox", response.getHeaders().getFirst("Content-Security-Policy"), name);
-            assertNull(response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION),
+            assertEquals("inline", response.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION),
                     "still inline, so it works as an <img>: " + name);
         }
         for (String name : new String[] {"css/site.css", "img/hero.png", "app.js"}) {

@@ -24,11 +24,24 @@ import java.nio.charset.StandardCharsets;
  * when {@code true}, leave the (already-streaming) response alone — {@link #capturedBytes()} is no
  * longer meaningful.
  *
- * <p><b>Content-Length is withheld.</b> A rewriting filter changes the body length, so this wrapper
- * never propagates a downstream {@code Content-Length} (via {@code setContentLength*} or a
- * {@code Content-Length} header) to the real response; the filter sets the final length itself after
- * rewriting. Every other header, status, and content-type operation passes through unchanged, so the
- * real response still carries the correct metadata even on overflow.
+ * <p><b>Only a body the filter can use is captured whole.</b> A subclass or caller says which responses it would
+ * rewrite ({@link #wanted}). Any other body, and one whose declared length is over the cap, is held only until
+ * {@link #HOLD_BYTES} have been written and then streams: a large download costs next to no memory, however slowly its
+ * client reads it. (Up to 1.5.1 every body was captured up to the cap, and the array stayed allocated until the client had
+ * read the last byte: 24 MB or more for each download in progress.) A body released like this counts as
+ * {@linkplain #isOverflowed() overflowed}: it is on its way and the filter leaves it alone. A smaller one is captured
+ * whole, as always.
+ *
+ * <p><b>Why anything is held at all.</b> Spring Security adds its headers ({@code X-Content-Type-Options},
+ * {@code X-Frame-Options}, {@code Strict-Transport-Security}, {@code Cache-Control: no-store}…) only when the response is
+ * about to commit, which it takes to be when {@code getBufferSize()} bytes have been written. The container commits
+ * sooner, on one large write. Released from its first byte, a file would go out without them.
+ *
+ * <p><b>Content-Length is withheld while capturing.</b> A rewriting filter changes the body length, so a downstream
+ * {@code Content-Length} (via {@code setContentLength*} or a header) does not reach the real response; the filter sets
+ * the final length itself after rewriting. A body that is released is not rewritten, so its declared length goes with
+ * it. Every other header, status, and content-type operation passes through unchanged,
+ * so the real response still carries the correct metadata even on overflow.
  *
  * <p><b>Callers MUST bypass {@code HEAD}.</b> Because Content-Length is withheld and a rewriting filter
  * re-stamps it from {@link #capturedBytes()}, wrapping a <em>body-less</em> response (a {@code HEAD}, where a
@@ -48,8 +61,18 @@ import java.nio.charset.StandardCharsets;
  */
 public class BufferingResponseWrapper extends HttpServletResponseWrapper {
 
+    /** The least that is held of any body before it may stream; always at least twice the container's buffer. */
+    static final int HOLD_BYTES = 64 * 1024;
+
     private final long maxBufferBytes;
-    private final ByteArrayOutputStream buffer = new ByteArrayOutputStream(8192);
+    /** The captured bytes; replaced by an empty one once they are handed on, so the memory is freed. */
+    private ByteArrayOutputStream buffer = new ByteArrayOutputStream(0);
+    /** The length the handler declared, or {@code -1}. */
+    private long declaredLength = -1;
+    /** Whether this body is known to be one the filter wants, whole. */
+    private boolean keeping;
+    /** Whether bytes written now belong to a body already given up. */
+    private boolean discarding;
 
     private ServletOutputStream outputStream;
     private PrintWriter writer;
@@ -75,6 +98,19 @@ public class BufferingResponseWrapper extends HttpServletResponseWrapper {
         super(response);
         this.maxBufferBytes = maxBufferBytes;
         this.onOverflow = onOverflow;
+    }
+
+    /**
+     * Whether the filter would rewrite this body, judged by the response's headers. Asked only once more than
+     * {@link #HOLD_BYTES} are being written; {@code false} lets the body stream from then on. By default every body is
+     * wanted.
+     */
+    protected boolean wanted() {
+        return true;
+    }
+
+    /** Called before the first byte of a body that is not {@link #wanted} leaves, while headers can still change. */
+    protected void beforePassThrough() {
     }
 
     @Override
@@ -158,6 +194,44 @@ public class BufferingResponseWrapper extends HttpServletResponseWrapper {
         return buffer.toByteArray();
     }
 
+    /** {@link #capturedBytes()}, giving up the wrapper's own copy: for a caller about to write to a slow client. */
+    public byte[] takeCapturedBytes() {
+        byte[] body = capturedBytes();
+        buffer = new ByteArrayOutputStream(0);
+        return body;
+    }
+
+    /** Clears the response as the container does, and with it what was captured and the declared length. */
+    @Override
+    public void reset() {
+        super.reset(); // throws once committed, and then nothing below may change
+        startOver();
+        writer = null; // as the servlet contract has it: the next body may use the other kind
+        outputStream = null;
+    }
+
+    /** As {@link #reset()}; the headers stay, except the length of a body that is not coming any more. */
+    @Override
+    public void resetBuffer() {
+        super.resetBuffer();
+        if (overflowed) {
+            super.setHeader("Content-Length", null);
+        }
+        startOver();
+    }
+
+    private void startOver() {
+        if (writer != null) {
+            discarding = true; // what it still holds would lead the next body
+            writer.flush();
+            discarding = false;
+        }
+        buffer = new ByteArrayOutputStream(0);
+        declaredLength = -1;
+        keeping = false;
+        overflowed = false;
+    }
+
     private Charset charset() {
         String name = getCharacterEncoding();
         if (name == null || name.isBlank()) {
@@ -170,42 +244,58 @@ public class BufferingResponseWrapper extends HttpServletResponseWrapper {
         }
     }
 
-    // --- Content-Length is withheld; the rewriting filter sets the final length. ---
+    // --- Content-Length is withheld (remembered, for a body that passes through); the filter sets the final one. ---
 
     @Override
     public void setContentLength(int len) {
-        // withheld
+        declaredLength = len;
     }
 
     @Override
     public void setContentLengthLong(long len) {
-        // withheld
+        declaredLength = len;
+    }
+
+    private void declareLength(String value) {
+        try {
+            declaredLength = value == null ? -1 : Long.parseLong(value.trim());
+        } catch (NumberFormatException notALength) {
+            declaredLength = -1;
+        }
     }
 
     @Override
     public void setHeader(String name, String value) {
-        if (!isContentLength(name)) {
+        if (isContentLength(name)) {
+            declareLength(value);
+        } else {
             super.setHeader(name, value);
         }
     }
 
     @Override
     public void addHeader(String name, String value) {
-        if (!isContentLength(name)) {
+        if (isContentLength(name)) {
+            declareLength(value);
+        } else {
             super.addHeader(name, value);
         }
     }
 
     @Override
     public void setIntHeader(String name, int value) {
-        if (!isContentLength(name)) {
+        if (isContentLength(name)) {
+            declaredLength = value;
+        } else {
             super.setIntHeader(name, value);
         }
     }
 
     @Override
     public void addIntHeader(String name, int value) {
-        if (!isContentLength(name)) {
+        if (isContentLength(name)) {
+            declaredLength = value;
+        } else {
             super.addIntHeader(name, value);
         }
     }
@@ -219,8 +309,32 @@ public class BufferingResponseWrapper extends HttpServletResponseWrapper {
 
         private ServletOutputStream real;
 
+        /** Before {@code more} bytes are written: lets the body go if it is large and not to be captured whole. */
+        private void decide(int more) throws IOException {
+            if (overflowed || keeping || buffer.size() + (long) more <= holdBytes()) {
+                return;
+            }
+            if (!wanted()) {
+                overflowed = true;
+                beforePassThrough();
+                release();
+            } else if (declaredLength > maxBufferBytes) {
+                overflow();
+            } else {
+                keeping = true;
+            }
+        }
+
+        private long holdBytes() {
+            return Math.max(HOLD_BYTES, 2L * getBufferSize());
+        }
+
         @Override
         public void write(int b) throws IOException {
+            if (discarding) {
+                return;
+            }
+            decide(1);
             if (overflowed) {
                 real.write(b);
                 return;
@@ -233,6 +347,10 @@ public class BufferingResponseWrapper extends HttpServletResponseWrapper {
 
         @Override
         public void write(byte[] b, int off, int len) throws IOException {
+            if (discarding) {
+                return;
+            }
+            decide(len);
             if (overflowed) {
                 real.write(b, off, len);
                 return;
@@ -248,9 +366,19 @@ public class BufferingResponseWrapper extends HttpServletResponseWrapper {
             if (onOverflow != null) {
                 onOverflow.run();
             }
+            release();
+        }
+
+        /** Hands what was captured to the real stream and gives the memory up. */
+        private void release() throws IOException {
+            // The body goes out as the handler wrote it, so its length stands (unless it has already proved too short).
+            if (declaredLength >= buffer.size() && !getResponse().isCommitted()) {
+                getResponse().setContentLengthLong(declaredLength);
+            }
             real = getResponse().getOutputStream();
-            buffer.writeTo(real);
-            buffer.reset();
+            ByteArrayOutputStream captured = buffer;
+            buffer = new ByteArrayOutputStream(0);
+            captured.writeTo(real);
         }
 
         @Override

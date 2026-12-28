@@ -120,6 +120,7 @@ class SiteCspE2ETest {
         embedHosts.list().forEach(host -> embedHosts.remove(host.id()));
         siteCsp.save("acme", List.of());
         siteCsp.save("beta", List.of());
+        siteCsp.saveStrict("acme", false);
     }
 
     /** The CSP header of {@code path} on {@code host} (which picks the site: localhost is acme, 127.0.0.1 beta). */
@@ -214,5 +215,99 @@ class SiteCspE2ETest {
         }
         embedHosts.save("cdn", "CDN", "https://*.cdn.example.com:8443", List.of("img-src", "font-src"));
         assertEquals("https://*.cdn.example.com:8443", embedHosts.list().get(0).source());
+    }
+
+    private static String directive(String policy, String name) {
+        for (String part : policy.split("; ")) {
+            if (part.startsWith(name + " ")) {
+                return part.substring(name.length() + 1);
+            }
+        }
+        return null;
+    }
+
+    @Test
+    void aStrictSiteLoadsOnlyItsOwnFilesAndTheHostsItSwitchedOn() throws Exception {
+        embedHosts.save("player", "Video player", "https://player.example.com", List.of("frame-src"));
+        siteCsp.save("acme", List.of("player"));
+        String login = acme("/login").replaceAll("'nonce-[^']+'", "");
+        siteCsp.saveStrict("acme", true);
+        assertEquals(List.of("player"), siteCsp.chosen("acme"), "the site's hosts are kept");
+
+        String page = acme("/");
+        assertEquals("'self'", directive(page, "default-src"));
+        assertTrue(directive(page, "style-src").startsWith("'self' 'sha256-"), page);
+        assertFalse(page.contains("unsafe-inline"), page);
+        assertTrue(directive(page, "script-src").matches("'nonce-[\\w-]+' 'self'"), page);
+        assertEquals("'self'", directive(page, "connect-src"));
+        assertEquals("'self' https://player.example.com", directive(page, "frame-src"));
+        assertEquals("'none'", directive(page, "frame-ancestors"));
+        assertEquals("'none'", directive(page, "object-src"));
+
+        assertEquals(login, acme("/login").replaceAll("'nonce-[^']+'", ""), "its sign-in page is as before");
+        assertTrue(beta("/").contains("'unsafe-inline'"), "another site is not affected");
+        siteCsp.save("acme", List.of());
+        assertTrue(siteCsp.strict("acme"), "and changing the hosts keeps the policy");
+    }
+
+    @Test
+    void switchingItMovesThePagesEtagSoNoBrowserKeepsTheOldPolicy() throws Exception {
+        String before = etag();
+        siteCsp.saveStrict("acme", true);
+        String strict = etag();
+        assertFalse(before.equals(strict));
+        siteCsp.saveStrict("acme", false);
+        assertEquals(before, etag());
+    }
+
+    private String etag() throws Exception {
+        return HttpClient.newHttpClient().send(HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/"))
+                .build(), HttpResponse.BodyHandlers.discarding()).headers().firstValue("ETag").orElseThrow();
+    }
+
+    @Test
+    void aFileWrittenByHandCountsAfterAReloadOfTheSite() throws Exception {
+        assertFalse(siteCsp.strict("beta"));
+        Files.writeString(layout.siteDir("beta").resolve("csp.yml"), "strict: true\n", StandardCharsets.UTF_8);
+        siteCsp.onSiteChanged(new mx.quest.runway.site.SiteChangedEvent("beta",
+                mx.quest.runway.site.SiteChangedEvent.Kind.UPDATED)); // what a reload publishes
+        assertTrue(siteCsp.strict("beta"));
+        assertFalse(beta("/").contains("unsafe-inline"));
+        siteCsp.saveStrict("beta", false);
+    }
+
+    @Test
+    void theSiteScreenSwitchesIt() throws Exception {
+        MvcResult siteLogin = mvc.perform(formLogin("/login").user("admin").password(PW)).andReturn();
+        MockHttpSession admin = (MockHttpSession) siteLogin.getRequest().getSession(false);
+        mvc.perform(post("/__admin/config/strict-policy").session(admin).with(csrf()).param("strict", "true"))
+                .andExpect(flash().attributeExists("flash"));
+        assertTrue(siteCsp.strict("acme"));
+        String config = mvc.perform(get("/__admin/config").session(admin)).andReturn().getResponse()
+                .getContentAsString();
+        assertTrue(config.matches("(?s).*<input[^>]*id=\"cfg-strict\"[^>]*checked.*"), "the box shows it");
+        assertFalse(config.contains("cfg-strict-off-note"), "the platform does send policies here");
+        mvc.perform(post("/__admin/config/strict-policy").session(admin).with(csrf()));
+        assertFalse(siteCsp.strict("acme"), "an unticked box switches it off");
+
+        MvcResult opSite = mvc.perform(formLogin("/login").user("op").password(PW)).andReturn();
+        mvc.perform(post("/__admin/config/strict-policy")
+                        .session((MockHttpSession) opSite.getRequest().getSession(false)).with(csrf())
+                        .param("strict", "true"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void anErrorPageCarriesTheSamePolicy() throws Exception {
+        siteCsp.saveStrict("acme", true);
+        for (String path : List.of("/no-such-page", "/a;b=1")) { // a missing page, an address the server refuses
+            assertTrue(acme(path).contains("frame-ancestors 'none'"), path + ": " + acme(path));
+            assertTrue(beta(path).contains("frame-ancestors 'self'"), path + ": " + beta(path));
+            assertFalse(acme(path).contains("nonce-"), "nothing stamps an error page: " + path);
+        }
+        // Its page is the site's own, so the policy is too; a missing console file gets the console's page and policy.
+        assertTrue(acme("/login;x=1").contains("frame-ancestors 'none'"));
+        assertTrue(acme("/__assets/none.css").contains("frame-ancestors 'self'"));
+        assertFalse(acme("/__assets/none.css").contains("nonce-"), "no error page has a script with a nonce");
     }
 }

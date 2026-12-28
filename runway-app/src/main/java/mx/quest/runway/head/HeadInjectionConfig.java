@@ -28,9 +28,12 @@ public class HeadInjectionConfig {
     public FilterRegistrationBean<HeadInjectionFilter> headInjectionFilterRegistration(
             HeadContributorRegistry registry,
             org.springframework.beans.factory.ObjectProvider<mx.quest.runway.web.PublicPageNonce> publicNonce,
-            org.springframework.beans.factory.ObjectProvider<mx.quest.runway.web.CspScriptAllowlist> scriptAllowlist) {
+            org.springframework.beans.factory.ObjectProvider<mx.quest.runway.web.CspScriptAllowlist> scriptAllowlist,
+            org.springframework.beans.factory.ObjectProvider<mx.quest.runway.site.SiteCspService> siteCsp) {
+        mx.quest.runway.site.SiteCspService sites = siteCsp.getIfAvailable();
         FilterRegistrationBean<HeadInjectionFilter> registration = new FilterRegistrationBean<>(
-                new HeadInjectionFilter(registry, publicNonce.getIfAvailable(), scriptAllowlist.getIfAvailable()));
+                new HeadInjectionFilter(registry, publicNonce.getIfAvailable(), scriptAllowlist.getIfAvailable(),
+                        siteId -> sites != null && sites.strict(siteId)));
         registration.setOrder(FilterOrder.CORE_HEAD_INJECTION);
         registration.addUrlPatterns("/*");
         registration.setName("headInjectionFilter");

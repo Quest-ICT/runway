@@ -67,7 +67,7 @@ public class RunwayErrorController implements ErrorController {
         if (!refusedConsole && ApiPaths.isApi(path)) {
             return apiError(status, path);
         }
-        if (!refusedConsole && (AppRealmPaths.isAppRealm(path) || path.startsWith("/__"))) {
+        if (isConsoleError(request)) {
             String home = AppRealmPaths.isAppRealm(path) ? "/__app"
                     : path.startsWith("/__admin") ? "/__admin" : "/";
             return consoleError(status, home);
@@ -128,19 +128,7 @@ public class RunwayErrorController implements ErrorController {
         String html = "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
                 + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
                 + "<meta name=\"robots\" content=\"noindex\"><title>" + code + " " + reason + "</title>"
-                + "<style>"
-                + "*{box-sizing:border-box}html,body{height:100%;margin:0}"
-                + "body{display:flex;align-items:center;justify-content:center;min-height:100%;padding:1.5rem;"
-                + "font-family:system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;"
-                + "background:#f6f8fb;color:#1d273b}"
-                + ".card{max-width:32rem;width:100%;background:#fff;border:1px solid #e6e9f0;border-radius:.75rem;"
-                + "box-shadow:0 1px 3px rgba(29,39,59,.08);padding:2.5rem;text-align:center}"
-                + ".code{font-size:3.5rem;font-weight:700;line-height:1;color:#4263eb;letter-spacing:-.02em}"
-                + ".reason{margin:.5rem 0 0;font-size:1.25rem;font-weight:600}"
-                + ".msg{margin:.75rem 0 1.5rem;color:#667082}"
-                + ".back{display:inline-block;padding:.5rem 1rem;border-radius:.5rem;background:#4263eb;color:#fff;"
-                + "text-decoration:none;font-weight:600}.back:hover{background:#364fc7}"
-                + "</style></head><body><div class=\"card\">"
+                + "<style>" + KernelPageStyles.CONSOLE_ERROR + "</style></head><body><div class=\"card\">"
                 + "<div class=\"code\">" + code + "</div>"
                 + "<p class=\"reason\">" + reason + "</p>"
                 + "<p class=\"msg\">The request could not be completed.</p>"
@@ -161,6 +149,16 @@ public class RunwayErrorController implements ErrorController {
             }
         }
         return HttpStatus.INTERNAL_SERVER_ERROR;
+    }
+
+    /**
+     * Whether an error of this request is answered with the console's own error page: one on a console or reserved path,
+     * unless the path was refused on this host. {@link CspFilter} asks too, so that a page and its policy agree.
+     */
+    static boolean isConsoleError(HttpServletRequest request) {
+        String path = RequestPaths.decode(originalPath(request));
+        return request.getAttribute(ConsoleHostFilter.REFUSED_ATTRIBUTE) == null
+                && (AppRealmPaths.isAppRealm(path) || path.startsWith("/__"));
     }
 
     private static String originalPath(HttpServletRequest request) {

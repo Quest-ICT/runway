@@ -13,6 +13,7 @@ import mx.quest.runway.head.HeadContributorRegistry;
 import mx.quest.runway.plugin.LoadedPlugin;
 import mx.quest.runway.plugin.RunningPlugins;
 import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteCspService;
 import mx.quest.runway.spi.RunwaySpi;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
@@ -117,6 +118,8 @@ public class PageValidatorService {
     private final PublicPageNonce publicNonce;
     /** Loaded configuration folded as loaded; {@code null} in bare tests (bundle files folded directly then). */
     private final LoadedSiteInputs loaded;
+    /** Which sites have the strict policy; {@code null} in bare tests (none has). */
+    private final SiteCspService siteCsp;
     /** The per-site chrome-template token, memoized behind file stamps. */
     private final ChromeTemplateFold chrome = new ChromeTemplateFold();
 
@@ -162,6 +165,13 @@ public class PageValidatorService {
     public PageValidatorService(StorageLayout layout, RunningPlugins runningPlugins,
                                 HeadContributorRegistry headContributors, BuildProperties buildProperties,
                                 PublicPageNonce publicNonce, LoadedSiteInputs loaded) {
+        this(layout, runningPlugins, headContributors, buildProperties, publicNonce, loaded, null);
+    }
+
+    private PageValidatorService(StorageLayout layout, RunningPlugins runningPlugins,
+                                 HeadContributorRegistry headContributors, BuildProperties buildProperties,
+                                 PublicPageNonce publicNonce, LoadedSiteInputs loaded, SiteCspService siteCsp) {
+        this.siteCsp = siteCsp;
         this.layout = layout;
         this.runningPlugins = runningPlugins;
         this.headContributors = headContributors;
@@ -175,9 +185,21 @@ public class PageValidatorService {
                                 ObjectProvider<HeadContributorRegistry> headContributors,
                                 ObjectProvider<BuildProperties> buildProperties,
                                 ObjectProvider<PublicPageNonce> publicNonce,
-                                ObjectProvider<LoadedSiteInputs> loaded) {
+                                ObjectProvider<LoadedSiteInputs> loaded,
+                                ObjectProvider<SiteCspService> siteCsp) {
         this(layout, runningPlugins.getIfAvailable(), headContributors.getIfAvailable(),
-                buildProperties.getIfAvailable(), publicNonce.getIfAvailable(), loaded.getIfAvailable());
+                buildProperties.getIfAvailable(), publicNonce.getIfAvailable(), loaded.getIfAvailable(),
+                siteCsp.getIfAvailable());
+    }
+
+    /**
+     * The public-page CSP state: the nonce's ({@link PublicPageNonce#etagFold()}), and whether the site has the strict
+     * policy. Switching that on or off changes the header, and which scripts the edge stamps, for the same files: a
+     * browser must not revalidate a copy it got under the other policy.
+     */
+    private String cspFold(String siteId) {
+        String nonce = publicNonce == null ? "off" : publicNonce.etagFold();
+        return siteCsp != null && siteCsp.strict(siteId) ? nonce + ":strict" : nonce;
     }
 
     /**
@@ -243,7 +265,7 @@ public class PageValidatorService {
         token(digest, "locale", locale.toLanguageTag());
         token(digest, "build", buildFingerprint);
         // The public-page CSP nonce is stamped into the body, so its switch and its secret shape the output too.
-        token(digest, "csp", publicNonce == null ? "off" : publicNonce.etagFold());
+        token(digest, "csp", cspFold(site.id()));
         // Fold the query so a widget's request-dependent output can't be served from a different query's cache.
         // Blank/absent query = the stable no-query ETag (the normal cacheable page — no dependence introduced).
         token(digest, "query", queryString == null ? "" : queryString);
@@ -312,7 +334,7 @@ public class PageValidatorService {
         token(digest, "locale", locale.toLanguageTag());
         token(digest, "build", buildFingerprint);
         // The public-page CSP nonce is stamped into the body, so its switch and its secret shape the output too.
-        token(digest, "csp", publicNonce == null ? "off" : publicNonce.etagFold());
+        token(digest, "csp", cspFold(site.id()));
         token(digest, "query", queryString == null ? "" : queryString);
 
         return new PageValidator('"' + hex(digest.digest(), 16) + '"', 0L);

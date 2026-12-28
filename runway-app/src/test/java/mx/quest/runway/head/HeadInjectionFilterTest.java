@@ -652,4 +652,44 @@ class HeadInjectionFilterTest {
         assertNull(response.getHeader("ETag"), "an error response carries no held-back validator");
         assertEquals(0, response.getContentAsByteArray().length, "nothing written by the filter");
     }
+
+    @Test
+    void aLargeBodyThatIsNotAPageIsStreamedWithItsValidatorsAndLength() throws Exception {
+        byte[] file = ("<html><head></head>" + "x".repeat(300_000)).getBytes(StandardCharsets.UTF_8);
+        // an installer; and an HTML file from /static/, for which no page context is ever set
+        for (String type : new String[] {"application/x-msdownload", "text/html"}) {
+            MockHttpServletRequest request = type.startsWith("text/html")
+                    ? new MockHttpServletRequest("GET", "/static/big.html") : requestWithContext();
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            int[] sent = new int[1];
+            new HeadInjectionFilter(registryEmitting(MARKER)).doFilter(request, response, (req, res) -> {
+                res.setContentType(type);
+                ((jakarta.servlet.http.HttpServletResponse) res).setHeader("ETag", "\"v1\"");
+                res.setContentLengthLong(file.length);
+                res.getOutputStream().write(file);
+                sent[0] = response.getContentAsByteArray().length;
+            });
+
+            assertEquals(file.length, sent[0], type + ": on its way before the chain returned, not held in memory");
+            org.junit.jupiter.api.Assertions.assertArrayEquals(file, response.getContentAsByteArray());
+            assertEquals("\"v1\"", response.getHeader("ETag"));
+            assertEquals(String.valueOf(file.length), response.getHeader("Content-Length"));
+        }
+    }
+
+    @Test
+    void onAStrictSiteOnlyItsOwnScriptsAreStamped() throws Exception {
+        mx.quest.runway.web.CspScriptAllowlist platform =
+                mx.quest.runway.web.CspScriptAllowlist.parse("'self' https://www.google.com");
+        HeadInjectionFilter filter = new HeadInjectionFilter(registryEmitting(""), nonceConfigured(true), platform,
+                "strict"::equals);
+        String body = "<html><head></head><body><script src=\"/static/a.js\"></script>"
+                + "<script src=\"https://www.google.com/recaptcha/api.js\"></script></body></html>";
+        for (String site : new String[] {"strict", "other"}) {
+            MockHttpServletRequest request = requestWithContext();
+            request.setAttribute(mx.quest.runway.site.SiteContextFilter.SITE_ID_ATTRIBUTE, site);
+            String out = runPage(filter, request, body).getContentAsString(StandardCharsets.UTF_8);
+            assertEquals(site.equals("strict") ? 1 : 2, out.split("nonce=\"" + NONCE, -1).length - 1, out);
+        }
+    }
 }

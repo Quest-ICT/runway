@@ -188,6 +188,28 @@
             </div>
         </div>
     </form>
+
+    <form method="post" action="/__admin/config/strict-policy" id="cfg-strict-form">
+        <input id="cfg-strict-csrf" type="hidden" name="_csrf" value="">
+        <div class="card mb-3">
+            <div class="card-header"><h3 class="card-title" id="cfg-l-strict">Strict security policy</h3></div>
+            <div class="card-body">
+                <p class="text-secondary" id="cfg-strict-intro">Public pages load only what the site itself serves.</p>
+                <ul class="text-secondary" id="cfg-strict-needs">
+                    <li id="cfg-strict-need-style">Styles in files, not in the page.</li>
+                    <li id="cfg-strict-need-script">Scripts in files, not in the page.</li>
+                    <li id="cfg-strict-need-captcha">No captcha on public forms.</li>
+                </ul>
+                <p class="text-danger" id="cfg-strict-unreadable">The site's file cannot be read.</p>
+                <p class="text-warning" id="cfg-strict-off-note">The platform sends no policy.</p>
+                <label class="form-check">
+                    <input class="form-check-input" type="checkbox" name="strict" value="true" id="cfg-strict">
+                    <span class="form-check-label" id="cfg-strict-label">Use the strict policy on public pages</span>
+                </label>
+                <button type="submit" class="btn btn-primary mt-2" id="cfg-strict-save">Save</button>
+            </div>
+        </div>
+    </form>
 </div>
 </body>
 </html>

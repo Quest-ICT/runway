@@ -2,6 +2,87 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.5.2] — 2026-12-28
+
+_A patch release. Large files under a site's `/static/` are streamed instead of being held in memory while a visitor
+downloads them, and keep their own name and length; and a site can put its public pages on a strict security policy. The
+plugin contract (SPI `1.2.0`) and the admin API are unchanged._
+
+### Upgrading — read this first
+
+**From `1.5.1` or `1.5.0`: a kernel upgrade, no flag, nothing to change by hand.** Coming from `1.5.0`, read `1.5.1`'s
+*Upgrading* first (some API tokens need one more permission), then install this release directly. Paths are the
+installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**Upgrade soon if a site has public files over about 1 MB** (videos, installers, long PDFs): see *Security*.
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.5.2.bin
+sudo ./runway-1.5.2.bin -y
+```
+
+The essential plugin moves with the kernel to `1.5.2`, so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.5.2/seed/ (the repair copy — Administration §12)
+```
+
+**3. Check.**
+- **About Runway** shows `1.5.2`, and on **Plugins** every row is *Loaded* and none *Blocked*; protection shows `1.5.2`.
+- A large file answers with its length and no `f.txt`:
+  `curl -s -o /dev/null -D- https://<site>/static/<file>` shows `Content-Length` and `Content-Disposition: inline`.
+- If the server log of the old release holds an `OutOfMemoryError`, the restart of this upgrade also brings back any
+  background work that error had stopped.
+
+**4. Rollback**, if needed: `sudo bash runway-1.5.1.bin -y` puts 1.5.1 back, its protection files included. 1.5.1 reads
+everything this release saves; it ignores a site's strict security policy, and drops the setting if the site's
+embedded content is saved there.
+
+### Security
+
+- **A few dozen slow downloads of a large file can no longer exhaust the server's memory.** Each response, static files
+  included, was copied in memory before it was sent, in case it was a page to complete or text to compress, and the copies
+  were kept until the visitor had read the whole file: 24 MB or more for each download of a file over 8 MiB, less for
+  a smaller one, whoever asked for it. Now only pages, and text that is going to be compressed, are held whole (up to the same limits: 8 MiB for
+  a page, `runway.compression.max-buffer-bytes` to compress). Any other file streams from disk to the visitor.
+
+### Added
+
+- **A strict security policy for one site.** Under **Site config → Strict security policy**, a site's public pages load
+  only what the site itself serves, plus the approved embed hosts it switched on: no inline styles, no captcha or other
+  platform-wide hosts, no script loading another from elsewhere, and no page may show them in a frame. It is enforced even where the platform's policy only
+  reports, and off by default. The pages must keep their styles and scripts in files; a captcha on a public form does not
+  work under it (Site manager guide; Administration §8.4). On disk: `strict: true` in `sites/<id>/csp.yml`.
+
+### Fixed
+
+- **A downloaded file keeps its own name.** Static files with an extension the web framework does not know (`.exe`,
+  `.bin`, `.pdf`, `.css`, `.woff2`) were sent with `Content-Disposition: inline;filename=f.txt`, and a browser could save
+  an installer as `f.txt`. Static files now say `inline` with no name, so the browser uses the one in the address. Files
+  under `/static/doc/` are sent as attachments with their name, as before.
+- **A large download shows its progress.** A file over the limits above was sent without `Content-Length`; every static
+  file now carries it, and so does a requested range.
+- **A range of a text file is no longer compressed.** A client that asked for part of a style sheet or another text file,
+  and offered compression, got an encoded part whose `Content-Range` did not describe it.
+- **An unexpected error on a site answers `500`.** It could reach the visitor as an empty page with status `200`, and the
+  access log and the per-site request metrics counted it as a success. If an alert watches server errors, it can now
+  fire on errors it did not see before.
+- **Deleting a site no longer leaves a folder behind.** Its bandwidth statistics, or a last log line, were written after
+  the deletion and brought `sites/<id>/` back. A new site with the same id starts from zero, and is not held by the traffic
+  cap the earlier one had reached. A folder left by an earlier release holds only `stats/` or `logs/` and can be deleted.
+- **Error pages carry the security policy too.** A page answered after an error, or for most addresses the server refuses,
+  had no `Content-Security-Policy`; now the site's error pages have the one of its other pages, and the console's its own.
+- **Reloading a site re-reads its `csp.yml`.** `POST /__reload/site/<id>` kept the embed hosts it had read before, and on
+  a cluster the other nodes kept them after a change on the console.
+
 ## [1.5.1] — 2026-12-25
 
 _A patch release. It closes several ways a limited administrator or API token could reach more

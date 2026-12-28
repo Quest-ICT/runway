@@ -1,6 +1,8 @@
 package mx.quest.runway.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -171,5 +173,53 @@ class CompressionFilterTest {
         assertThat(resp.getHeader("Content-Encoding")).isEqualTo("gzip");
         byte[] out = new GZIPInputStream(new ByteArrayInputStream(resp.getContentAsByteArray())).readAllBytes();
         assertThat(out).isEqualTo(HTML);
+    }
+
+    /** Runs {@code body} through the filter and returns how many bytes had reached the client before the chain ended. */
+    private static int sentDuringTheChain(MockHttpServletResponse resp, String contentType, String preEncoding,
+                                          byte[] body) throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/static/x");
+        req.addHeader("Accept-Encoding", "gzip, br");
+        int[] sent = new int[1];
+        filter().doFilter(req, resp, (rq, rs) -> {
+            rs.setContentType(contentType);
+            if (preEncoding != null) {
+                ((jakarta.servlet.http.HttpServletResponse) rs).setHeader("Content-Encoding", preEncoding);
+            }
+            rs.setContentLengthLong(body.length);
+            rs.getOutputStream().write(body);
+            sent[0] = resp.getContentAsByteArray().length;
+        });
+        return sent[0];
+    }
+
+    @Test
+    void aLargeBodyItWouldNotEncodeIsStreamedNotHeldInMemory() throws Exception {
+        byte[] large = "x".repeat(300_000).getBytes(StandardCharsets.UTF_8);
+        for (String type : new String[] {"video/mp4", "application/octet-stream", "application/x-msdownload"}) {
+            MockHttpServletResponse resp = new MockHttpServletResponse();
+            assertEquals(large.length, sentDuringTheChain(resp, type, null, large), type);
+            assertEquals(String.valueOf(large.length), resp.getHeader("Content-Length"), type);
+            assertNull(resp.getHeader("Content-Encoding"), type);
+        }
+        MockHttpServletResponse encoded = new MockHttpServletResponse();
+        assertEquals(large.length, sentDuringTheChain(encoded, "text/html", "gzip", large), "already encoded");
+        MockHttpServletResponse page = new MockHttpServletResponse();
+        assertEquals(0, sentDuringTheChain(page, "text/html", null, large), "a page is held, to be encoded");
+        assertEquals("br", page.getHeader("Content-Encoding"));
+    }
+
+    @Test
+    void aRangeIsNeverEncoded() throws Exception {
+        MockHttpServletRequest req = new MockHttpServletRequest("GET", "/static/site.css");
+        req.addHeader("Accept-Encoding", "gzip, br");
+        MockHttpServletResponse resp = new MockHttpServletResponse();
+        filter().doFilter(req, resp, (rq, rs) -> {
+            ((jakarta.servlet.http.HttpServletResponse) rs).setStatus(206);
+            rs.setContentType("text/css");
+            rs.getOutputStream().write(HTML);
+        });
+        assertNull(resp.getHeader("Content-Encoding"), "its Content-Range counts the file's own bytes");
+        assertEquals(HTML.length, resp.getContentAsByteArray().length);
     }
 }

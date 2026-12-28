@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import mx.quest.runway.bandwidth.BandwidthService.BandwidthReport;
 import mx.quest.runway.bandwidth.BandwidthService.SiteBandwidth;
+import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import org.junit.jupiter.api.BeforeEach;
@@ -52,7 +53,8 @@ class BandwidthServiceTest {
     }
 
     @Test
-    void snapshotThenReloadRestoresTheCounters() {
+    void snapshotThenReloadRestoresTheCounters() throws Exception {
+        siteOnDisk("acme");
         BandwidthService writer = new BandwidthService(layout, props);
         writer.record("acme", 10, 4096);
         writer.snapshotAll();
@@ -124,5 +126,76 @@ class BandwidthServiceTest {
         svc.record("acme", 0, 999_999_999);
         svc.recomputeOverQuota();
         assertFalse(svc.isOverQuota("acme"));
+    }
+
+    @Test
+    void aDeletedSitesFolderIsNotBroughtBack() throws Exception {
+        siteOnDisk("acme");
+        BandwidthService svc = new BandwidthService(layout, props);
+        svc.record("acme", 10, 4096);
+        Files.delete(layout.siteDir("acme").resolve("site.yml"));
+        Files.delete(layout.siteDir("acme")); // by hand: no event
+
+        svc.snapshotAll();
+
+        assertFalse(Files.exists(layout.siteDir("acme")), "only the statistics would be in it");
+    }
+
+    @Test
+    void aSiteCreatedAgainWithADeletedSitesIdStartsFromZero() {
+        BandwidthService svc = new BandwidthService(layout, props);
+        svc.record("acme", 10, 4096);
+        svc.record("blog", 10, 100);
+
+        svc.onSiteChanged(new SiteChangedEvent("acme", SiteChangedEvent.Kind.UPDATED));
+        assertEquals(4096, svc.report("acme", 30).out24h(), "only a deletion forgets");
+        svc.onSiteChanged(new SiteChangedEvent("acme", SiteChangedEvent.Kind.DELETED));
+
+        assertEquals(0, svc.report("acme", 30).out24h());
+        assertEquals(100, svc.report("blog", 30).out24h());
+    }
+
+    @Test
+    void aFolderLeftWithOnlyStatisticsIsNotReadAsASite() throws Exception {
+        siteOnDisk("acme");
+        BandwidthService writer = new BandwidthService(layout, props);
+        writer.record("acme", 10, 4096);
+        writer.snapshotAll();
+        Files.delete(layout.siteDir("acme").resolve("site.yml"));
+
+        BandwidthService reloaded = new BandwidthService(layout, props);
+        reloaded.reloadAll();
+        assertTrue(reloaded.aggregate().isEmpty());
+    }
+
+    @Test
+    void aNewSiteDoesNotInheritWhatAnEarlierOneLeftOnDisk() throws Exception {
+        siteOnDisk("acme");
+        Path left = layout.siteDir("acme").resolve("stats").resolve("bandwidth.csv");
+        for (boolean backup : new boolean[] {false, true}) {
+            BandwidthService old = new BandwidthService(layout, props);
+            old.record("acme", 10, 5000);
+            old.snapshotAll();
+            old.onSiteChanged(backup ? SiteChangedEvent.createdFromBackup("acme")
+                    : new SiteChangedEvent("acme", SiteChangedEvent.Kind.CREATED));
+            assertEquals(0, old.report("acme", 30).out24h());
+            assertFalse(Files.exists(left), "a backup carries none either");
+        }
+    }
+
+    @Test
+    void aDeletedSitesCapDoesNotHoldTheNextOne() {
+        props.getQuota().setDefaultMonthlyBytes(1000);
+        BandwidthService svc = new BandwidthService(layout, props);
+        svc.record("acme", 0, 1500);
+        svc.recomputeOverQuota();
+        assertTrue(svc.isOverQuota("acme"));
+        svc.onSiteChanged(new SiteChangedEvent("acme", SiteChangedEvent.Kind.DELETED));
+        assertFalse(svc.isOverQuota("acme"));
+    }
+
+    private void siteOnDisk(String id) throws Exception {
+        Files.createDirectories(layout.siteDir(id));
+        Files.writeString(layout.siteDir(id).resolve("site.yml"), "id: " + id + "\n");
     }
 }

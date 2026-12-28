@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.util.concurrent.TimeUnit;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.web.FinalStatus;
 import mx.quest.runway.web.RequestPaths;
 import mx.quest.runway.web.UnmeteredPaths;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -47,15 +48,19 @@ public class SiteRequestMetricsFilter extends OncePerRequestFilter {
             return;
         }
         long start = System.nanoTime();
+        Throwable failure = null;
         try {
             chain.doFilter(request, response);
+        } catch (ServletException | IOException | RuntimeException | Error thrown) {
+            failure = thrown;
+            throw thrown;
         } finally {
             Site site = siteResolver.resolve(request.getServerName()).orElse(null);
             if (site != null) {
                 Timer.builder(METER)
                         .description("Per-site HTTP request count and latency")
                         .tag("site", site.id())
-                        .tag("outcome", outcome(response.getStatus()))
+                        .tag("outcome", outcome(FinalStatus.of(response, failure)))
                         .register(registry)
                         .record(System.nanoTime() - start, TimeUnit.NANOSECONDS);
             }

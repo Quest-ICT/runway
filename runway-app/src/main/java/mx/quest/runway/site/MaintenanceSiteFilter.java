@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.AppRealmPaths;
+import mx.quest.runway.web.KernelPageStyles;
 import mx.quest.runway.web.RequestPaths;
 import mx.quest.runway.web.TenantConsolePaths;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -67,20 +68,13 @@ public class MaintenanceSiteFilter extends OncePerRequestFilter {
                 <html lang="en"><head><meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
                 <title>Down for maintenance</title>
-                <style>
-                  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#f6f8fb;color:#334;
-                       display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center}
-                  .card{max-width:32rem;padding:2.5rem;text-align:center}
-                  h1{font-size:1.5rem;margin:0 0 .75rem}
-                  p{line-height:1.6;color:#5a6a7a;margin:0}
-                  .icon{font-size:3rem;margin-bottom:1rem}
-                </style></head>
+                <style>%s</style></head>
                 <body><div class="card">
                   <div class="icon">&#128736;</div>
                   <h1>Down for maintenance</h1>
                   <p>%s</p>
                 </div></body></html>
-                """.formatted(message);
+                """.formatted(KernelPageStyles.MAINTENANCE, message);
     }
 
     /** Minimal HTML escaping for the tenant-authored message shown to the public. */

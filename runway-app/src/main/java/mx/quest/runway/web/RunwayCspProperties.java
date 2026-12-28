@@ -291,6 +291,27 @@ public class RunwayCspProperties {
         return normalizedHosts(combined);
     }
 
+    /**
+     * The settings behind a <b>strict site</b>'s policy ({@code strict: true} in its {@code csp.yml}): every fetch
+     * directive back to the site's own origin, whatever the platform's lists allow. No {@code 'unsafe-inline'} for
+     * styles (the kernel's own pages are named by {@link KernelPageStyles#hashes() hash}), no {@link #extraHosts}, and
+     * the caller passes no plugin hosts. No page may show the site's in a frame, its own included. The rest stays as
+     * configured: where forms may go, the base URL and reporting.
+     */
+    public RunwayCspProperties forStrictSite() {
+        RunwayCspProperties strict = new RunwayCspProperties();
+        strict.mode = mode;
+        strict.styleSrc = "'self' " + String.join(" ", KernelPageStyles.hashes());
+        strict.baseUri = baseUri;
+        strict.formAction = formAction;
+        strict.frameAncestors = "'none'";
+        strict.reportUri = reportUri;
+        strict.upgradeInsecureRequests = upgradeInsecureRequests;
+        // 'strict-dynamic' would let a script of the site load others from any host. Its own need no more than 'self'.
+        strict.strictDynamic = false;
+        return strict;
+    }
+
     /** The {@code Reporting-Endpoints} header value pairing {@link #REPORT_GROUP} with {@link #reportUri}, or {@code null}. */
     public String reportingEndpointsHeader() {
         if (reportUri == null || reportUri.isBlank()) {

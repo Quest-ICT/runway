@@ -191,6 +191,21 @@ example "frame-src" for an embedded player). Tick the ones your pages use and sa
 **public** pages allow them (never your console). If a host you need is not listed, ask the operator to approve it.
 Scripts from other hosts cannot be switched on here; they are the operator's decision for the whole platform.
 
+**Strict security policy.** Under **Site config → Strict security policy** you can tell browsers to load, on your
+public pages, only what your site serves itself, plus the embedded content you ticked. It protects visitors if someone
+manages to slip foreign content into a page. It is off by default, and it blocks: a page that is not ready for it loses its
+look or stops working. Before you switch it on:
+
+- move styles into a file under `/static/`: a `<style>` block or a `style="…"` attribute in a page is ignored. The starter
+  template has its styles in a `<style>` block of the master template;
+- move scripts into files under `/static/` as well;
+- take the captcha off public forms: a form that needs one cannot be sent. The sign-in page keeps its captcha.
+
+Try it on a copy of the site first, then open every page and look at the browser's console for *Content Security
+Policy* messages. It applies from the next page load; a browser that has a page saved may show it a little longer, and an HTML file
+under `/static/` for up to a day. No other
+page can show a page of a strict site in a frame. The editor's preview does not apply the policy: check the real page.
+
 **Search engines: visible or hidden.** Under **Site config → Search engines** you choose whether search engines
 such as Google and Bing may index the site. *Visible* is the default, and every site created before this setting
 existed is visible. Choose *Hidden* for a copy that is not the public site (a staging or test copy of it) or for a

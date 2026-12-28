@@ -41,8 +41,10 @@ public class BandwidthFilter extends OncePerRequestFilter {
         CountingResponseWrapper counting = new CountingResponseWrapper(response);
         try {
             chain.doFilter(request, counting);
-        } finally {
+            // Only after a normal return. Flushing after an exception committed an empty 200 before the container
+            // could answer it with an error.
             counting.flushBuffer();
+        } finally {
             Site site = siteResolver.resolve(request.getServerName()).orElse(null);
             if (site != null) {
                 long in = Math.max(0, request.getContentLengthLong());

@@ -509,7 +509,7 @@ permissions and the rotation procedure are covered.
 | `icons/` | `SiteIconService` | `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`. |
 | `manifest.yml` | `SiteManifestService` | The web app manifest's fields (served as `/manifest.webmanifest`). |
 | `seo.yml` | `SeoConfigService` | Site-wide SEO settings. |
-| `csp.yml` | `SiteCspService` | `hosts:` the ids of the operator's approved embed hosts this site switched on (**Site config → Embedded content**). Only ids still approved count. |
+| `csp.yml` | `SiteCspService` | `hosts:` the ids of the operator's approved embed hosts this site switched on (**Site config → Embedded content**). Only ids still approved count. `strict: true` puts the site's public pages on the strict policy (**Site config → Strict security policy**); absent means `false`. |
 | `contact.yml` | `SiteContactService` | The site's contact details. |
 | `params.yml` | `SiteParamsService` | Template parameters: a flat key → value map exposed to every render as `${params.key}`. |
 | `log.yml` | `SiteLogConfigService` | The site's own log-retention preference. |

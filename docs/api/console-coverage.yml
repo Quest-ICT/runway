@@ -84,6 +84,7 @@ routes:
   "POST /__admin/backups/{name}/restore": "api POST /__api/v1/sites/{siteId}/restore"
   "POST /__admin/config": "planned 1.6.0"
   "POST /__admin/config/embeds": "planned 1.6.0"
+  "POST /__admin/config/strict-policy": "planned 1.6.0"
   "POST /__admin/config/search-engines": "api PUT /__api/v1/sites/{siteId}/search-engines"
   "POST /__admin/documents/delete": "planned 1.6.0"
   "POST /__admin/documents/toggle": "planned 1.6.0"

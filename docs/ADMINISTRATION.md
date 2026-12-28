@@ -709,7 +709,7 @@ from the configuration metadata shipped in the jar.
 | `runway.operator.default-language` | `en` | Fallback console language when the browser requests none offered. |
 | `runway.console.hosts` | _(empty)_ | The host names the operator console answers on (case and port ignored); every other host gets a `404` for the console's paths. Empty: the default site's host names and host names that serve no site. Host only, applies after a restart. **§8.6**. |
 | `runway.compression.enabled` | `true` | Master switch for the single Brotli+gzip response-compression filter. Set `false` when a fronting proxy already compresses. Jetty's own gzip (`server.compression`) stays off either way. |
-| `runway.compression.max-buffer-bytes` | `4194304` (4 MiB) | Largest response buffered to compress; anything larger streams through uncompressed. The buffer is held in memory **per response being sent**, so the worst case is this size times the busy request threads. `0` or a negative value (possible only in `application.yml`; the console takes 64 KiB to 256 MiB) sends every response uncompressed. |
+| `runway.compression.max-buffer-bytes` | `4194304` (4 MiB) | Largest response buffered to compress; anything larger streams through uncompressed. Only the types in `mime-types` are held in memory, **per response being sent**, so the worst case is about twice this size times the busy request threads; images, videos, installers and other files are streamed from disk and cost none. `0` or a negative value (possible only in `application.yml`; the console takes 64 KiB to 256 MiB) sends every response uncompressed. |
 | `runway.compression.mime-types` | `text/html`, `text/xml`, `text/plain`, `text/css`, `text/javascript`, `application/javascript`, `application/json`, `application/xml`, `image/svg+xml` | The content types that are compressed, matched on the type without its `charset`. **A list you set replaces this one**, so repeat the defaults you want to keep. An empty list in `application.yml` compresses nothing; a blank field on the console restores this default. Leave out formats that are already compressed (images, fonts, zip). |
 | `runway.compression.gzip.enabled` / `.min-size` | `true` / `1024` | Offer gzip; skip bodies below the minimum. |
 | `runway.compression.brotli.enabled` / `.quality` / `.min-size` | `true` / `5` / `1024` | Offer Brotli (needs the brotli4j native lib; falls back to gzip if absent). Quality `0..11`: lower is faster and compresses less, higher is smaller and costs more CPU on every response; 4 to 6 suit compressing as pages are sent. In `application.yml`, a value above 11 or below -1 stops startup (the library refuses it; -1 asks for the library's own default). |
@@ -1216,6 +1216,24 @@ site would not run. A script host for those tags therefore stays a platform deci
 plugin that declares its hosts). *Why approval at all:* the policy is a security boundary between sites that share
 the server; letting a site manager type any source would let one compromised account load content from anywhere
 into that site's pages.
+
+**A stricter policy for one site.** Under **Site config → Strict security policy** (permission *Configure site*) a site
+puts its **public** pages on a policy of its own: every source is `'self'`, with none of the platform's `extra-hosts`,
+no plugin hosts (the CAPTCHA's) and no `'unsafe-inline'` for styles; images may also be `data:`, and no page may show the
+site's in a frame. The approved embed hosts the site switched on still count. It is **always enforced**, also while
+`runway.csp.mode` is `report`; with `mode: off` no policy is sent, this one included. There is no `'strict-dynamic'`, so
+a script of the site cannot load another from elsewhere. `form-action`, `base-uri`, the report address and
+`upgrade-insecure-requests` stay as you configured them. The console,
+the sign-in and the recovery pages keep the platform's policy. On disk it is `strict: true` in `sites/<id>/csp.yml`; after
+editing the file by hand, reload the site (`POST /__reload/site/<id>`, Operations §2.1) or restart. A word there that is
+neither yes nor no counts as `true`, and while the file cannot be read the site keeps the policy it had; the server log
+and the Site config screen say so.
+
+What the site's pages need under it: styles and scripts in files under `/static/` (a `<style>` block, a `style="…"`
+attribute and an inline `<script>` are blocked; structured data, `application/ld+json`, is data and is not), and no
+CAPTCHA on a public form. The starter template keeps its styles in a `<style>` block of `_master.html`: move it to a
+file first. The hashes in `style-src` name the pages Runway writes itself (maintenance, console errors, expired
+session), which keep their look. Violations reach the same collector, `/__csp-report`.
 
 **What the policy does not stop.** Two limits, stated plainly so nobody relies on more than there is:
 

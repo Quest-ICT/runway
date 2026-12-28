@@ -190,7 +190,13 @@ public class CompressionFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-        BufferingResponseWrapper wrapper = new BufferingResponseWrapper(response, maxBufferBytes);
+        // Only a body this filter would encode is captured whole; an image, a video or an installer streams.
+        BufferingResponseWrapper wrapper = new BufferingResponseWrapper(response, maxBufferBytes) {
+            @Override
+            protected boolean wanted() {
+                return encodable(response);
+            }
+        };
         chain.doFilter(request, wrapper);
         wrapper.flushBuffer();
         if (wrapper.isOverflowed()) {
@@ -199,13 +205,12 @@ public class CompressionFilter extends OncePerRequestFilter {
         if (wrapper.isErrorSent()) {
             return; // sendError: the container owns the response and renders the error page — nothing to encode
         }
-        byte[] body = wrapper.capturedBytes();
+        byte[] body = wrapper.takeCapturedBytes();
         if (body.length == 0) {
             return; // no body (204/304/empty) — nothing to encode, headers already delegated
         }
 
-        boolean alreadyEncoded = response.getHeader(HttpHeaders.CONTENT_ENCODING) != null;
-        boolean compressible = !alreadyEncoded && isCompressible(response.getContentType());
+        boolean compressible = encodable(response);
 
         String encoding = null;
         byte[] encoded = null;
@@ -222,6 +227,7 @@ public class CompressionFilter extends OncePerRequestFilter {
             writeBody(response, body);
             return;
         }
+        body = null; // freed before the write, which lasts as long as the client takes to read
         response.setHeader(HttpHeaders.CONTENT_ENCODING, encoding);
         response.setContentLength(encoded.length);
         addVaryAcceptEncoding(response);
@@ -268,6 +274,13 @@ public class CompressionFilter extends OncePerRequestFilter {
             }
         }
         return false;
+    }
+
+    /** Not one already encoded, nor a part of a file: a range counts bytes of the file as it is, not of its encoding. */
+    private boolean encodable(HttpServletResponse response) {
+        return response.getHeader(HttpHeaders.CONTENT_ENCODING) == null
+                && response.getStatus() != HttpServletResponse.SC_PARTIAL_CONTENT
+                && isCompressible(response.getContentType());
     }
 
     private boolean isCompressible(String contentType) {

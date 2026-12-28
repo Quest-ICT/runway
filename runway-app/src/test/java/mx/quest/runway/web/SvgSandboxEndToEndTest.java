@@ -1,7 +1,6 @@
 package mx.quest.runway.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -83,7 +82,7 @@ class SvgSandboxEndToEndTest {
             HttpResponse<String> res = get(path);
             assertEquals(200, res.statusCode(), path);
             assertEquals(List.of("sandbox"), res.headers().allValues("Content-Security-Policy"), path);
-            assertFalse(res.headers().firstValue("Content-Disposition").isPresent(), "inline: " + path);
+            assertEquals("inline", res.headers().firstValue("Content-Disposition").orElse("inline"), path);
             assertTrue(res.body().contains("<svg"), path);
         }
         assertTrue(get("/static/site.css").headers().allValues("Content-Security-Policy").isEmpty(),

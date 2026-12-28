@@ -26,12 +26,16 @@ class SiteLogServiceTest {
     private LogProperties props;
 
     @BeforeEach
-    void setUp() {
+    void setUp() throws IOException {
         StorageProperties sp = new StorageProperties();
         sp.setExternal(external);
         layout = StorageLayout.from(sp);
         configs = new SiteLogConfigService(layout, new YamlStore());
         props = new LogProperties();
+        for (String site : List.of("acme", "other")) {
+            Files.createDirectories(layout.siteDir(site));
+            Files.writeString(layout.siteDir(site).resolve("site.yml"), "id: " + site + "\n");
+        }
     }
 
     /** Offers events, then flushes deterministically by stopping the daemon (which drains what remains). */
@@ -195,5 +199,15 @@ class SiteLogServiceTest {
         assertEquals(1, lines.size(), "the operation's line bypassed the full queue");
         assertTrue(lines.get(0).contains("api:t_1\tuser.created\tbob (OPERATOR) via=api token=agent"));
         assertEquals(dropped, svc.droppedCount(), "nothing dropped for it");
+    }
+
+    @Test
+    void aLineForADeletedSiteDoesNotBringItsFolderBack() {
+        SiteLogService svc = started();
+        svc.access("gone", "1.2.3.4", "GET", "/", 200); // queued before the deletion, written after it
+        svc.auditNow("gone", "root", "site.deleted", "");
+        svc.stop();
+
+        assertFalse(Files.exists(layout.siteDir("gone")));
     }
 }

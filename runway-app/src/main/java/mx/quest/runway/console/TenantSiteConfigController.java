@@ -17,6 +17,7 @@ import mx.quest.runway.site.SiteContactService;
 import mx.quest.runway.site.SiteLifecycleService;
 import mx.quest.runway.site.SiteParamsService;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.web.RunwayCspProperties;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
@@ -79,6 +80,9 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 @Controller
 public class TenantSiteConfigController {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(TenantSiteConfigController.class);
+
     private final SiteResolver siteResolver;
     private final SiteLifecycleService lifecycle;
     private final SiteContactService contacts;
@@ -90,6 +94,7 @@ public class TenantSiteConfigController {
 
     private final mx.quest.runway.platform.EmbedHostService embedHosts;
     private final mx.quest.runway.site.SiteCspService siteCsp;
+    private final RunwayCspProperties csp;
     private final mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines;
 
     public TenantSiteConfigController(SiteResolver siteResolver, SiteLifecycleService lifecycle,
@@ -98,7 +103,9 @@ public class TenantSiteConfigController {
                                       SiteLogService siteLog, AuthzExpressions authz,
                                       mx.quest.runway.platform.EmbedHostService embedHosts,
                                       mx.quest.runway.site.SiteCspService siteCsp,
-                                      mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines) {
+                                      mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines,
+                                      RunwayCspProperties csp) {
+        this.csp = csp;
         this.searchEngines = searchEngines;
         this.embedHosts = embedHosts;
         this.siteCsp = siteCsp;
@@ -120,6 +127,9 @@ public class TenantSiteConfigController {
         model.addAttribute("effectiveBaseUrl", mx.quest.runway.site.SiteViews.toView(site).baseUrl());
         model.addAttribute("embedHosts", embedHosts.list());
         model.addAttribute("embedChosen", siteCsp.chosen(site.id()));
+        model.addAttribute("strictPolicy", siteCsp.strict(site.id()));
+        model.addAttribute("policyUnreadable", siteCsp.unreadable(site.id()));
+        model.addAttribute("policyOff", csp.getMode() == RunwayCspProperties.Mode.OFF);
         model.addAttribute("siteName", site.name());
         model.addAttribute("defaultLocale", site.defaultLocale().toLanguageTag());
         model.addAttribute("locales", site.locales());
@@ -146,11 +156,45 @@ public class TenantSiteConfigController {
                              org.springframework.security.core.Authentication authentication,
                              RedirectAttributes redirect) {
         Site site = boundTenancy();
-        siteCsp.save(site.id(), hosts);
+        try {
+            siteCsp.save(site.id(), hosts);
+        } catch (java.io.UncheckedIOException e) {
+            return policyNotSaved(e, redirect);
+        }
         siteLog.audit(site.id(), authentication == null ? "unknown" : authentication.getName(),
                 "site.embeds-changed", String.join(",", siteCsp.chosen(site.id())));
         redirect.addFlashAttribute("flash", messages.getMessage("op.config.embeds.saved", null,
                 "Embedded content saved.", LocaleContextHolder.getLocale()));
+        return "redirect:/__admin/config";
+    }
+
+    /**
+     * Switches the strict security policy of this site's public pages on or off
+     * ({@link mx.quest.runway.site.SiteCspService#saveStrict}); the change applies on the next page.
+     */
+    @PostMapping("/__admin/config/strict-policy")
+    @PreAuthorize("@authz.may('CONFIGURE_SITE')")
+    public String saveStrictPolicy(@RequestParam(name = "strict", defaultValue = "false") boolean strict,
+                                   org.springframework.security.core.Authentication authentication,
+                                   RedirectAttributes redirect) {
+        Site site = boundTenancy();
+        try {
+            siteCsp.saveStrict(site.id(), strict);
+        } catch (java.io.UncheckedIOException e) {
+            return policyNotSaved(e, redirect);
+        }
+        siteLog.audit(site.id(), authentication == null ? "unknown" : authentication.getName(),
+                "site.strict-policy-changed", strict ? "on" : "off");
+        redirect.addFlashAttribute("flash", messages.getMessage(
+                strict ? "op.config.strict.on" : "op.config.strict.off", null, "Security policy saved.",
+                LocaleContextHolder.getLocale()));
+        return "redirect:/__admin/config";
+    }
+
+    private String policyNotSaved(java.io.UncheckedIOException e, RedirectAttributes redirect) {
+        log.warn("{}: {}", e.getMessage(), String.valueOf(e.getCause()));
+        redirect.addFlashAttribute("error", messages.getMessage("op.config.strict.notSaved", null, "Not saved.",
+                LocaleContextHolder.getLocale()));
         return "redirect:/__admin/config";
     }
 
