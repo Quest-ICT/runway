@@ -16,11 +16,15 @@ import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.bandwidth.BandwidthService;
 import mx.quest.runway.bandwidth.SiteBandwidthQuotas;
 import mx.quest.runway.demo.DemoSiteInstaller;
+import mx.quest.runway.ops.platform.ScriptHostOperations;
+import mx.quest.runway.platform.PlatformSettings.ScriptHost;
 import mx.quest.runway.platform.PlatformSettingsStore;
+import mx.quest.runway.platform.ScriptHostService;
 import mx.quest.runway.security.RunwayUserDetails;
 import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.User;
 import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteHosts;
 import mx.quest.runway.site.SiteLifecycleService;
 import mx.quest.runway.site.SiteStorageCeilings;
 import mx.quest.runway.site.SiteStore;
@@ -66,6 +70,8 @@ public class SitesController {
     private final SiteBandwidthQuotas quotas;
     private final BandwidthService bandwidth;
     private final SiteStorageCeilings ceilings;
+    private final ScriptHostService scriptHosts;
+    private final ScriptHostOperations scriptOps;
 
     public SitesController(SiteStore sites, TenantMasterStore masters,
                            PlatformAuthority platformAuthority, PlatformSettingsStore platform,
@@ -74,7 +80,9 @@ public class SitesController {
                            AuthorizationService authz,
                            @Qualifier("operatorAwareMessageSource") MessageSource messages,
                            SiteBandwidthQuotas quotas, BandwidthService bandwidth, SiteStorageCeilings ceilings,
-                           SiteOperations sitesOps) {
+                           SiteOperations sitesOps, ScriptHostService scriptHosts, ScriptHostOperations scriptOps) {
+        this.scriptHosts = scriptHosts;
+        this.scriptOps = scriptOps;
         this.sitesOps = sitesOps;
         this.quotas = quotas;
         this.ceilings = ceilings;
@@ -126,6 +134,10 @@ public class SitesController {
             captchaBySite.put(site.id(), siteProtection.captchaEnabled(site.id()));
         }
         model.addAttribute("sites", all);
+        // The script hosts the operator can assign, and the ids each site has.
+        model.addAttribute("scriptHosts", scriptHosts.list());
+        model.addAttribute("scriptsBySite", all.stream().collect(Collectors.toMap(Site::id,
+                site -> scriptHosts.assigned(site.id()).stream().map(ScriptHost::id).toList())));
         model.addAttribute("unreadableSites", String.join(", ", sites.unreadable()));
         model.addAttribute("mastersBySite", mastersBySite);
         model.addAttribute("captchaBySite", captchaBySite);
@@ -245,25 +257,80 @@ public class SitesController {
      * validates the comma-separated hosts and rejects one already owned by another site; failures surface as a
      * flash error and the page is redisplayed. The same dialog sets the site's base URL ({@link
      * mx.quest.runway.site.SiteBaseUrl}), the origin of its absolute links. Password-reset mails link there, so
-     * changing that origin (the base URL or, without one, the first host) needs a platform admin for any site; the
-     * operation checks it.
+     * changing that origin (the base URL or, without one, the first host) needs a platform admin for any site, and so
+     * does the third field, the address of the site's own console ({@link mx.quest.runway.site.SiteConsoleUrl}); the
+     * operation checks both.
      */
     @PostMapping("/{id}/hosts")
     public String updateHosts(@PathVariable String id, @RequestParam(required = false) String hosts,
                              @RequestParam(required = false) String baseUrl,
+                             @RequestParam(required = false) String consoleUrl,
                              Authentication authentication, RedirectAttributes redirect) {
         if (platform.get().defaultSite().filter(id::equals).isPresent()) {
             platformAuthority.require(authentication);
         }
         try {
             // The base URL rides in the same dialog: absent (an older form) keeps it, blank means derived.
-            sitesOps.setHosts(ConsoleCallers.platform(authentication), id, split(hosts),
-                    baseUrl == null ? Patch.keep() : Patch.of(baseUrl), Mode.APPLY);
-            redirect.addFlashAttribute("flash", "Updated hosts for '" + id + "'.");
+            String before = sites.find(id).map(Site::consoleUrl).orElse(null);
+            SiteOperations.SiteView saved = sitesOps.setHosts(ConsoleCallers.platform(authentication), id, split(hosts),
+                    baseUrl == null ? Patch.keep() : Patch.of(baseUrl),
+                    consoleUrl == null ? Patch.keep() : Patch.of(consoleUrl), Mode.APPLY);
+            redirect.addFlashAttribute("flash", hostsSaved(id, before, saved));
         } catch (OperationException refused) {
             redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         } catch (RuntimeException e) {
             redirect.addFlashAttribute("error", e.getMessage());
+        }
+        return "redirect:/__app/sites";
+    }
+
+    /** What saving the hosts did, with what a change of the console's address asks of the operator next. */
+    private String hostsSaved(String id, String before, SiteOperations.SiteView saved) {
+        String now = saved.consoleUrl();
+        StringBuilder text = new StringBuilder(message("op.sites.hosts.saved", id));
+        if (!java.util.Objects.equals(before, now)) {
+            text.append(' ').append(now == null ? message("op.sites.console.back") : message("op.sites.console.now", now));
+            if (before != null && !stillUsed(before, saved)) {
+                text.append(' ').append(message("op.sites.console.left", before));
+            }
+        }
+        return text.toString();
+    }
+
+    /** Whether the name of the former console address still belongs to the site, on another port or as a public host. */
+    private static boolean stillUsed(String before, SiteOperations.SiteView saved) {
+        String host = hostOf(before);
+        return host != null && (host.equals(hostOf(saved.consoleUrl()))
+                || saved.hosts().stream().map(SiteHosts::key).anyMatch(host::equals));
+    }
+
+    private static String hostOf(String address) {
+        try {
+            String host = address == null ? null : java.net.URI.create(address).getHost();
+            return host == null ? null : SiteHosts.key(host);
+        } catch (IllegalArgumentException notAnAddress) {
+            return null;
+        }
+    }
+
+    private String message(String key, Object... args) {
+        return messages.getMessage(key, args, key, LocaleContextHolder.getLocale());
+    }
+
+    /**
+     * Assigns script hosts to a site from its row's <b>Scripts</b> dialog: exactly the ticked ones. A platform
+     * administrator's decision ({@link PlatformAuthority}); {@link ScriptHostOperations#assign} has the rules.
+     */
+    @PostMapping("/{id}/script-hosts")
+    public String assignScripts(@PathVariable String id, @RequestParam(required = false) List<String> hosts,
+                                Authentication authentication, RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            scriptOps.assign(ConsoleCallers.platform(authentication), id, hosts, Mode.APPLY);
+            redirect.addFlashAttribute("flash", messages.getMessage("op.scripts.assigned", new Object[] {id},
+                    "Saved.", LocaleContextHolder.getLocale()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
         }
         return "redirect:/__app/sites";
     }

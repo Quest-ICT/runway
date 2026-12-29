@@ -6,6 +6,7 @@ import java.util.Map;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.platform.EmbedHostOperations;
+import mx.quest.runway.ops.platform.ScriptHostOperations;
 import mx.quest.runway.platform.EmbedHostService;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteCspService;
@@ -31,6 +32,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 public class AppEmbedHostsController {
 
     private static final String SCREEN = "/__app/embed-hosts";
+    private static final String SCRIPTS = "/__app/script-hosts";
 
     private final EmbedHostService hosts;
     private final PlatformAuthority platformAuthority;
@@ -38,10 +40,13 @@ public class AppEmbedHostsController {
     private final SiteCspService siteCsp;
     private final EmbedHostOperations operations;
     private final MessageSource messages;
+    private final ScriptHostOperations scripts;
 
     public AppEmbedHostsController(EmbedHostService hosts, PlatformAuthority platformAuthority, SiteStore sites,
                                    SiteCspService siteCsp, EmbedHostOperations operations,
-                                   @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+                                   @Qualifier("operatorAwareMessageSource") MessageSource messages,
+                                   ScriptHostOperations scripts) {
+        this.scripts = scripts;
         this.hosts = hosts;
         this.platformAuthority = platformAuthority;
         this.sites = sites;
@@ -62,6 +67,7 @@ public class AppEmbedHostsController {
         model.addAttribute("hosts", hosts.list());
         model.addAttribute("usage", usage);
         model.addAttribute("directives", EmbedHostService.DIRECTIVES);
+        model.addAttribute("scriptHosts", scripts.list(ConsoleCallers.platform(authentication)));
         model.addAttribute("contentTemplate", "operator/app/embed-hosts");
         model.addAttribute("pageTitleKey", "op.embed.title");
         return "operator/op-layout";
@@ -95,6 +101,39 @@ public class AppEmbedHostsController {
             redirect.addFlashAttribute("flash", message("op.embed.removed", "Removed."));
         } catch (OperationException refused) {
             // Already gone (a second click, another operator): nothing to say, as before.
+        }
+        return "redirect:" + SCREEN;
+    }
+
+    /** Adds a script host, or replaces the entry with the same id. It reaches no site until it is assigned on Sites. */
+    @PostMapping(SCRIPTS)
+    public String saveScript(@RequestParam(required = false) String id, @RequestParam(required = false) String label,
+                             @RequestParam(required = false) String source,
+                             @RequestParam(name = "directives", required = false) List<String> directives,
+                             Authentication authentication, RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            ScriptHostOperations.ScriptHostView saved = scripts.save(ConsoleCallers.platform(authentication), id, label,
+                    source, directives, Mode.APPLY);
+            redirect.addFlashAttribute("flash", messages.getMessage(
+                    saved.siteCount() == 0 ? "op.scripts.saved" : "op.scripts.replaced",
+                    new Object[] {saved.label(), saved.siteCount()}, "Saved.", LocaleContextHolder.getLocale()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", refused.getCause() instanceof EmbedHostService.Invalid invalid
+                    ? message("op.embed.invalid." + invalid.code(), invalid.getMessage()) : refused.getMessage());
+        }
+        return "redirect:" + SCREEN;
+    }
+
+    /** Withdraws a script host, from every site it is assigned to as well. */
+    @PostMapping(SCRIPTS + "/remove")
+    public String removeScript(@RequestParam String id, Authentication authentication, RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            scripts.remove(ConsoleCallers.platform(authentication), id, Mode.APPLY);
+            redirect.addFlashAttribute("flash", message("op.scripts.removed", "Removed."));
+        } catch (OperationException refused) {
+            // Already gone (a second click, another operator): nothing to say.
         }
         return "redirect:" + SCREEN;
     }

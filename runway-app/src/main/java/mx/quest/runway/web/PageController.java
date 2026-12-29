@@ -243,7 +243,8 @@ public class PageController {
                 : httpCache.publicPagesOrDefault();
         Map<String, String> query = queryParams(request);
 
-        PageValidator validator = pageValidator.computeVirtual(site, content, locale, request.getQueryString());
+        PageValidator validator = pageValidator.computeVirtual(site, content, locale, request.getQueryString(),
+                SiteScripts.of(request));
         // The public-page CSP nonce derives from THIS ETag, so the 304 below and the 200 carry the same header.
         publishNonce(request, validator);
         boolean queryDependent = !query.isEmpty()
@@ -315,7 +316,7 @@ public class PageController {
         // Conditional GET: the validator folds every input that shapes the output — INCLUDING the query string,
         // since a query-aware widget's output depends on it — so an unchanged page returns 304 without rendering,
         // and ?q=/?sent variants get distinct ETags rather than colliding with the no-query render.
-        PageValidator validator = pageValidator.compute(site, page, locale, request.getQueryString());
+        PageValidator validator = pageValidator.compute(site, page, locale, request.getQueryString(), SiteScripts.of(request));
         // The public-page CSP nonce derives from THIS ETag, so the 304 below and the 200 carry the same header.
         publishNonce(request, validator);
         // A query that reaches a widget may be answered from data no validator can see (a search index): such a

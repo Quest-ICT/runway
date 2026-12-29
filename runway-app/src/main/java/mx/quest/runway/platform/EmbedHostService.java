@@ -30,11 +30,8 @@ import org.springframework.stereotype.Service;
 public class EmbedHostService {
 
     /**
-     * The directives an approved host may join. Not {@code script-src}, for a practical reason: on a public page a
-     * {@code <script src>} in the markup runs only when the edge stamped it with the page's nonce, and the stamp
-     * follows the platform-wide allowlist, so a script host added for one site would not run those tags. A host for
-     * script tags in the markup is therefore set platform-wide ({@code runway.csp.extra-hosts}, or a plugin's
-     * declared hosts).
+     * The directives an approved host may join. Not {@code script-src}: a site switches these hosts on itself, and which
+     * hosts a site's pages may take scripts from is the operator's to assign ({@link ScriptHostService}).
      *
      * <p>That is <b>not</b> a security boundary, and nothing here should be read as one
      * (ADMINISTRATION §8.4). Under {@code 'strict-dynamic'} a
@@ -77,9 +74,12 @@ public class EmbedHostService {
         }
     }
 
-    /** The approved hosts, in the order the operator added them. */
+    /**
+     * The approved hosts, in the order the operator added them, without the entries of a file edited by hand that no
+     * policy can take ({@link ThirdPartyHosts}).
+     */
     public List<EmbedHost> list() {
-        return platform.get().embedHosts();
+        return platform.hosts().embeds();
     }
 
     /**
@@ -109,11 +109,11 @@ public class EmbedHostService {
         List<EmbedHost> next = new ArrayList<>();
         boolean replaced = false;
         for (EmbedHost existing : approved) {
-            if (existing.id().equals(host.id())) {
+            if (host.id().equals(existing.id())) {
                 next.add(host);
                 replaced = true;
             } else {
-                if (existing.source().equals(host.source())) {
+                if (existing.id() != null && host.source().equals(existing.source())) {
                     throw new Invalid("duplicate", "that source is already approved as '" + existing.id() + "'");
                 }
                 next.add(existing);
@@ -128,12 +128,17 @@ public class EmbedHostService {
         return next;
     }
 
+    /** Whether {@link #remove} would find the host, one no policy can take included. */
+    public boolean has(String id) {
+        return platform.get().embedHosts().stream().anyMatch(host -> id.equals(host.id()));
+    }
+
     /** Withdraws approval: every site that had chosen the host stops getting it on its next page. */
     public synchronized boolean remove(String id) {
         java.util.concurrent.atomic.AtomicBoolean removed = new java.util.concurrent.atomic.AtomicBoolean();
         platform.update(current -> {
             List<EmbedHost> next = new ArrayList<>(current.embedHosts());
-            if (!next.removeIf(host -> host.id().equals(id))) {
+            if (!next.removeIf(host -> id.equals(host.id()))) {
                 return current;
             }
             removed.set(true);
@@ -144,6 +149,15 @@ public class EmbedHostService {
 
     /** Checks and normalizes one entry. */
     static EmbedHost validate(String id, String label, String source, List<String> directives) {
+        EmbedHost host = entry(id, label, source, directives);
+        if (host.directives().isEmpty()) {
+            throw new Invalid("noDirective", "choose at least one directive the host may join");
+        }
+        return host;
+    }
+
+    /** {@link #validate}, accepting an entry with no directive. */
+    static EmbedHost entry(String id, String label, String source, List<String> directives) {
         String cleanId = id == null ? "" : id.strip().toLowerCase(Locale.ROOT);
         if (!ID.matcher(cleanId).matches()) {
             throw new Invalid("badId", "the id uses lowercase letters, digits and dashes, such as youtube");
@@ -167,9 +181,6 @@ public class EmbedHostService {
                 throw new Invalid("badDirective", "not a directive a host can join: " + directive);
             }
             chosen.add(d);
-        }
-        if (chosen.isEmpty()) {
-            throw new Invalid("noDirective", "choose at least one directive the host may join");
         }
         List<String> ordered = DIRECTIVES.stream().filter(chosen::contains).toList();
         return new EmbedHost(cleanId, cleanLabel, cleanSource, ordered);

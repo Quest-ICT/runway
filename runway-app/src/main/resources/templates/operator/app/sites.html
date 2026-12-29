@@ -68,7 +68,7 @@
                         <tr id="si-row">
                             <td><span class="s-id">id</span><span class="s-default badge bg-azure-lt ms-1">default</span></td>
                             <td class="s-name">name</td>
-                            <td><span class="s-hosts text-secondary">—</span><div class="small text-secondary s-base">base</div></td>
+                            <td><span class="s-hosts text-secondary">—</span><div class="small text-secondary s-base">base</div><div class="small text-secondary s-console">console</div></td>
                             <td class="s-masters text-secondary">—</td>
                             <td><span class="badge s-badge">status</span><span class="badge bg-warning-lt ms-1 s-hidden">hidden from search engines</span><div class="small text-secondary mt-1 s-quota">cap</div><div class="small text-secondary s-storage">storage</div></td>
                             <td>
@@ -146,10 +146,38 @@
                                                     <label class="form-label w-100 mt-3 mb-0"><span class="s-base-label">Base URL</span>
                                                         <input class="form-control mt-1 s-base-input" name="baseUrl" type="url" maxlength="300" autocomplete="off" spellcheck="false"></label>
                                                     <small class="form-hint s-base-hint">The origin of the site's absolute links.</small>
+                                                    <label class="form-label w-100 mt-3 mb-0"><span class="s-console-label">Console address</span>
+                                                        <input class="form-control mt-1 s-console-input" name="consoleUrl" type="url" maxlength="300" autocomplete="off" spellcheck="false" placeholder="https://admin.example.com"></label>
+                                                    <small class="form-hint s-console-hint">Where the site's own console answers.</small>
                                                 </div>
                                                 <div class="modal-footer">
                                                     <button type="button" class="btn btn-link link-secondary s-hosts-cancel" data-bs-dismiss="modal">Cancel</button>
                                                     <button type="submit" class="btn btn-primary s-hosts-save">Save hosts</button>
+                                                </div>
+                                            </form>
+                                        </div>
+                                    </div>
+                                </div>
+                                <button type="button" class="btn btn-sm btn-outline-primary s-scripts-btn" data-bs-toggle="modal">Scripts</button>
+                                <div class="modal modal-blur fade s-scripts-modal" tabindex="-1" aria-hidden="true">
+                                    <div class="modal-dialog modal-dialog-centered" role="document">
+                                        <div class="modal-content">
+                                            <div class="modal-header">
+                                                <h5 class="modal-title"><span class="s-scripts-title">Scripts</span> · <span class="s-scripts-siteid text-secondary">id</span></h5>
+                                                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                                            </div>
+                                            <form class="s-scripts-form m-0" method="post">
+                                                <div class="modal-body">
+                                                    <input class="s-csrf" type="hidden" name="_csrf" value="">
+                                                    <p class="s-scripts-hint text-secondary">Third-party scripts on this site's public pages.</p>
+                                                    <p class="s-scripts-needs text-warning">The site needs a console address first.</p>
+                                                    <label class="form-check s-script">
+                                                        <input class="form-check-input s-script-input" type="checkbox" name="hosts" value="">
+                                                        <span class="form-check-label"><span class="s-script-label">Google tag</span> <code class="s-script-source">https://www.googletagmanager.com</code></span></label>
+                                                </div>
+                                                <div class="modal-footer">
+                                                    <button type="button" class="btn btn-link link-secondary s-scripts-cancel" data-bs-dismiss="modal">Cancel</button>
+                                                    <button type="submit" class="btn btn-primary s-scripts-save">Save</button>
                                                 </div>
                                             </form>
                                         </div>

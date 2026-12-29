@@ -8,7 +8,6 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import java.io.IOException;
 import java.util.Set;
 import mx.quest.runway.site.SiteChangedEvent;
 import org.junit.jupiter.api.Test;
@@ -27,7 +26,7 @@ class TenantIconSeederTest {
     void seedsTheDefaultWhenTheSiteHasNoIcons() throws Exception {
         when(icons.presentSlots("acme")).thenReturn(Set.of());
         seeder.seedIfAbsent("acme");
-        verify(generator).generateFrom(eq("acme"), any());
+        verify(icons).seed(eq("acme"), any());
     }
 
     @Test
@@ -40,7 +39,7 @@ class TenantIconSeederTest {
     @Test
     void isBestEffortWhenGenerationFails() throws Exception {
         when(icons.presentSlots("acme")).thenReturn(Set.of());
-        when(generator.generateFrom(eq("acme"), any())).thenThrow(new IOException("boom"));
+        when(generator.render(any())).thenThrow(new IconRasterizer.IconRenderException("boom"));
         assertDoesNotThrow(() -> seeder.seedIfAbsent("acme"));
     }
 
@@ -48,7 +47,7 @@ class TenantIconSeederTest {
     void seedsOnAFreshCreatedEvent() throws Exception {
         when(icons.presentSlots("acme")).thenReturn(Set.of());
         seeder.onSiteChanged(new SiteChangedEvent("acme", SiteChangedEvent.Kind.CREATED));
-        verify(generator).generateFrom(eq("acme"), any());
+        verify(icons).seed(eq("acme"), any());
     }
 
     @Test

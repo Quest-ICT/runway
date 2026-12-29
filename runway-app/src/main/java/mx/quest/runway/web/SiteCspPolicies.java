@@ -1,9 +1,11 @@
 package mx.quest.runway.web;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
+import java.util.function.BiFunction;
+import java.util.stream.Stream;
 import mx.quest.runway.site.SiteCspService;
 
 /**
@@ -15,7 +17,7 @@ import mx.quest.runway.site.SiteCspService;
  * change in either the operator's list or a site's choice simply produces a different key. The cache is cleared if
  * it ever grows past {@link #MAX_CACHED} distinct combinations.
  */
-public final class SiteCspPolicies implements Function<String, SiteCspPolicies.SitePolicy> {
+public final class SiteCspPolicies implements BiFunction<String, SiteScripts, SiteCspPolicies.SitePolicy> {
 
     static final int MAX_CACHED = 1000;
 
@@ -28,7 +30,7 @@ public final class SiteCspPolicies implements Function<String, SiteCspPolicies.S
     public record SitePolicy(String template, boolean enforced) {
     }
 
-    private record Key(boolean strict, Map<String, List<String>> additions) {
+    private record Key(boolean strict, Map<String, List<String>> additions) { // script-src: the site's script hosts
     }
 
     private final RunwayCspProperties properties;
@@ -44,10 +46,23 @@ public final class SiteCspPolicies implements Function<String, SiteCspPolicies.S
         this.sites = sites;
     }
 
-    /** The policy of {@code siteId}'s public pages, or {@code null} for the platform policy. */
+    /**
+     * The policy of {@code siteId}'s public pages, or {@code null} for the platform policy.
+     *
+     * @param scripts the script hosts that apply to the request, valid under the strict policy too
+     */
     @Override
-    public SitePolicy apply(String siteId) {
-        Key key = new Key(sites.strict(siteId), Map.copyOf(sites.additions(siteId)));
+    public SitePolicy apply(String siteId, SiteScripts scripts) {
+        Map<String, List<String>> additions = sites.additions(siteId);
+        if (!scripts.isEmpty()) {
+            additions = new LinkedHashMap<>(additions);
+            additions.put("script-src", scripts.sources());
+            for (var also : scripts.additions().entrySet()) {
+                additions.merge(also.getKey(), also.getValue(),
+                        (own, more) -> Stream.concat(own.stream(), more.stream()).distinct().toList());
+            }
+        }
+        Key key = new Key(sites.strict(siteId), Map.copyOf(additions));
         if (!key.strict() && key.additions().isEmpty()) {
             return null;
         }

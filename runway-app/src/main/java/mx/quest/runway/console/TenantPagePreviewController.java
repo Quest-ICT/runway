@@ -9,6 +9,8 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import mx.quest.runway.head.HeadInjectionFilter;
+import mx.quest.runway.ops.pages.PageOperations;
+import mx.quest.runway.page.LocaleNegotiator;
 import mx.quest.runway.page.LocaleUrls;
 import mx.quest.runway.page.Page;
 import mx.quest.runway.page.PageAuthoringValidator;
@@ -16,6 +18,7 @@ import mx.quest.runway.page.PageStore;
 import mx.quest.runway.page.PageWriteService;
 import mx.quest.runway.page.PendingRevisionStore;
 import mx.quest.runway.page.RenderModelBuilder;
+import mx.quest.runway.quality.RenderFailure;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
 import mx.quest.runway.site.SiteViews;
@@ -111,7 +114,7 @@ public class TenantPagePreviewController {
                 return renderScratch(site, rev.get().page(), rev.get().html(), rev.get().thxml(), locale, request);
             }
         }
-        return renderPreview(site, page, locale, request);
+        return renderPreview(site, page, slug, locale, request);
     }
 
     /**
@@ -148,7 +151,7 @@ public class TenantPagePreviewController {
                 base.noindex(), base.canonical(), base.cacheControl(), base.params());
         try {
             writer.writeScratch(site.id(), scratch, html, thxml);
-            return renderPreview(site, scratch, locale, request);
+            return renderPreview(site, scratch, base.slug(), locale, request);
         } finally {
             writer.delete(site.id(), scratchSlug); // best-effort cleanup of the transient scratch page
         }
@@ -213,8 +216,13 @@ public class TenantPagePreviewController {
                 + "</body></html>";
     }
 
-    private ResponseEntity<String> renderPreview(Site site, Page page, String localeParam, HttpServletRequest request) {
-        Locale locale = previewLocale(localeParam, page, site.defaultLocale());
+    /**
+     * @param page the page to render: the stored one, or the scratch page standing in for it
+     * @param slug the id its author knows it by
+     */
+    private ResponseEntity<String> renderPreview(Site site, Page page, String slug, String localeParam,
+                                                 HttpServletRequest request) {
+        Locale locale = previewLocale(localeParam, page, site);
         String body;
         try {
             // Force noindex on the in-page head-injection (read post-response at the edge); an empty baseUrl
@@ -228,11 +236,11 @@ public class TenantPagePreviewController {
             // the browser resolve every relative URL exactly as it will once published, so the preview is
             // faithful. Injected at the response layer, never in tenant templates (isolation law).
             body = withBaseHref(draftRenderer.render(site, page, locale, ""),
-                    publicPath(page, locale, site.defaultLocale()));
+                    publicPath(page, locale, site.defaultLocale()), site.separateConsole());
         } catch (RuntimeException ex) {
             // A broken master/logic is the author's to fix — show the reason in the frame, not a 500 stack.
             log.warn("preview render failed for {}/{}", site.id(), page.slug(), ex);
-            body = previewError(ex);
+            body = previewError(RenderFailure.reason(ex, site.id(), slug));
         }
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
@@ -271,14 +279,17 @@ public class TenantPagePreviewController {
     /**
      * Inserts {@code <base href="…">} as the first child of {@code <head>} so every relative URL in the previewed
      * document resolves against the page's public path instead of the deeper preview endpoint URL. The href is
-     * attribute-escaped. If the document has no {@code <head>} (a bare/standalone page) the tag is prepended — a
+     * attribute-escaped. With the console on an address of its own the public pages are elsewhere, so a link
+     * followed inside the frame could only show the console's "not found": {@code leadsNowhere} aims links at a new
+     * window, which the preview's sandbox does not open, and a click then does nothing. If the document has no {@code <head>} (a bare/standalone page) the tag is prepended — a
      * stray {@code <base>} is still hoisted into the head by the parser, so relative URLs are corrected either way.
      */
-    private static String withBaseHref(String html, String baseHref) {
+    private static String withBaseHref(String html, String baseHref, boolean leadsNowhere) {
         if (html == null || baseHref == null || baseHref.isBlank()) {
             return html;
         }
-        String tag = "<base href=\"" + HtmlUtils.htmlEscape(baseHref) + "\">";
+        String tag = "<base href=\"" + HtmlUtils.htmlEscape(baseHref) + "\""
+                + (leadsNowhere ? " target=\"_blank\"" : "") + ">";
         Matcher m = HEAD_OPEN.matcher(html);
         if (m.find()) {
             return html.substring(0, m.end()) + tag + html.substring(m.end());
@@ -286,14 +297,15 @@ public class TenantPagePreviewController {
         return tag + html;
     }
 
-    private static Locale previewLocale(String param, Page page, Locale siteDefault) {
+    private static Locale previewLocale(String param, Page page, Site site) {
+        Locale siteDefault = site.defaultLocale();
         if (param != null && !param.isBlank()) {
-            Locale requested = Locale.forLanguageTag(param);
-            if (page.hasLocale(requested, siteDefault)) {
+            Locale requested = LocaleNegotiator.resolve(param, site);
+            if (requested != null && page.hasLocale(requested, siteDefault)) {
                 return requested;
             }
         }
-        return page.primaryLocale(siteDefault);
+        return PageOperations.mainLanguage(site, page);
     }
 
     /** A minimal draft stand-in for previewing a page that has not been saved yet. */
@@ -301,8 +313,7 @@ public class TenantPagePreviewController {
         return new Page(slug, null, Map.of(), List.of(), Map.of(), Map.of(), "", "_master", true, false, null, null);
     }
 
-    private static String previewError(RuntimeException ex) {
-        String message = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+    private static String previewError(String message) {
         return "<!DOCTYPE html><html><head><meta name=\"robots\" content=\"noindex\"><title>Preview error</title></head>"
                 + "<body style=\"font-family:system-ui,sans-serif;padding:1.5rem;color:#b00\">"
                 + "<h1>Preview could not be rendered</h1><pre>" + HtmlUtils.htmlEscape(message)

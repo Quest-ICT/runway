@@ -61,7 +61,9 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * {@code 304} alike, so both carry the same header — while {@code HeadInjectionFilter} stamps the same value on
  * every executable {@code <script>} in the body. The page keeps its own {@code Cache-Control}: the nonce is stable
  * for the content version, so caching it is correct. A response with no page ETag (an error page, a plugin
- * endpoint, the maintenance page) gets no nonce and keeps the host-allowlist policy.
+ * endpoint, the maintenance page) gets no nonce and keeps the host-allowlist policy. Nor does any page of a site with
+ * the strict policy, whose list of hosts must hold for what its scripts load too; the published nonce then only marks
+ * the {@code 304} that must carry the header.
  *
  * <h2>Cheap by construction</h2>
  * The policy <b>template</b> is built <b>once</b> at construction ({@link RunwayCspProperties#buildPolicy()}) and
@@ -113,8 +115,8 @@ public class CspFilter extends OncePerRequestFilter {
      *  configured off). Captured once; the policy template carries the placeholder only when on. */
     private final boolean strictDynamicEnabled;
 
-    /** Site id → that site's public-page policy, or {@code null}; see the constructor. */
-    private final java.util.function.Function<String, SiteCspPolicies.SitePolicy> sitePolicy;
+    /** Site id and the request's script hosts → that site's public-page policy, or {@code null}; see the constructor. */
+    private final java.util.function.BiFunction<String, SiteScripts, SiteCspPolicies.SitePolicy> sitePolicy;
 
     public CspFilter(RunwayCspProperties props) {
         this(props, java.util.List.of());
@@ -129,11 +131,11 @@ public class CspFilter extends OncePerRequestFilter {
     }
 
     /**
-     * @param sitePolicy for a site id, the policy for that site's public pages, or {@code null} for the
+     * @param sitePolicy for a site id and the script hosts that apply, the policy for that site's public pages, or {@code null} for the
      *                   platform one ({@link SiteCspPolicies}); {@code null} turns per-site policies off
      */
     public CspFilter(RunwayCspProperties props, java.util.List<String> pluginHosts,
-                     java.util.function.Function<String, SiteCspPolicies.SitePolicy> sitePolicy) {
+                     java.util.function.BiFunction<String, SiteScripts, SiteCspPolicies.SitePolicy> sitePolicy) {
         this.sitePolicy = sitePolicy;
         this.headerName = props.headerName();
         this.policy = props.buildPolicy(pluginHosts);
@@ -200,6 +202,8 @@ public class CspFilter extends OncePerRequestFilter {
         }
     }
 
+    private static final java.util.Set<String> SIGN_OUT = java.util.Set.of("/logout", "/app/logout");
+
     /**
      * Whether {@code path} is a nonced kernel-controlled HTML surface — the operator console and the login /
      * recovery pages (the templates that carry the nonce). Only these get {@code 'strict-dynamic'}. OPT-IN by design: a
@@ -218,7 +222,9 @@ public class CspFilter extends OncePerRequestFilter {
      * include their realm's recovery pages; {@code path} is the decoded path ({@link RequestPaths#normalized}).
      */
     private static boolean noncedKernelSurface(String path) {
-        return AppRealmPaths.isAppRealm(path) || TenantConsolePaths.isConsole(path);
+        // The two sign-out addresses take a POST and render nothing. A GET there is an unknown address like any other and
+        // gets the site's own error page, whose scripts the console's policy would block.
+        return !SIGN_OUT.contains(path) && (AppRealmPaths.isAppRealm(path) || TenantConsolePaths.isConsole(path));
     }
 
     /** A fresh 128-bit base64url nonce (no padding) — CSP-valid ({@code A-Za-z0-9-_}) and HTML-attribute-safe. */
@@ -279,7 +285,7 @@ public class CspFilter extends OncePerRequestFilter {
                             instanceof String siteId)) {
                 return null;
             }
-            return sitePolicy.apply(siteId);
+            return sitePolicy.apply(siteId, SiteScripts.of(request));
         }
 
         /**
@@ -313,6 +319,12 @@ public class CspFilter extends OncePerRequestFilter {
                 String effectiveNonce = nonce != null ? nonce : pageNonce;
                 boolean effectiveStrict = strict || (pageNonce != null && strictDynamicEnabled);
                 SiteCspPolicies.SitePolicy site = sitePolicyForThisResponse();
+                if (site != null && site.enforced()) {
+                    // A strict site names every host its scripts may come from. A nonce would undo that: what a script
+                    // loads with import() carries its nonce, and a nonce is accepted from any host and after any
+                    // redirect. The edge stamps none on such a page (HeadInjectionFilter).
+                    effectiveNonce = null;
+                }
                 real.setHeader(site != null && site.enforced() ? "Content-Security-Policy" : headerName,
                         (site != null ? site.template() : policy)
                         .replace(RunwayCspProperties.NONCE_PLACEHOLDER,

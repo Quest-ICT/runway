@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 /**
  * Crash-safe file writes: stream the new content into a temporary file in the same directory,
@@ -16,7 +17,18 @@ import java.util.Objects;
  */
 public final class AtomicFiles {
 
+    /** The name {@link #write} gives a file until it is complete: {@code .<name>.<digits>.tmp}. */
+    private static final Pattern TEMPORARY = Pattern.compile("\\..+\\.\\d+\\.tmp");
+
     private AtomicFiles() {
+    }
+
+    /**
+     * Whether {@code name} is one {@link #write} gives a file that is still being written. Such a file is part of no
+     * listing: it is renamed or removed at any moment.
+     */
+    public static boolean isTemporary(String name) {
+        return TEMPORARY.matcher(name).matches();
     }
 
     /** Writes content to a stream that the caller fills. The stream is managed (and synced) here. */

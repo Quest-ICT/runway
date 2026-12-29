@@ -56,28 +56,44 @@ public class PlatformActivityOperations {
                                  int limit) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.VIEW_AUDIT);
+        LocalDate[] days = range(from, to);
+        AuditJournal.Position after = position(cursor);
+        AuditPage page;
+        try {
+            page = activity.queryAfter(new AuditQuery(days[0], days[1], actor, action), after,
+                    Math.max(1, Math.min(limit, MAX_EXPORT_ROWS)));
+        } catch (IllegalArgumentException notAnEntry) {
+            throw badCursor();
+        }
+        return pageOf(page);
+    }
+
+    /** The first and last day of a filter, each {@code null} when not given. */
+    public static LocalDate[] range(String from, String to) {
         LocalDate first = date("from", from);
         LocalDate last = date("to", to);
         if (first != null && last != null && last.isBefore(first)) {
             throw new OperationException(OperationException.Kind.INVALID, "activity.invalid-filter",
                     "'to' (" + last + ") is before 'from' (" + first + ").", "to", Map.of());
         }
-        AuditJournal.Position after = cursor == null || cursor.isBlank() ? null
-                : AuditJournal.Position.parse(cursor.strip()).orElseThrow(PlatformActivityOperations::badCursor);
-        AuditPage page;
-        try {
-            page = activity.queryAfter(new AuditQuery(first, last, actor, action), after,
-                    Math.max(1, Math.min(limit, MAX_EXPORT_ROWS)));
-        } catch (IllegalArgumentException notAnEntry) {
-            throw badCursor();
-        }
-        List<Entry> entries = page.rows().stream().map(row -> new Entry(row.time(), row.actor(), row.action(),
-                row.detail())).toList();
-        return new ActivityPage(entries, page.hasMore() ? page.last().toString() : null,
-                page.truncated());
+        return new LocalDate[] {first, last};
     }
 
-    private static OperationException badCursor() {
+    /** The place in the log a cursor marks; {@code null} for the newest entries. */
+    public static AuditJournal.Position position(String cursor) {
+        return cursor == null || cursor.isBlank() ? null
+                : AuditJournal.Position.parse(cursor.strip()).orElseThrow(PlatformActivityOperations::badCursor);
+    }
+
+    /** A page of a journal as the API returns it. */
+    public static ActivityPage pageOf(AuditPage page) {
+        List<Entry> entries = page.rows().stream().map(row -> new Entry(row.time(), row.actor(), row.action(),
+                row.detail())).toList();
+        return new ActivityPage(entries, page.hasMore() ? page.last().toString() : null, page.truncated());
+    }
+
+    /** The refusal of a cursor that is not one of the log's. */
+    public static OperationException badCursor() {
         return new OperationException(OperationException.Kind.INVALID, "request.invalid-parameter",
                 "cursor must be the `next` value of a previous page. Start again without a cursor.", "cursor",
                 Map.of());

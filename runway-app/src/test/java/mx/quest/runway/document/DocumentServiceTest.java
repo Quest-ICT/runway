@@ -62,10 +62,33 @@ class DocumentServiceTest {
         assertTrue(docs.list("acme").stream().anyMatch(d -> d.path().equals("my_report_1.pdf")));
     }
 
+    /** An upload lands in doc/ itself, but whatever the list shows can be withheld and deleted. */
     @Test
-    void setDisabledRejectsAnEmbeddedSlash() {
-        // Documents are a flat namespace; a subdir-bearing path is rejected outright (not just leading '/' / '..').
-        assertThrows(IllegalArgumentException.class, () -> docs.setDisabled("acme", "sub/report.pdf", true));
+    void everyListedDocumentCanBeWithheldAndDeleted() throws IOException {
+        Path doc = java.nio.file.Files.createDirectories(layout.siteDir("acme").resolve("static/doc"));
+        java.nio.file.Files.createDirectories(doc.resolve("2024"));
+        for (String name : java.util.List.of("2024/a.pdf", "Informe..2026.pdf", " a b.pdf ", "50% | x;y.pdf")) {
+            java.nio.file.Files.writeString(doc.resolve(name), "x");
+        }
+        for (DocumentEntry document : docs.list("acme")) {
+            docs.setDisabled("acme", document.path(), true);
+            assertTrue(docs.isDisabled("acme", document.path()), document.path());
+            assertTrue(docs.delete("acme", document.path()), document.path());
+            assertFalse(docs.isDisabled("acme", document.path()), document.path());
+        }
+        assertTrue(docs.list("acme").isEmpty());
+        for (String path : java.util.List.of("", "/a", "a/", "a//b", "a/../b", "..", "a\\b", "a\nb")) {
+            assertThrows(IllegalArgumentException.class, () -> docs.setDisabled("acme", path, true), path);
+        }
+    }
+
+    @Test
+    void anUploadThatMayNotReplaceIsRefusedWhenItIsStored() throws IOException {
+        docs.add("acme", "report.pdf", "x".getBytes());
+        assertThrows(java.nio.file.FileAlreadyExistsException.class, () -> docs.add("acme", "report.pdf",
+                mx.quest.runway.storage.IncomingFile.of("y".getBytes()), false));
+        assertThrows(IllegalArgumentException.class, () -> docs.add("acme", ".a.123.tmp", "x".getBytes()),
+                "a name the list would leave out");
     }
 
     @Test
@@ -136,5 +159,95 @@ class DocumentServiceTest {
         assertEquals("512 B", new DocumentEntry("a", 512, false).displaySize());
         assertEquals("1.5 KB", new DocumentEntry("a", 1536, false).displaySize());
         assertEquals("2.0 MB", new DocumentEntry("a", 2L * 1024 * 1024, false).displaySize());
+    }
+
+    private DocumentService anotherNode() {
+        return new DocumentService(new SiteFileStore(layout), layout, new YamlStore(),
+                new mx.quest.runway.site.SiteStorageCeilings(new mx.quest.runway.platform.PlatformSettingsStore(layout,
+                        new YamlStore()), layout, 0));
+    }
+
+    @Test
+    void anotherNodeWithholdsTheDocumentToo() throws IOException {
+        docs.add("acme", "prices.pdf", "x".getBytes());
+        DocumentService peer = anotherNode();
+        assertFalse(peer.isDisabled("acme", "prices.pdf")); // cached there
+
+        docs.setDisabled("acme", "prices.pdf", true);
+        peer.onSiteChanged(new mx.quest.runway.site.SiteChangedEvent("acme",
+                mx.quest.runway.site.SiteChangedEvent.Kind.UPDATED));
+
+        assertTrue(peer.isDisabled("acme", "prices.pdf"));
+    }
+
+    @Test
+    void aChangeBuildsOnWhatAnotherNodeStored() throws IOException {
+        for (String name : List.of("a.pdf", "b.pdf", "c.pdf")) {
+            docs.add("acme", name, "x".getBytes());
+        }
+        DocumentService peer = anotherNode();
+        docs.setDisabled("acme", "a.pdf", true);
+        assertTrue(peer.isDisabled("acme", "a.pdf"));
+        docs.setDisabled("acme", "b.pdf", true); // the peer has not heard of this one yet
+        assertTrue(peer.list("acme").get(1).disabled(), "the listing a manager decides by is the stored state");
+
+        peer.setDisabled("acme", "c.pdf", true);
+
+        assertEquals(List.of(true, true, true), anotherNode().list("acme").stream().map(DocumentEntry::disabled)
+                .toList());
+    }
+
+    @Test
+    void documentsWithheldAtTheSameMomentAllStayWithheld() throws Exception {
+        List<String> names = java.util.stream.IntStream.range(0, 16).mapToObj(i -> "d" + i + ".pdf").toList();
+        for (String name : names) {
+            docs.add("acme", name, "x".getBytes());
+        }
+        docs.add("acme", "old.pdf", "x".getBytes());
+        docs.setDisabled("acme", "old.pdf", true);
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(8)) {
+            List<java.util.concurrent.Future<Object>> running = new java.util.ArrayList<>();
+            for (String name : names) {
+                running.add(pool.submit(() -> {
+                    docs.setDisabled("acme", name, true);
+                    return null;
+                }));
+            }
+            running.add(pool.submit(() -> docs.delete("acme", "old.pdf")));
+            for (var one : running) {
+                one.get();
+            }
+        }
+        for (String name : names) {
+            assertTrue(anotherNode().isDisabled("acme", name), name);
+        }
+        assertFalse(anotherNode().isDisabled("acme", "old.pdf"));
+    }
+
+    @Test
+    void whileTheStateCannotBeReadNothingBecomesPublic() throws IOException {
+        docs.add("acme", "a.pdf", "x".getBytes());
+        docs.add("acme", "b.pdf", "x".getBytes());
+        docs.setDisabled("acme", "a.pdf", true);
+        java.nio.file.Files.writeString(layout.siteDir("acme").resolve("doc-state.yml"), "paths: [a.pdf\n");
+        docs.onSiteChanged(new mx.quest.runway.site.SiteChangedEvent("acme",
+                mx.quest.runway.site.SiteChangedEvent.Kind.UPDATED));
+        assertTrue(docs.isDisabled("acme", "a.pdf"));
+        assertFalse(docs.isDisabled("acme", "b.pdf"), "the last state read still holds");
+
+        DocumentService started = anotherNode(); // never read the file: which were withheld is not known
+        assertTrue(started.isDisabled("acme", "a.pdf"));
+        assertTrue(started.isDisabled("acme", "b.pdf"));
+        assertTrue(started.list("acme").stream().allMatch(DocumentEntry::disabled), "and the listing says so");
+
+        // Withholding one that already is, because nothing is known, is written down: repairing the file by hand or
+        // reading it again must not make it public.
+        assertTrue(started.setDisabled("acme", "b.pdf", true));
+        assertTrue(anotherNode().isDisabled("acme", "b.pdf"));
+        assertTrue(java.nio.file.Files.readString(layout.siteDir("acme").resolve("doc-state.yml")).contains("b.pdf"));
+
+        started.setDisabled("acme", "b.pdf", false);
+        assertFalse(anotherNode().isDisabled("acme", "b.pdf"));
+        assertTrue(anotherNode().isDisabled("acme", "a.pdf"), "offering one again leaves the others withheld");
     }
 }

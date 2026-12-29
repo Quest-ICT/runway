@@ -67,6 +67,42 @@ public final class SiteHosts {
     }
 
     /**
+     * The one spelling a host name is compared by, whoever wrote it (a request, a {@code site.yml} edited by hand, an
+     * archive, {@code runway.console.hosts}): lower case, trimmed, without a port or a final dot. {@link SiteResolver}
+     * indexes and looks hosts up by it and the claim checks compare by it, so a name that is free here cannot turn out
+     * to be another site's there. An IPv6 literal keeps its address and loses the brackets, so {@code [::1]},
+     * {@code [::1]:8443} and {@code ::1} are one host. Never fails; {@link #normalize} says whether a name is valid.
+     */
+    public static String key(String host) {
+        if (host == null) {
+            return "";
+        }
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        // An entry written as a URL ("https://ops.example.com/") is read as its host name, not as "https".
+        int scheme = h.indexOf("://");
+        if (scheme >= 0) {
+            h = h.substring(scheme + 3);
+        }
+        int slash = h.indexOf('/');
+        if (slash >= 0) {
+            h = h.substring(0, slash);
+        }
+        if (h.startsWith("[")) {
+            int close = h.indexOf(']');
+            return close > 0 ? h.substring(1, close) : h.substring(1);
+        }
+        int colon = h.indexOf(':');
+        if (colon >= 0 && h.indexOf(':', colon + 1) < 0) {
+            h = h.substring(0, colon);
+        }
+        // "example.com." is the same name as "example.com" (the root label).
+        while (h.endsWith(".") && h.length() > 1) {
+            h = h.substring(0, h.length() - 1);
+        }
+        return h;
+    }
+
+    /**
      * Rejects any of {@code hosts} that another site already answers on.
      *
      * @param sites  the site store to check against
@@ -75,9 +111,10 @@ public final class SiteHosts {
      * @throws IllegalArgumentException naming the first host and the site that owns it
      */
     public static void requireUnclaimed(SiteStore sites, String siteId, List<String> hosts) {
+        List<String> wanted = hosts.stream().map(SiteHosts::key).toList();
         for (Site other : others(sites, siteId)) {
-            for (String existing : other.hosts()) {
-                if (hosts.contains(existing.toLowerCase(Locale.ROOT).trim())) {
+            for (String existing : names(other)) {
+                if (wanted.contains(key(existing))) {
                     throw new IllegalArgumentException(
                             "host '" + existing + "' already belongs to site '" + other.id() + "'");
                 }
@@ -94,16 +131,23 @@ public final class SiteHosts {
     public static List<String> claimedElsewhere(SiteStore sites, String siteId, List<String> hosts) {
         List<String> taken = new ArrayList<>();
         for (Site other : others(sites, siteId)) {
-            for (String existing : other.hosts()) {
-                String normalized = existing.toLowerCase(Locale.ROOT).trim();
+            for (String existing : names(other)) {
+                String claimed = key(existing);
                 for (String host : hosts) {
-                    if (host.toLowerCase(Locale.ROOT).trim().equals(normalized) && !taken.contains(host)) {
+                    if (key(host).equals(claimed) && !taken.contains(host)) {
                         taken.add(host);
                     }
                 }
             }
         }
         return taken;
+    }
+
+    /** Every host name {@code site} answers on: its public hosts and its console's own. */
+    static List<String> names(Site site) {
+        List<String> names = new ArrayList<>(site.hosts());
+        SiteConsoleUrl.host(site).ifPresent(names::add);
+        return names;
     }
 
     /**

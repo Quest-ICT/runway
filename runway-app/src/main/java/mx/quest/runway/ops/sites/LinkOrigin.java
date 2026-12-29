@@ -34,11 +34,13 @@ public final class LinkOrigin {
     public static void require(OperationGuard guard, Caller caller, Site before, Site after, boolean defaultSite) {
         boolean moves = before == null
                 || !Objects.equals(SiteViews.toView(before).baseUrl(), SiteViews.toView(after).baseUrl())
+                || !Objects.equals(before.consoleUrl(), after.consoleUrl())
                 || defaultSite && !(before.hosts().equals(after.hosts())
                 && Objects.equals(before.baseUrl(), after.baseUrl()));
         if (moves && !guard.may(caller, Permissions.MANAGE_TENANCIES)) {
             throw new OperationException(Kind.FORBIDDEN, "site.link-origin", "This changes the address the site's links "
-                    + "point to (its base URL or, without one, its first host), password-reset links included, so it "
+                    + "point to (its base URL or, without one, its first host) or its console's own address, and with "
+                    + "it where password-reset links go, so it "
                     + "needs the permission MANAGE_TENANCIES too. The other hosts can be changed without it"
                     + (defaultSite ? ", except those of the default site." : "."),
                     "baseUrl", Map.of()).withConsoleMessage("op.sites.hosts.linkOrigin");

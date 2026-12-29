@@ -216,7 +216,8 @@ public class RunwayCspProperties {
      * embed hosts. Each source joins only its directive: {@code frame-src} and {@code media-src}, absent from the
      * platform policy, are emitted with what they would otherwise fall back to ({@code 'self'} plus the platform's
      * hosts for frames; {@link #defaultSrc} plus the operator's hosts for media) followed by the site's sources.
-     * {@code script-src} is never extended per site (see {@code EmbedHostService.DIRECTIVES}).
+     * {@code script-src} gets only the hosts the operator assigned to the site ({@link SiteScripts}), never one the site
+     * chose ({@code EmbedHostService.DIRECTIVES}).
      *
      * @param siteAdditions directive → sources; empty for the platform policy
      */
@@ -238,7 +239,8 @@ public class RunwayCspProperties {
         // " 'strict-dynamic'" on nonced kernel surfaces and "" elsewhere; the configured value ('self' by default)
         // + host allowlist stay AFTER it as the pre-strict-dynamic fallback.
         directive(d, "script-src",
-                NONCE_PLACEHOLDER + (strictDynamic ? STRICT_DYNAMIC_PLACEHOLDER : "") + scriptSrc, scfSuffix);
+                NONCE_PLACEHOLDER + (strictDynamic ? STRICT_DYNAMIC_PLACEHOLDER : "") + scriptSrc,
+                plus(scfSuffix, site.get("script-src")));
         directive(d, "style-src", styleSrc, plus(opSuffix, site.get("style-src")));
         directive(d, "img-src", imgSrc, plus(opSuffix, site.get("img-src")));
         directive(d, "font-src", fontSrc, plus(opSuffix, site.get("font-src")));

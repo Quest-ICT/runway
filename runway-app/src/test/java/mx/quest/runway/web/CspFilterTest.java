@@ -9,6 +9,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpServletResponseWrapper;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -226,6 +227,21 @@ class CspFilterTest {
         assertThat(res.getStatus()).isEqualTo(304);
         assertThat(nonceOf(res.getHeader(REPORT_ONLY))).isEqualTo(PAGE_NONCE);
         assertThat(res.getHeader(REPORT_ONLY)).contains("'strict-dynamic'");
+    }
+
+    /** A strict site's hosts must hold for what its scripts load too: no nonce, on the page and on its 304 alike. */
+    @Test
+    void aStrictSitesPagesNameTheirHostsAndNoNonce() throws Exception {
+        CspFilter strict = new CspFilter(new RunwayCspProperties(), List.of(), (site, scripts) ->
+                new SiteCspPolicies.SitePolicy(new RunwayCspProperties().forStrictSite().buildPolicy(List.of()), true));
+        for (int status : new int[] {200, 304}) {
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/about");
+            request.setAttribute(mx.quest.runway.site.SiteContextFilter.SITE_ID_ATTRIBUTE, "s");
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            strict.doFilter(request, res, pageChain(status));
+            assertThat(res.getHeader(ENFORCE)).as("%s", status).contains("script-src 'self'")
+                    .doesNotContain("nonce-").doesNotContain("strict-dynamic");
+        }
     }
 
     /** A 304 WITHOUT a page nonce (an asset, a console resource) still gets no CSP header — unchanged behaviour. */

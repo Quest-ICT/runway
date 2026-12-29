@@ -166,4 +166,31 @@ class PlatformSettingsStoreTest {
             Thread.currentThread().interrupt();
         }
     }
+
+    /** After another node's change the settings in force hold until the file can be read, and are never written back. */
+    @Test
+    void aFileThatCannotBeReadAfterAnotherNodesChangeLeavesTheSettingsInForce(@TempDir Path dir) throws Exception {
+        storeIn(dir).update(current -> current.withDefaultSiteId("home"));
+        java.util.concurrent.atomic.AtomicLong clock = new java.util.concurrent.atomic.AtomicLong();
+        StorageProperties props = new StorageProperties();
+        props.setExternal(dir);
+        PlatformSettingsStore peer = new PlatformSettingsStore(StorageLayout.from(props), new YamlStore(),
+                event -> { }, clock::get);
+        assertEquals("home", peer.get().defaultSite().orElseThrow());
+
+        Path file = dir.resolve("platform.yml");
+        String good = java.nio.file.Files.readString(file).replace("home", "moved");
+        java.nio.file.Files.writeString(file, "defaultSiteId: [");
+        mx.quest.runway.event.ClusterReplay.run(() -> peer.onChanged(new PlatformSettingsChangedEvent()));
+        assertEquals("home", peer.get().defaultSite().orElseThrow(), "every site goes on answering");
+        org.junit.jupiter.api.Assertions.assertThrows(java.io.UncheckedIOException.class,
+                () -> peer.update(current -> current.withPasswordStrength("HIGH")));
+        assertEquals("defaultSiteId: [", java.nio.file.Files.readString(file), "and nothing is written over it");
+
+        java.nio.file.Files.writeString(file, good);
+        clock.addAndGet(PlatformSettingsStore.RETRY_NANOS);
+        assertEquals("moved", peer.get().defaultSite().orElseThrow(), "read again a few seconds later");
+        peer.update(current -> current.withPasswordStrength("HIGH"));
+        assertEquals("moved", storeIn(dir).get().defaultSite().orElseThrow());
+    }
 }

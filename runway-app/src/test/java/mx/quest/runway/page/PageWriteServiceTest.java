@@ -243,6 +243,27 @@ class PageWriteServiceTest {
         assertEquals("already-exists", ex.code());
     }
 
+    /** The rename answers at an address of its own, so the page it leaves is no obstacle but any other one is. */
+    @Test
+    void aRenameThatCannotBeWrittenIsRefusedBeforeAnythingIsTouched() throws IOException {
+        writer.create(SITE, page("team", "/company", false), "<html/>", null);
+        writer.create(SITE, page("about", null, false), "<html>keep</html>", null);
+        PageAuthoringException taken = assertThrows(PageAuthoringException.class,
+                () -> writer.checkRename(SITE, "about", "company"));
+        assertEquals("path-collision", taken.code());
+        assertEquals("path-collision", assertThrows(PageAuthoringException.class,
+                () -> writer.rename(SITE, "about", "company")).code());
+        assertEquals("/company2", writer.checkRename(SITE, "about", "company2").path());
+        assertEquals("/company", writer.checkRename(SITE, "team", "company2").path(), "a path of its own is kept");
+
+        writer.save(SITE, page("logic", null, true), "<html/>", "<thlogic></thlogic>");
+        Files.delete(templates.resolve("_master.html"));
+        assertEquals("missing-master", assertThrows(PageAuthoringException.class,
+                () -> writer.checkRename(SITE, "logic", "logic2")).code());
+        assertTrue(pages.find(SITE, "about").isPresent());
+        assertEquals("<html>keep</html>", writer.readBody(SITE, "about").orElseThrow());
+    }
+
     @Test
     void anUnsafeMasterNameIsRejected() {
         PageAuthoringException ex = assertThrows(PageAuthoringException.class, () -> writer.save(SITE,

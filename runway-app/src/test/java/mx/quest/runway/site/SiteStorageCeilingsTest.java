@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import mx.quest.runway.document.DocumentService;
 import mx.quest.runway.platform.PlatformSettingsStore;
+import mx.quest.runway.storage.IncomingFile;
 import mx.quest.runway.storage.SiteFileStore;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
@@ -59,7 +60,7 @@ class SiteStorageCeilingsTest {
         assertEquals(SiteStorageCeilings.Source.DEFAULT, ceilings.of("acme").source());
         StaticFilesService service = statics(ceilings);
         for (int i = 0; i < 5; i++) {
-            service.upload("acme", "", "f" + i + ".js", bytes(1000), false);
+            service.upload("acme", "", "f" + i + ".js", IncomingFile.of(bytes(1000)), false);
         }
         assertEquals(5000, ceilings.usedBytes("acme"));
     }
@@ -67,12 +68,12 @@ class SiteStorageCeilingsTest {
     @Test
     void anUploadThatWouldGoOverTheCeilingIsRefusedAndNothingIsWritten() throws Exception {
         StaticFilesService service = statics(ceilings(100));
-        service.upload("acme", "", "a.js", bytes(60), false);
+        service.upload("acme", "", "a.js", IncomingFile.of(bytes(60)), false);
         StaticFilesService.Refused refused = assertThrows(StaticFilesService.Refused.class,
-                () -> service.upload("acme", "", "b.js", bytes(41), false));
+                () -> service.upload("acme", "", "b.js", IncomingFile.of(bytes(41)), false));
         assertEquals("overCeiling", refused.code());
         assertFalse(files.exists("acme", "static/b.js"), "a refused upload leaves no file behind");
-        service.upload("acme", "", "c.js", bytes(40), false); // exactly at the ceiling is allowed
+        service.upload("acme", "", "c.js", IncomingFile.of(bytes(40)), false); // exactly at the ceiling is allowed
         assertEquals(100, ceilings(100).usedBytes("acme"));
     }
 
@@ -80,27 +81,27 @@ class SiteStorageCeilingsTest {
     void aReplacementCountsOnlyWhatItAdds() throws Exception {
         SiteStorageCeilings ceilings = ceilings(100);
         StaticFilesService service = statics(ceilings);
-        service.upload("acme", "", "a.js", bytes(100), false);
-        service.upload("acme", "", "a.js", bytes(100), true); // at the ceiling, replaced by the same size
-        service.upload("acme", "", "a.js", bytes(30), true);
+        service.upload("acme", "", "a.js", IncomingFile.of(bytes(100)), false);
+        service.upload("acme", "", "a.js", IncomingFile.of(bytes(100)), true); // at the ceiling, replaced by the same size
+        service.upload("acme", "", "a.js", IncomingFile.of(bytes(30)), true);
         assertEquals(30, ceilings.usedBytes("acme"));
-        assertThrows(StaticFilesService.Refused.class, () -> service.upload("acme", "", "a.js", bytes(101), true),
+        assertThrows(StaticFilesService.Refused.class, () -> service.upload("acme", "", "a.js", IncomingFile.of(bytes(101)), true),
                 "a replacement that grows the folder past the ceiling is still refused");
     }
 
     @Test
     void aSiteOverItsCeilingKeepsEverythingCanDeleteAndCanShrinkAFile() throws Exception {
         StaticFilesService service = statics(ceilings(0));
-        service.upload("acme", "", "big.js", bytes(500), false);
-        service.upload("acme", "", "other.js", bytes(300), false);
+        service.upload("acme", "", "big.js", IncomingFile.of(bytes(500)), false);
+        service.upload("acme", "", "other.js", IncomingFile.of(bytes(300)), false);
         platform.update(current -> current.withSiteStorageCeiling("acme", 100L)); // the operator lowers it
         SiteStorageCeilings ceilings = ceilings(0);
         StaticFilesService limited = statics(ceilings);
 
         assertEquals(800, ceilings.usedBytes("acme"), "nothing is deleted or hidden by a lower ceiling");
         assertTrue(files.exists("acme", "static/big.js"));
-        assertThrows(StaticFilesService.Refused.class, () -> limited.upload("acme", "", "new.js", bytes(1), false));
-        limited.upload("acme", "", "big.js", bytes(200), true); // shrinking a file is always allowed
+        assertThrows(StaticFilesService.Refused.class, () -> limited.upload("acme", "", "new.js", IncomingFile.of(bytes(1)), false));
+        limited.upload("acme", "", "big.js", IncomingFile.of(bytes(200)), true); // shrinking a file is always allowed
         assertTrue(limited.delete("acme", "other.js"), "a site over its ceiling can still delete");
         ceilings.changed("acme");
         assertEquals(200, ceilings.usedBytes("acme"));
@@ -112,12 +113,12 @@ class SiteStorageCeilingsTest {
         SiteStorageCeilings ceilings = ceilings(10);
         assertEquals(SiteStorageCeilings.Source.SITE, ceilings.of("acme").source());
         assertFalse(ceilings.of("acme").limited());
-        statics(ceilings).upload("acme", "", "a.js", bytes(50), false);
+        statics(ceilings).upload("acme", "", "a.js", IncomingFile.of(bytes(50)), false);
 
         platform.update(current -> current.withSiteStorageCeiling("acme", 60L));
         assertEquals(60, ceilings.of("acme").bytes(), "read live from platform.yml: no restart");
         assertThrows(StaticFilesService.Refused.class,
-                () -> statics(ceilings).upload("acme", "", "b.js", bytes(11), false));
+                () -> statics(ceilings).upload("acme", "", "b.js", IncomingFile.of(bytes(11)), false));
         assertEquals(10, ceilings.of("other").bytes(), "a site without its own value has the platform default");
     }
 
@@ -127,7 +128,7 @@ class SiteStorageCeilingsTest {
         DocumentService documents = new DocumentService(files, layout, new YamlStore(), ceilings);
         documents.add("acme", "report.pdf", bytes(70));
         assertThrows(StaticFilesService.Refused.class,
-                () -> statics(ceilings).upload("acme", "", "a.js", bytes(31), false),
+                () -> statics(ceilings).upload("acme", "", "a.js", IncomingFile.of(bytes(31)), false),
                 "a document takes space in static/ like any file");
         assertThrows(SiteStorageCeilings.OverCeiling.class, () -> documents.add("acme", "more.pdf", bytes(31)));
         assertFalse(files.exists("acme", "static/doc/more.pdf"));
@@ -140,7 +141,7 @@ class SiteStorageCeilingsTest {
     void theScreenFigureFollowsWritesDeletesAndSiteChanges() throws Exception {
         SiteStorageCeilings ceilings = ceilings(0);
         assertEquals(0, ceilings.usedBytes("acme"));
-        statics(ceilings).upload("acme", "", "a.js", bytes(10), false);
+        statics(ceilings).upload("acme", "", "a.js", IncomingFile.of(bytes(10)), false);
         assertEquals(10, ceilings.usedBytes("acme"), "a write drops the cached figure");
         Files.write(layout.siteDir("acme").resolve("static/by-hand.js"), bytes(5)); // copied onto the server
         assertEquals(10, ceilings.usedBytes("acme"), "cached until a change is known (or the TTL)");

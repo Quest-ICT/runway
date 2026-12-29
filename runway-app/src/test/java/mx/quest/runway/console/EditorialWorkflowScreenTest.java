@@ -114,7 +114,7 @@ class EditorialWorkflowScreenTest {
 
         templates = layout.siteDir("acme").resolve("templates");
         Files.createDirectories(templates);
-        for (String slug : List.of("rev1", "rev2", "rev3", "rev4", "rev5", "enf2", "enf3")) {
+        for (String slug : List.of("rev1", "rev2", "rev3", "rev4", "rev5", "rev6", "enf2", "enf3")) {
             page(templates, slug, false, "Title " + slug, "LIVE_" + slug, "");
         }
         page(templates, "draft1", true, "Title draft1", "DRAFT_draft1", "");
@@ -189,6 +189,7 @@ class EditorialWorkflowScreenTest {
             throws Exception {
         return mvc.perform(post("/__admin/pages/" + slug).session(session).with(csrf())
                 .param("html", html(marker, extra)).param("path", "/" + slug)
+                .param("fingerprint", writer.pending().fingerprint("acme", slug)) // the editor was opened just now
                 .param("template", "_master").param("title[en]", title));
     }
 
@@ -253,8 +254,22 @@ class EditorialWorkflowScreenTest {
         assertEquals("Title rev1 v2", pages.find("acme", "rev1").orElseThrow().title().get("en"));
         assertFalse(writer.pending().exists("acme", "rev1"));
         mvc.perform(get("/rev1")).andExpect(content().string(Matchers.containsString("PROPOSED_rev1")));
-        verify(siteLog).audit(eq("acme"), eq("editor"), eq("page.revision.submitted"), eq("rev1"));
-        verify(siteLog).audit(eq("acme"), eq("reviewer"), eq("page.review.approved"), eq("rev1"));
+        verify(siteLog).auditNow(eq("acme"), eq("editor"), eq("page.revision.submitted"), eq("rev1"));
+        verify(siteLog).auditNow(eq("acme"), eq("reviewer"), eq("page.review.approved"), eq("rev1"));
+    }
+
+    @Test
+    void anApprovedChangeOfAPageThatWasUnpublishedIsNotAnnouncedAsPublished() throws Exception {
+        MockHttpSession editor = login("editor");
+        save(editor, "rev6", "Title rev6", "PROPOSED_rev6", "").andExpect(status().is3xxRedirection());
+        mvc.perform(post("/__admin/pages/rev6/disable").session(editor).with(csrf()))
+                .andExpect(status().is3xxRedirection());
+        MockHttpSession reviewer = login("reviewer");
+        mvc.perform(post("/__admin/review/rev6/approve").session(reviewer).with(csrf())
+                        .param("fingerprint", fingerprintOn(reviewer, "rev6")))
+                .andExpect(flash().attribute("flash", Matchers.containsString("The page is unpublished")));
+        assertTrue(body("rev6").contains("PROPOSED_rev6"));
+        mvc.perform(get("/rev6")).andExpect(status().isNotFound());
     }
 
     @Test
@@ -343,6 +358,28 @@ class EditorialWorkflowScreenTest {
         assertFalse(writer.pending().exists("acme", "rev4"));
     }
 
+    /** Told that someone else saved, the approver saves again: that replaces the other version, a pending one too. */
+    @Test
+    void anApproversSecondSaveReplacesARevisionMadeMeanwhile() throws Exception {
+        MockHttpSession approver = login("approver");
+        String opened = writer.pending().fingerprint("acme", "rev4");
+        save(login("editor"), "rev4", "Title rev4", "THEIRS_rev4", "").andExpect(status().is3xxRedirection());
+        assertTrue(writer.pending().hasRevision("acme", "rev4"));
+        String again = mvc.perform(post("/__admin/pages/rev4").session(approver).with(csrf())
+                        .param("html", html("MINE_rev4", "")).param("path", "/rev4").param("fingerprint", opened)
+                        .param("revisionKey", "").param("template", "_master").param("title[en]", "Title rev4"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        org.jsoup.nodes.Document shown = org.jsoup.Jsoup.parse(again);
+        mvc.perform(post("/__admin/pages/rev4").session(approver).with(csrf())
+                        .param("html", html("MINE_rev4", "")).param("path", "/rev4")
+                        .param("fingerprint", shown.select("[name=fingerprint]").attr("value"))
+                        .param("revisionKey", shown.select("[name=revisionKey]").attr("value"))
+                        .param("template", "_master").param("title[en]", "Title rev4"))
+                .andExpect(status().is3xxRedirection());
+        assertTrue(body("rev4").contains("MINE_rev4"));
+        assertFalse(writer.pending().exists("acme", "rev4"), "nothing is left to approve over it");
+    }
+
     // --- enforced -----------------------------------------------------------------------------------------
 
     @Test
@@ -353,7 +390,7 @@ class EditorialWorkflowScreenTest {
                 .andExpect(status().is3xxRedirection())
                 .andExpect(flash().attribute("error", Matchers.containsString("no alt attribute")));
         assertTrue(pages.find("acme", "enf1").orElseThrow().draft());
-        verify(siteLog).audit(eq("acme"), eq("editor"), eq("page.quality.blocked"), eq("enf1 publish: img.alt-missing"));
+        verify(siteLog).auditNow(eq("acme"), eq("editor"), eq("page.quality.blocked"), eq("enf1 publish: img.alt-missing"));
         // On an enforced (not reviewed) site DISABLE_PAGES still publishes a clean page.
         save(editor, "enf1", "Title enf1", "FIXED_enf1", "<img src=\"x.png\" alt=\"\">")
                 .andExpect(status().is3xxRedirection());
@@ -395,7 +432,7 @@ class EditorialWorkflowScreenTest {
                         .param("defaultLocale", "en").param("locale", "en").param("editorial", "reviewed"))
                 .andExpect(status().is3xxRedirection());
         assertEquals(EditorialLevel.REVIEWED, siteStore.find("acme").orElseThrow().editorial());
-        verify(siteLog).audit(eq("acme"), eq("admin"), eq("site-config.changed"), eq("editorial=reviewed"));
+        verify(siteLog).auditNow(eq("acme"), eq("admin"), eq("site-config.changed"), eq("editorial=reviewed"));
 
         MockHttpSession configurer = login("configurer");
         mvc.perform(get("/__admin/config").session(configurer)).andExpect(status().isOk())

@@ -1,9 +1,11 @@
 package mx.quest.runway.api;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 import mx.quest.runway.ops.Patch;
 import org.springframework.http.HttpStatus;
 import tools.jackson.databind.JsonNode;
@@ -16,6 +18,8 @@ import tools.jackson.databind.JsonNode;
 public final class JsonPatch {
 
     private final JsonNode body;
+    /** The fields {@link #notNull} named, so a refusal of a wrong type does not offer {@code null}. */
+    private final Set<String> notNull = new java.util.HashSet<>();
 
     private JsonPatch(JsonNode body) {
         this.body = body;
@@ -35,16 +39,41 @@ public final class JsonPatch {
         Set<String> known = Set.of(allowed);
         for (String name : body.propertyNames()) {
             if (!known.contains(name)) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "request.unknown-field", "This call does not take '"
-                        + name + "'. It takes " + String.join(", ", allowed) + ".", name, Map.of());
+                throw new ApiException(HttpStatus.BAD_REQUEST, "request.unknown-field",
+                        unknownField(name, List.of(allowed)), name, Map.of());
             }
         }
         return new JsonPatch(body);
     }
 
+    /** The sentence for a field a call does not take. */
+    static String unknownField(String name, Collection<?> allowed) {
+        return "This call does not take '" + name + "'. It takes "
+                + allowed.stream().map(String::valueOf).collect(Collectors.joining(", ")) + ".";
+    }
+
     /** {@link #of(JsonNode, String...)} over a bound body. */
     public static JsonPatch of(PatchBody body, String... allowed) {
         return of(body == null ? null : body.node(), allowed);
+    }
+
+    /**
+     * Refuses {@code null} for {@code names}: fields where it has no meaning of its own. A client that writes every field
+     * it knows sends {@code null} for those it did not set; taking that as a value would switch something off, or empty
+     * it, unasked. A field whose {@code null} does mean something is left out here and says so in its description.
+     *
+     * @return this body
+     * @throws ApiException {@code 400 request.invalid-field} naming the field
+     */
+    public JsonPatch notNull(String... names) {
+        for (String name : names) {
+            notNull.add(name);
+            if (body.has(name) && body.get(name).isNull()) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + name + "' cannot be null. "
+                        + "Leave the field out to keep what is there.", name, Map.of());
+            }
+        }
+        return this;
     }
 
     /** A string field: absent keeps, {@code null} or a string sets. */
@@ -82,6 +111,55 @@ public final class JsonPatch {
             out.add(item.asString());
         }
         return Patch.of(List.copyOf(out));
+    }
+
+    /**
+     * An object of names to strings: absent keeps, {@code null} or an object sets. A name's value may be {@code null},
+     * whose meaning (remove that name) is the operation's.
+     */
+    public Patch<java.util.Map<String, String>> textMap(String name) {
+        if (!body.has(name)) {
+            return Patch.keep();
+        }
+        JsonNode node = body.get(name);
+        if (node.isNull()) {
+            return Patch.of(null);
+        }
+        if (!node.isObject()) {
+            throw invalid(name, "an object of strings");
+        }
+        java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
+        for (String key : node.propertyNames()) {
+            JsonNode value = node.get(key);
+            if (!value.isNull() && !value.isString()) {
+                throw invalid(name + "." + key, "a string");
+            }
+            out.put(key, value.isNull() ? null : value.asString());
+        }
+        return Patch.of(java.util.Collections.unmodifiableMap(out));
+    }
+
+    /** An object of names to such objects ({@link #textMap}), none of them {@code null}: absent keeps. */
+    public Patch<java.util.Map<String, java.util.Map<String, String>>> textMaps(String name) {
+        if (!body.has(name)) {
+            return Patch.keep();
+        }
+        JsonNode node = body.get(name);
+        if (!node.isObject()) {
+            notNull.add(name);
+            throw invalid(name, "an object of objects of strings");
+        }
+        JsonPatch inner = new JsonPatch(node);
+        java.util.Map<String, java.util.Map<String, String>> out = new java.util.LinkedHashMap<>();
+        for (String key : node.propertyNames()) {
+            java.util.Map<String, String> value = inner.textMap(key).value();
+            if (value == null) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + name + "." + key
+                        + "' must be an object of strings.", name + "." + key, Map.of());
+            }
+            out.put(key, value);
+        }
+        return Patch.of(java.util.Collections.unmodifiableMap(out));
     }
 
     /** A whole number: absent keeps, {@code null} or an integer sets. */
@@ -204,8 +282,8 @@ public final class JsonPatch {
         return List.copyOf(body.propertyNames());
     }
 
-    private static ApiException invalid(String name, String expected) {
+    private ApiException invalid(String name, String expected) {
         return new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + name + "' must be " + expected
-                + " or null.", name, Map.of());
+                + (notNull.contains(name) ? "." : " or null."), name, Map.of());
     }
 }

@@ -136,6 +136,10 @@ class ApiAppUsersEndToEndTest {
         assertThat(again.statusCode()).isEqualTo(409);
         assertThat(again.body()).contains("user.username-taken");
 
+        HttpResponse<String> likeAToken = post(issued.token(), USERS, newUser("API:7Hq2mXv9Rk4p", "SYSTEMOPERATOR"));
+        assertThat(likeAToken.statusCode()).as("the audit log writes tokens that way").isEqualTo(400);
+        assertThat(likeAToken.body()).contains("user.invalid-username");
+
         HttpResponse<String> superadmin = post(issued.token(), USERS, newUser("second-root", "SYSTEMSUPERADMIN"));
         assertThat(superadmin.statusCode()).isEqualTo(400);
         assertThat(superadmin.body()).contains("user.invalid-tier");

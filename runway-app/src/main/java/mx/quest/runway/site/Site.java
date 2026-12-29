@@ -29,11 +29,13 @@ import mx.quest.runway.storage.PathSafety;
  *                      did before the level existed)
  * @param searchEngines whether search engines are asked to index the site ({@code null} normalized to
  *                      {@link SearchEngines#VISIBLE}, so a {@code site.yml} without the key is indexed as before)
+ * @param consoleUrl    the origin the site's own console answers on, apart from its public hosts, or {@code null} for
+ *                      the console on the public hosts ({@link SiteConsoleUrl})
  */
 public record Site(String id, String name, List<String> hosts, Locale defaultLocale,
                    List<Locale> locales, String baseUrl, SiteStatus status,
                    boolean maintenance, String maintenanceMessage, EditorialLevel editorial,
-                   SearchEngines searchEngines) {
+                   SearchEngines searchEngines, String consoleUrl) {
 
     public Site {
         PathSafety.requireSafeId(id);
@@ -45,6 +47,19 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
         maintenanceMessage = normalizeMessage(maintenance, maintenanceMessage);
         editorial = (editorial == null) ? EditorialLevel.ADVISORY : editorial;
         searchEngines = (searchEngines == null) ? SearchEngines.VISIBLE : searchEngines;
+        consoleUrl = (consoleUrl == null || consoleUrl.isBlank()) ? null : consoleUrl.strip();
+    }
+
+    /**
+     * The eleven-arg form from before the console address: a site whose console answers on its public hosts. A copy of
+     * an existing site must use the {@code with…} methods instead, which carry the address.
+     */
+    public Site(String id, String name, List<String> hosts, Locale defaultLocale,
+                List<Locale> locales, String baseUrl, SiteStatus status,
+                boolean maintenance, String maintenanceMessage, EditorialLevel editorial,
+                SearchEngines searchEngines) {
+        this(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage, editorial,
+                searchEngines, null);
     }
 
     /**
@@ -130,13 +145,13 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
     /** This site with a new {@link #status} (maintenance state preserved). */
     public Site withStatus(SiteStatus newStatus) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, newStatus, maintenance, maintenanceMessage,
-                editorial, searchEngines);
+                editorial, searchEngines, consoleUrl);
     }
 
     /** This site with maintenance mode toggled and an optional visitor-facing message. */
     public Site withMaintenance(boolean on, String message) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, on, message, editorial,
-                searchEngines);
+                searchEngines, consoleUrl);
     }
 
     /**
@@ -154,7 +169,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withConfig(String newName, Locale newDefaultLocale, List<Locale> newLocales) {
         return new Site(id, newName, hosts, newDefaultLocale, newLocales, baseUrl, status, maintenance,
-                maintenanceMessage, editorial, searchEngines);
+                maintenanceMessage, editorial, searchEngines, consoleUrl);
     }
 
     /**
@@ -169,7 +184,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withHosts(List<String> newHosts) {
         return new Site(id, name, newHosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
-                editorial, searchEngines);
+                editorial, searchEngines, consoleUrl);
     }
 
     /**
@@ -178,7 +193,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withBaseUrl(String newBaseUrl) {
         return new Site(id, name, hosts, defaultLocale, locales, newBaseUrl, status, maintenance, maintenanceMessage,
-                editorial, searchEngines);
+                editorial, searchEngines, consoleUrl);
     }
 
     /**
@@ -190,7 +205,7 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withEditorial(EditorialLevel level) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
-                level, searchEngines);
+                level, searchEngines, consoleUrl);
     }
 
     /**
@@ -203,7 +218,25 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
      */
     public Site withSearchEngines(SearchEngines value) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
-                editorial, value);
+                editorial, value, consoleUrl);
+    }
+
+    /**
+     * This site with a new {@link #consoleUrl} ({@code null}: the console answers on the public hosts) — every other
+     * field preserved. An app-realm concern like {@link #hosts}; the caller validates it ({@link SiteConsoleUrl}).
+     */
+    public Site withConsoleUrl(String newConsoleUrl) {
+        return new Site(id, name, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
+                editorial, searchEngines, newConsoleUrl);
+    }
+
+    /**
+     * Whether the console has an address of its own, so it must not answer on the public hosts. True for an address
+     * that cannot be read too (a hand edit): the console then answers nowhere until it is corrected, rather than back
+     * on the pages it was moved away from.
+     */
+    public boolean separateConsole() {
+        return consoleUrl != null;
     }
 
     /** Whether the site is hidden from search engines. */

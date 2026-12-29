@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.util.WebUtils;
+import tools.jackson.databind.exc.UnrecognizedPropertyException;
 
 /**
  * Turns every exception an admin API handler lets out into a {@linkplain ApiProblem problem document}. Scoped to
@@ -56,11 +57,16 @@ public class ApiExceptionAdvice {
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
-    public ResponseEntity<ApiProblem> unreadable(HttpServletRequest request) {
+    public ResponseEntity<ApiProblem> unreadable(HttpMessageNotReadableException e, HttpServletRequest request) {
         // A chunked body cut off at runway.api.max-json-bytes surfaces here, through the JSON reader.
         BoundedBodyRequest bounded = WebUtils.getNativeRequest(request, BoundedBodyRequest.class);
         if (bounded != null && bounded.exceeded()) {
             return respond(ApiBodyLimitFilter.tooLarge(RequestPaths.normalized(request), bounded.cap()));
+        }
+        if (e.getCause() instanceof UnrecognizedPropertyException unknown) { // only for a StrictBody
+            String name = unknown.getPropertyName();
+            return respond(field(HttpStatus.BAD_REQUEST, "request.unknown-field", JsonPatch.unknownField(name,
+                    unknown.getKnownPropertyIds()), name, request));
         }
         return respond(ApiProblem.of(HttpStatus.BAD_REQUEST, "request.malformed-body",
                 "The request body is not valid JSON for this operation. Send a JSON object as the operation's "

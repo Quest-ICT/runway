@@ -17,7 +17,7 @@ import java.util.stream.Stream;
 import mx.quest.runway.storage.FileStamp;
 
 /**
- * The page-validator fold of a site's <b>chrome templates</b>: every template in {@code sites/<id>/templates/} that is
+ * The fold of a site's <b>chrome templates</b>, for the page validator and for the text search keeps of a page: every template in {@code sites/<id>/templates/} that is
  * not a page — the masters, the fragments the Fragments screen manages ({@code _nav}, {@code _head}, …), any other
  * partial, the error pages — folded by content into one token per site.
  *
@@ -45,7 +45,7 @@ import mx.quest.runway.storage.FileStamp;
  * {@code templates/} skips them. Only {@code .html} and {@code .th.xml} files are folded; sub-folders
  * ({@code .pending/}) are not entered. Thread-safe.
  */
-final class ChromeTemplateFold {
+public final class ChromeTemplateFold {
 
     private static final String HTML = ".html";
     private static final String THXML = ".th.xml";
@@ -70,7 +70,7 @@ final class ChromeTemplateFold {
      * @throws UncheckedIOException when the folder exists but cannot be listed or a chrome file cannot be read (the
      *                              page then fails like any other unreadable validator input)
      */
-    String token(Path templates) {
+    public String token(Path templates) {
         Snapshot cached = snapshots.getIfPresent(templates);
         if (cached != null && cached.isCurrent()) {
             return cached.token();

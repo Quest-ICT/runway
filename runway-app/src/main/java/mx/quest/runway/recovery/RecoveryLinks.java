@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteConsoleUrl;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.site.SiteViews;
 import mx.quest.runway.web.ConsoleHostFilter;
@@ -87,9 +88,13 @@ public class RecoveryLinks {
 
     /**
      * The origin of a site-realm reset link for {@code site}, or empty when the site has no address for one: no host
-     * name, or no base URL and a loopback first host.
+     * name, or no base URL and a loopback first host. A site whose console has an address of its own gets its links
+     * there, the only place its reset page answers; none when that address cannot be read.
      */
     public Optional<String> siteBase(Site site) {
+        if (site.separateConsole()) {
+            return SiteConsoleUrl.host(site).map(readable -> SiteConsoleUrl.normalize(site.consoleUrl()));
+        }
         boolean configured = site.baseUrl() != null && !site.baseUrl().isBlank();
         if (!configured && (site.hosts().isEmpty() || isLoopback(site.hosts().get(0)))) {
             return Optional.empty();

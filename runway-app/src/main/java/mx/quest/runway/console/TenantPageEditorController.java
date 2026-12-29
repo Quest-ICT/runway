@@ -4,31 +4,28 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Pattern;
 import mx.quest.runway.authz.AuthzExpressions;
 import mx.quest.runway.editorial.EditorialService;
 import mx.quest.runway.editorial.PageStatus;
+import mx.quest.runway.ops.Caller;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.pages.PageBlockedException;
+import mx.quest.runway.ops.pages.PageOperations;
 import mx.quest.runway.page.Page;
-import mx.quest.runway.page.PageAuthoringException;
 import mx.quest.runway.page.PageStore;
-import mx.quest.runway.page.PageWriteService;
-import mx.quest.runway.page.PendingRevisionStore;
+import mx.quest.runway.quality.PathAdvisories;
 import mx.quest.runway.quality.QualityGate;
-import mx.quest.runway.quality.PageQualityService;
 import mx.quest.runway.quality.QualityReport;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteParamsService;
 import mx.quest.runway.site.SiteResolver;
-import mx.quest.runway.site.SiteViews;
 import mx.quest.runway.spi.model.Finding;
-import mx.quest.runway.web.DraftRenderer;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -42,7 +39,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 /**
  * The tenant page <b>editor</b> ({@code /__admin/pages/{slug}/edit}) — the authoring surface over the
  * read-only Pages list. It edits a page's body ({@code <slug>.html}), decoupled logic ({@code
- * <slug>.th.xml}) and metadata through {@link PageWriteService}, embeds the live preview, and shows the
+ * <slug>.th.xml}) and metadata through {@link PageOperations}, embeds the live preview, and shows the
  * advisory quality panel (recomputed on every load by rendering the draft server-side).
  *
  * <p>Gated by {@code @authz.may('EDIT_PAGES')} — a grantable tenant permission, so any granted user (not
@@ -57,40 +54,34 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * On a reviewed site, an editor without {@code APPROVE_PAGES} who saves a published page creates a pending
  * revision; while one exists, the editor opens the <em>revision</em> (not the live files) with a banner saying so,
  * and its preview and quality panel show the revision too.
+ *
+ * <p><b>Two authors.</b> The editor posts the fingerprint of the content it was opened on. A save is refused when the
+ * page, or its pending revision, has changed since: the author sees their own text again with a message, and decides.
  */
 @Controller
 public class TenantPageEditorController {
 
-    private static final Logger log = LoggerFactory.getLogger(TenantPageEditorController.class);
-
     private final SiteResolver siteResolver;
     private final PageStore pages;
-    private final PageWriteService writer;
-    private final DraftRenderer draftRenderer;
-    private final PageQualityService quality;
-    private final mx.quest.runway.content.PathOwnership pathOwnership;
+    private final PageOperations operations;
+    private final PathAdvisories pathAdvisories;
     private final MessageSource messages;
     private final SiteParamsService siteParams;
     private final EditorialService editorial;
-    private final QualityGate gate;
     private final AuthzExpressions authz;
 
-    public TenantPageEditorController(SiteResolver siteResolver, PageStore pages, PageWriteService writer,
-                                      DraftRenderer draftRenderer, PageQualityService quality,
-                                      mx.quest.runway.content.PathOwnership pathOwnership,
+    public TenantPageEditorController(SiteResolver siteResolver, PageStore pages, PageOperations operations,
+                                      PathAdvisories pathAdvisories,
                                       @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                       SiteParamsService siteParams, EditorialService editorial,
-                                      QualityGate gate, AuthzExpressions authz) {
+                                      AuthzExpressions authz) {
         this.siteParams = siteParams;
         this.editorial = editorial;
-        this.gate = gate;
         this.authz = authz;
         this.siteResolver = siteResolver;
         this.pages = pages;
-        this.writer = writer;
-        this.draftRenderer = draftRenderer;
-        this.quality = quality;
-        this.pathOwnership = pathOwnership;
+        this.operations = operations;
+        this.pathAdvisories = pathAdvisories;
         this.messages = messages;
     }
 
@@ -125,24 +116,22 @@ public class TenantPageEditorController {
 
     @GetMapping("/__admin/pages/{slug}/edit")
     @PreAuthorize("@authz.may('EDIT_PAGES')")
-    public String edit(@PathVariable String slug, Model model) {
+    public String edit(@PathVariable String slug, Model model, Authentication authentication) {
         Site site = boundTenancy();
-        Page live = pages.find(site.id(), slug)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no such page"));
         // While a pending revision exists the editor works on IT, never on the live files: those stay untouched
         // until an approver acts, and an editor reopening the page must see their own unpublished changes.
-        java.util.Optional<PendingRevisionStore.Revision> revision = writer.pending().revision(site.id(), slug);
-        if (revision.isPresent()) {
-            PendingRevisionStore.Revision rev = revision.get();
-            Page page = rev.page().withDraft(live.draft());
-            populate(model, site, live, page, rev.html(), rev.thxml() == null ? "" : rev.thxml(),
-                    candidateFindings(site, page, rev.html(), rev.thxml()),
-                    writer.pending().fingerprint(site.id(), slug));
-        } else {
-            String body = writer.readBody(site.id(), slug).orElse("");
-            populate(model, site, live, live, body, writer.readLogic(site.id(), slug).orElse(""),
-                    inspect(site, live, live.primaryLocale(site.defaultLocale())), "");
+        PageOperations.Reading reading;
+        try {
+            reading = operations.open(ConsoleCallers.person(authentication, site.id()), site.id(), slug);
+        } catch (OperationException ex) {
+            throw new ResponseStatusException(HttpStatus.valueOf(ex.kind().status()), "no such page");
         }
+        Page page = reading.content().page();
+        List<FindingView> findings = new ArrayList<>(localize(operations.inspect(site, reading).findings()));
+        findings.addAll(pathAdvisories(site, page));
+        populate(model, site, reading.live(), page, reading.content().html(),
+                reading.content().thxml() == null ? "" : reading.content().thxml(), findings,
+                reading.content().revision() ? reading.fingerprint() : "", reading.fingerprint());
         return "operator/op-layout";
     }
 
@@ -153,9 +142,11 @@ public class TenantPageEditorController {
      * @param live        the live page record (its status drives the badges and actions)
      * @param revisionKey the fingerprint of the pending revision being edited, or {@code ""} when editing the live
      *                    page — posted back on save so a direct save drops exactly the revision it absorbed
+     * @param fingerprint the fingerprint of the content the author has seen — posted back on save, which is refused
+     *                    when the page is no longer that content
      */
     private void populate(Model model, Site site, Page live, Page page, String body, String logic,
-                          List<FindingView> findings, String revisionKey) {
+                          List<FindingView> findings, String revisionKey, String fingerprint) {
         String slug = live.slug();
         model.addAttribute("page", page);
         // The publication date renders into an <input type="date">, which only accepts yyyy-MM-dd — an Instant's
@@ -171,7 +162,9 @@ public class TenantPageEditorController {
         model.addAttribute("descMap", page.description());
         model.addAttribute("localizedPathMap", page.localizedPaths());
         model.addAttribute("siteLocales", site.locales());
-        model.addAttribute("pageLocaleCodes", page.locales().stream().map(Locale::getLanguage).toList());
+        // Each box posts the language as the site has it (es-MX), which is what the page is compared with when served.
+        model.addAttribute("pageLocaleCodes", page.locales().isEmpty() ? List.of() : site.locales().stream()
+                .filter(l -> page.hasLocale(l, site.defaultLocale())).map(Locale::toLanguageTag).toList());
         // The page's own template parameters, as an ordered row list the editor iterates into key/value inputs
         // (a trailing blank row in the template lets the author add one), each carrying the site-level value it
         // overrides. Site parameters are edited on the Site config screen (/__admin/config); the ones this page
@@ -200,6 +193,7 @@ public class TenantPageEditorController {
         model.addAttribute("reviewReturnedAt", when(status.review() == null ? null : status.review().returnedAt()));
         model.addAttribute("editorialLevel", site.editorial().key());
         model.addAttribute("revisionKey", revisionKey);
+        model.addAttribute("fingerprint", fingerprint);
         model.addAttribute("editingRevision", onRevision);
         model.addAttribute("savesAsRevision", !editorial.publishesDirectly(site, live, mayApprove));
         model.addAttribute("canPublish", live.draft() && editorial.mayPublish(site, mayApprove)
@@ -218,43 +212,55 @@ public class TenantPageEditorController {
     @PreAuthorize("@authz.may('EDIT_PAGES')")
     public String save(@PathVariable String slug, @ModelAttribute PageForm form,
                        @RequestParam(name = "revisionKey", required = false) String revisionKey,
-                       Model model, RedirectAttributes redirect) {
+                       @RequestParam(name = "fingerprint", required = false) String fingerprint,
+                       Model model, Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
         Page existing = pages.find(site.id(), slug)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "no such page"));
         // A save keeps the current draft/published state — changing visibility is DISABLE_PAGES, not this.
         Page candidate = form.toPage(slug, existing.draft());
+        Caller.Person caller = ConsoleCallers.person(authentication, site.id());
         try {
-            EditorialService.SaveResult result = editorial.save(site, candidate, form.getHtml(), form.getThxml(),
-                    authz.may("APPROVE_PAGES"), revisionKey);
-            switch (result.outcome()) {
-                case BLOCKED -> {
-                    // Re-show the editor with exactly what the author typed (a redirect would reload the stored
-                    // page and lose the edit) and the findings that blocked it.
-                    model.addAttribute("blocked", localize(result.blocking()));
-                    String thxml = form.getThxml() == null ? "" : form.getThxml();
-                    populate(model, site, existing, candidate, form.getHtml(), thxml,
-                            candidateFindings(site, candidate, form.getHtml(), form.getThxml()),
-                            revisionKey == null ? "" : revisionKey);
-                    model.addAttribute("error", messages.getMessage("op.review.blocked.save", null,
-                            "Not saved: the page has quality errors.", LocaleContextHolder.getLocale()));
-                    return "operator/op-layout";
-                }
-                case SAVED_AS_REVISION -> redirect.addFlashAttribute("flash", messages.getMessage(
-                        "op.review.savedAsRevision", null,
-                        "Saved as a pending revision. The live page is unchanged until it is approved.",
-                        LocaleContextHolder.getLocale()));
-                default -> redirect.addFlashAttribute("flash", messages.getMessage("op.pages.edit.saved", null,
-                        "Saved.", LocaleContextHolder.getLocale()));
+            EditorialService.Outcome outcome = operations.save(caller, site.id(), candidate, form.getHtml(),
+                    form.getThxml(), revisionKey, fingerprint);
+            redirect.addFlashAttribute("flash", outcome == EditorialService.Outcome.SAVED_AS_REVISION
+                    ? messages.getMessage("op.review.savedAsRevision", null,
+                            "Saved as a pending revision. The live page is unchanged until it is approved.",
+                            LocaleContextHolder.getLocale())
+                    : messages.getMessage("op.pages.edit.saved", null, "Saved.", LocaleContextHolder.getLocale()));
+        } catch (PageBlockedException ex) {
+            model.addAttribute("blocked", localize(ex.findings()));
+            return showAgain(model, site, existing, candidate, form, revisionKey, fingerprint,
+                    messages.getMessage("op.review.blocked.save", null, "Not saved: the page has quality errors.",
+                            LocaleContextHolder.getLocale()));
+        } catch (OperationException ex) {
+            String message = ConsoleCallers.message(messages, ex);
+            if ("page.changed".equals(ex.code())) {
+                // The author is told that somebody else saved, and from here on works against that content: saving
+                // again replaces it knowingly, and is refused again if yet another change arrives.
+                PageOperations.Reading now = operations.open(caller, site.id(), slug);
+                String pending = now.content().revision() ? now.fingerprint() : "";
+                return showAgain(model, site, now.live(), candidate, form, pending, now.fingerprint(), message);
             }
-        } catch (PageAuthoringException ex) {
-            redirect.addFlashAttribute("error", messages.getMessage("op.pages.error." + ex.code(), null,
-                    ex.getMessage(), LocaleContextHolder.getLocale()));
-        } catch (mx.quest.runway.editorial.EditorialException ex) {
-            redirect.addFlashAttribute("error", messages.getMessage("op.review.error." + ex.code(), null,
-                    ex.getMessage(), LocaleContextHolder.getLocale()));
+            if ("storage.unavailable".equals(ex.code())) {
+                return showAgain(model, site, existing, candidate, form, revisionKey, fingerprint, message);
+            }
+            redirect.addFlashAttribute("error", message);
         }
         return "redirect:/__admin/pages/" + slug + "/edit";
+    }
+
+    /**
+     * Shows the editor again with exactly what the author typed, after a refusal they can answer by saving again. A
+     * redirect would load the stored page and lose the edit.
+     */
+    private String showAgain(Model model, Site site, Page live, Page candidate, PageForm form, String revisionKey,
+                             String fingerprint, String error) {
+        List<FindingView> findings = candidateFindings(site, candidate, form.getHtml(), form.getThxml());
+        populate(model, site, live, candidate, form.getHtml(), form.getThxml() == null ? "" : form.getThxml(),
+                findings, revisionKey == null ? "" : revisionKey, fingerprint == null ? "" : fingerprint);
+        model.addAttribute("error", error);
+        return "operator/op-layout";
     }
 
     /** An instant as {@code yyyy-MM-dd HH:mm} in the server's zone (blank when unknown) — for the review banner. */
@@ -275,245 +281,23 @@ public class TenantPageEditorController {
     }
 
     /**
-     * The quality panel for content that is not the page's live files (a pending revision, or an edit that was
-     * refused): rendered through the {@link QualityGate}'s scratch page, then the same path advisories as
-     * {@link #inspect}.
+     * The quality panel for an edit that was refused: rendered through the {@link QualityGate}'s scratch page, then
+     * the path advisories.
      */
     private List<FindingView> candidateFindings(Site site, Page page, String html, String thxml) {
-        Locale pageLocale = page.primaryLocale(site.defaultLocale());
-        QualityReport report = gate.inspect(site, page, html, thxml, pageLocale);
+        QualityReport report = operations.inspect(site, page, html, thxml);
         List<FindingView> views = new ArrayList<>(localize(report.findings()));
         views.addAll(pathAdvisories(site, page));
         return views;
     }
 
-    /** Renders the draft server-side and runs the advisory checks, returning localized findings for the panel. */
-    private List<FindingView> inspect(Site site, Page page, Locale pageLocale) {
-        List<FindingView> views = new ArrayList<>();
-        String resolvedHtml = "";
-        try {
-            resolvedHtml = draftRenderer.render(site, page, pageLocale, "");
-        } catch (RuntimeException ex) {
-            // A broken master/logic is itself worth surfacing — as a finding, not a 500.
-            log.warn("quality render failed for {}/{}", site.id(), page.slug(), ex);
-            views.add(new FindingView("error", "renderFailed", messages.getMessage("op.pages.edit.renderFailed",
-                    null, "The page could not be rendered.", LocaleContextHolder.getLocale())));
-        }
-        QualityReport report = quality.inspect(SiteViews.toView(site), page, pageLocale, resolvedHtml);
-        views.addAll(localize(report.findings()));
-        views.addAll(pathAdvisories(site, page));
-        return views;
-    }
-
-    /**
-     * The six URL-path advisories. They stay here, in the controller, rather than becoming SPI
-     * {@code PageQualityCheck}s: each needs the page's raw {@code path}/{@code localizedPaths} for EVERY locale (and
-     * one needs the content-source path claims), which the frozen {@code PageView} boundary does not expose — it
-     * carries only the canonical URL of the one locale being inspected. A kernel check that re-read the page from
-     * the store to get them would inspect the SAVED page, not the edit or revision under review, and so report on
-     * the wrong content. They are advisories (warning/info), so they never take part in enforcement either way.
-     */
+    /** The URL-path advisories ({@link PathAdvisories}) in the operator's language. */
     private List<FindingView> pathAdvisories(Site site, Page page) {
-        List<FindingView> views = new ArrayList<>();
         Locale ui = LocaleContextHolder.getLocale();
-
-        // Kernel-computed i18n/URL advisory: on a multilingual site whose page URLs are not localized, the
-        // unprefixed default-locale URL keeps whatever slug it was authored with — so after the default locale
-        // is changed the slug no longer matches the content language (e.g. a Spanish page served at "/about").
-        // This is NOT an SPI quality check because it needs the page's raw path/localizedPaths, which the frozen
-        // PageView boundary deliberately does not expose.
-        if (urlsNotLocalized(page, site)) {
-            views.add(new FindingView("info", "i18nPath", messages.getMessage("op.pages.quality.i18nPath",
-                    new Object[]{page.path()},
-                    "URLs are not localized — every language uses the same path. Set a per-locale Path (below) so "
-                            + "each URL matches its content language.", ui)));
-        }
-
-        // Underscore-in-path advisory: hyphens are the URL-slug word separator (search engines split on '-' but
-        // read '_' as a word joiner), so an underscore in a path is a bad practice worth flagging.
-        String underscored = underscoreInAnyPath(page);
-        if (underscored != null) {
-            views.add(new FindingView("warning", "underscorePath", messages.getMessage(
-                    "op.pages.quality.underscorePath",
-                    new Object[]{underscored}, "The URL path uses underscores; prefer hyphens (-).", ui)));
-        }
-
-        // Improper-characters advisory: a clean URL path is letters, digits and hyphens; a space or a symbol
-        // (? # % & …) has to be percent-encoded. Because Runway routes paths by an EXACT, case-sensitive match
-        // (PageStore.findByPath) that never decodes, such a path is fragile and often unreachable at the URL a
-        // visitor would type. Non-ASCII LETTERS are handled by the softer, separate advisory below — they are
-        // valid (if encoded), so they get a nuanced message, not this "characters that don't belong" one.
-        String improper = improperCharsInAnyPath(page);
-        if (improper != null) {
-            views.add(new FindingView("warning", "improperCharsPath", messages.getMessage(
-                    "op.pages.quality.improperCharsPath",
-                    new Object[]{improper}, "The URL path has characters that must be percent-encoded; use "
-                            + "lowercase letters, numbers and hyphens (-).", ui)));
-        }
-
-        // Non-ASCII-letters advisory (softer than "improper"): an accented/other-script LETTER (é, ñ, ü, …) is a
-        // VALID URL character but is percent-encoded in links (/niños → /ni%C3%B1os), which looks messy and can
-        // break in older tooling. It is acceptable — even natural — for a slug aimed at that language's readers,
-        // so the message explains the trade-off rather than telling the author to strip it. Kept distinct from
-        // the improper (spaces/symbols) advisory precisely so each can give the right advice.
-        String nonAscii = nonAsciiLetterInAnyPath(page);
-        if (nonAscii != null) {
-            views.add(new FindingView("warning", "nonAsciiPath", messages.getMessage(
-                    "op.pages.quality.nonAsciiPath",
-                    new Object[]{nonAscii}, "The URL path uses non-ASCII letters; these work but are "
-                            + "percent-encoded in links. A plain-ASCII slug is more portable.", ui)));
-        }
-
-        // Shadowed-content advisory (the visibility triple's page-editor leg):
-        // a REAL page always wins a contested URL, so if a content source (a blog entry, any plugin content)
-        // also serves one of this page's paths, that content silently becomes unreachable. Say so here, where
-        // the page author is looking — the conflicts panel on the Pages screen shows the same fact site-wide.
-        java.util.LinkedHashSet<Locale> advisoryLocales = new java.util.LinkedHashSet<>();
-        advisoryLocales.add(site.defaultLocale()); // the always-served URL space first (mirrors the router)
-        advisoryLocales.addAll(site.locales());
-        // ONE contributed-enumeration pass; each locale is then a map probe (not a re-enumeration).
-        java.util.Map<String, List<String>> claimsByPath = pathOwnership.claimsByPath(SiteViews.toView(site));
-        for (Locale siteLocale : advisoryLocales) {
-            String pagePath = page.pathFor(siteLocale);
-            List<String> claims = claimsByPath.getOrDefault(siteLocale.getLanguage() + '|' + pagePath, List.of());
-            if (!claims.isEmpty()) {
-                views.add(new FindingView("warning", "pathShadowsContent", messages.getMessage(
-                        "op.pages.quality.pathShadowsContent",
-                        new Object[]{pagePath, String.join(", ", claims)},
-                        "This path is also served by plugin content ({1}). The page wins - that content is "
-                                + "unreachable at {0} while this page keeps the path.", ui)));
-                break; // one advisory is enough; the conflicts panel lists every locale's collision
-            }
-        }
-
-        // Uppercase advisory: URL paths are case-sensitive (RFC 3986) and Runway matches them exactly, so an
-        // uppercase slug serves only at that exact casing — "/About" and "/about" are different addresses, a
-        // broken-link / duplicate-URL risk. Prefer all-lowercase.
-        String uppercased = uppercaseInAnyPath(page);
-        if (uppercased != null) {
-            views.add(new FindingView("warning", "uppercasePath", messages.getMessage(
-                    "op.pages.quality.uppercasePath",
-                    new Object[]{uppercased}, "The URL path has uppercase letters; URLs are case-sensitive, so "
-                            + "prefer all-lowercase.", ui)));
-        }
-        return views;
-    }
-
-    /**
-     * The first of the page's URL paths (its default {@link Page#path()} or any per-locale override) that uses
-     * an underscore, or {@code null} if none — hyphens are the URL-slug word separator; underscores are a slug
-     * bad practice. Package-private and pure for unit testing.
-     */
-    static String underscoreInAnyPath(Page page) {
-        if (page.path() != null && page.path().indexOf('_') >= 0) {
-            return page.path();
-        }
-        for (String localized : page.localizedPaths().values()) {
-            if (localized != null && localized.indexOf('_') >= 0) {
-                return localized;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * A character that does NOT belong in a clean URL path: anything other than a letter (of ANY script —
-     * {@code \p{L}}, so an accented localized slug like {@code /café} is NOT flagged), an ASCII digit, or one
-     * of the URL-safe path punctuation marks {@code - . _ ~ /}. Matches spaces and symbols ({@code ? # % & +}
-     * …), which must be percent-encoded. ({@code _} is allowed here because underscores have their own,
-     * softer, best-practice advisory; uppercase letters likewise — they are letters, flagged separately.)
-     */
-    private static final Pattern IMPROPER_PATH_CHAR = Pattern.compile("[^\\p{L}0-9._~/-]");
-
-    /**
-     * The first of the page's URL paths (its default {@link Page#path()} or any per-locale override) that
-     * contains a character that does not belong in a clean URL (see {@link #IMPROPER_PATH_CHAR}), or {@code
-     * null} if none. Such characters must be percent-encoded, which makes links fragile and — because Runway
-     * routes paths by an exact, undecoded, case-sensitive match — can leave the page unreachable at the URL a
-     * visitor would type. Package-private and pure for unit testing.
-     */
-    static String improperCharsInAnyPath(Page page) {
-        if (hasImproperChar(page.path())) {
-            return page.path();
-        }
-        for (String localized : page.localizedPaths().values()) {
-            if (hasImproperChar(localized)) {
-                return localized;
-            }
-        }
-        return null;
-    }
-
-    private static boolean hasImproperChar(String path) {
-        return path != null && IMPROPER_PATH_CHAR.matcher(path).find();
-    }
-
-    /**
-     * The first of the page's URL paths (its default {@link Page#path()} or any per-locale override) that
-     * contains a non-ASCII letter (an accented or other-script letter such as {@code é ñ ü}), or {@code null}
-     * if none. Such letters are valid URL characters but are percent-encoded in links; this is a softer
-     * advisory than {@link #improperCharsInAnyPath} (which is about characters that must never appear), and it
-     * matches only LETTERS — a non-ASCII symbol/emoji is not a letter and is caught by the improper advisory
-     * instead, so the two never double-report the same character. Package-private and pure for unit testing.
-     */
-    static String nonAsciiLetterInAnyPath(Page page) {
-        if (hasNonAsciiLetter(page.path())) {
-            return page.path();
-        }
-        for (String localized : page.localizedPaths().values()) {
-            if (hasNonAsciiLetter(localized)) {
-                return localized;
-            }
-        }
-        return null;
-    }
-
-    /** Any letter outside the ASCII range, by code point (accented/other-script letters; not symbols/emoji). */
-    private static boolean hasNonAsciiLetter(String path) {
-        return path != null && path.codePoints().anyMatch(cp -> cp > 0x7F && Character.isLetter(cp));
-    }
-
-    /**
-     * The first of the page's URL paths (its default {@link Page#path()} or any per-locale override) that
-     * contains an uppercase letter of ANY script (so {@code /Éxito} is flagged, not only {@code /Exito}), or
-     * {@code null} if none. URL paths are case-sensitive (RFC 3986) and Runway matches them with an exact
-     * {@code String.equals} ({@code PageStore.findByPath}), so an uppercase slug serves only at that exact
-     * casing — a broken-link / duplicate-URL risk that is independent of the letter's script. Package-private
-     * and pure for unit testing.
-     */
-    static String uppercaseInAnyPath(Page page) {
-        if (hasUppercase(page.path())) {
-            return page.path();
-        }
-        for (String localized : page.localizedPaths().values()) {
-            if (hasUppercase(localized)) {
-                return localized;
-            }
-        }
-        return null;
-    }
-
-    /** Any uppercase letter, by code point (so supplementary and non-ASCII uppercase letters count too). */
-    private static boolean hasUppercase(String path) {
-        return path != null && path.codePoints().anyMatch(Character::isUpperCase);
-    }
-
-    /**
-     * Whether this page — <b>offered in more than one language</b> — uses one URL path for every locale (no
-     * per-locale slug override): the standing condition that lets a default-locale change strand a page at a
-     * slug in the wrong language. Scoped to the page's own locales (a page offered in a single language has no
-     * other-locale URL to mismatch, even on a multilingual site). Package-private and pure for unit testing.
-     */
-    static boolean urlsNotLocalized(Page page, Site site) {
-        // The locales this page is actually offered in (an empty declaration means site-default only).
-        List<Locale> pageLocales = page.locales().isEmpty() ? List.of(site.defaultLocale()) : page.locales();
-        if (pageLocales.size() <= 1) {
-            return false; // offered in a single language: nothing to localize
-        }
-        String defaultPath = page.pathFor(site.defaultLocale());
-        return pageLocales.stream()
-                .filter(loc -> !loc.equals(site.defaultLocale()))
-                .allMatch(loc -> page.pathFor(loc).equals(defaultPath));
+        return pathAdvisories.of(site, page).stream()
+                .map(a -> new FindingView(a.severity().name().toLowerCase(Locale.ROOT), a.code(),
+                        messages.getMessage("op.pages.quality." + a.code(), a.args(), a.message(), ui)))
+                .toList();
     }
 
     private Site boundTenancy() {

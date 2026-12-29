@@ -114,6 +114,23 @@ class AccessLogFilterTest {
         verify(siteLog).access("acme", "198.51.100.4", "POST", "/login", 403);
     }
 
+    /** A site's log has no host: a page refused on its console's address would read as a broken link of the site. */
+    @Test
+    void aPublicPathOnTheConsolesAddressStaysOutOfTheSitesLog() throws Exception {
+        for (String[] call : new String[][] {{"GET", "/about"}, {"POST", "/login"}}) {
+            MockHttpServletRequest request = new MockHttpServletRequest(call[0], call[1]);
+            request.setRemoteAddr("198.51.100.4");
+            filter().doFilter(request, new MockHttpServletResponse(), (req, res) -> {
+                req.setAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE, "acme");
+                req.setAttribute(SiteContextFilter.CONSOLE_HOST_ATTRIBUTE, Boolean.TRUE);
+                ((HttpServletResponse) res).setStatus(404);
+            });
+        }
+        verify(siteLog).access("acme", "198.51.100.4", "POST", "/login", 404);
+        org.mockito.Mockito.verifyNoMoreInteractions(siteLog);
+        assertEquals(2, appender.list.size(), "the platform's log has both");
+    }
+
     @Test
     void aRequestNoSiteAnsweredGoesToThePlatformLogOnly() throws Exception {
         runWithFinalStatus("/about", 404);

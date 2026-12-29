@@ -57,18 +57,36 @@ public class IconGenerationService {
      */
     public Set<SiteIcon> generateFrom(String siteId, byte[] svgBytes) throws IconRenderException, IOException {
         // 1) render everything up front (fail fast, write nothing on a bad SVG)
+        Map<SiteIcon, byte[]> generated = render(svgBytes);
+
+        // 2) all renders succeeded — now persist
+        store(siteId, generated);
+        return generated.keySet();
+    }
+
+    /**
+     * Stores icons that {@link #render} drew. A caller that has a rule about them (their size) applies it in between,
+     * so a refusal comes before the first one is replaced.
+     *
+     * @throws IOException if a store write fails
+     */
+    public void store(String siteId, Map<SiteIcon, byte[]> generated) throws IOException {
+        icons.storeAll(siteId, generated);
+        log.info("generated {} icon slot(s) from an SVG for site '{}'", generated.size(), siteId);
+    }
+
+    /**
+     * Every icon drawn from {@code svgBytes}, storing nothing.
+     *
+     * @throws IconRenderException when it is not an SVG image that can be drawn
+     */
+    public Map<SiteIcon, byte[]> render(byte[] svgBytes) throws IconRenderException {
         Map<SiteIcon, byte[]> generated = new LinkedHashMap<>();
         generated.put(SiteIcon.SVG_FAVICON, svgBytes);
         for (Map.Entry<SiteIcon, Integer> slot : RASTER_SIZES.entrySet()) {
             generated.put(slot.getKey(), rasterizer.toPng(svgBytes, slot.getValue()));
         }
         generated.put(SiteIcon.FAVICON_ICO, rasterizer.toIco(svgBytes, ICO_SIZE));
-
-        // 2) all renders succeeded — now persist
-        for (Map.Entry<SiteIcon, byte[]> slot : generated.entrySet()) {
-            icons.store(siteId, slot.getKey(), slot.getValue());
-        }
-        log.info("generated {} icon slot(s) from an SVG for site '{}'", generated.size(), siteId);
-        return generated.keySet();
+        return generated;
     }
 }

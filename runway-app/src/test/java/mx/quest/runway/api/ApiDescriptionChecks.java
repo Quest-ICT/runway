@@ -136,7 +136,7 @@ public final class ApiDescriptionChecks {
 
     /**
      * What the generated {@code document} lacks: an endpoint of {@code handlers}, the description of a schema's
-     * property, the type of a success answer that is not a file, or a refusal any call can meet.
+     * property, a type that admits the {@code null} its description speaks of, the type of a success answer that is not a file, or a refusal any call can meet.
      */
     public static List<String> problems(JsonNode document, Map<RequestMappingInfo, HandlerMethod> handlers) {
         Set<String> documented = new TreeSet<>();
@@ -156,6 +156,15 @@ public final class ApiDescriptionChecks {
                 .path("properties").properties().forEach(property -> {
                     if (!described(property.getValue())) {
                         problems.add("schema " + schema.getKey() + "." + property.getKey() + " has no description");
+                    }
+                    if (property.getValue().has("$ref") && property.getValue().has("type")) {
+                        problems.add("schema " + schema.getKey() + "." + property.getKey() + " is a reference and a "
+                                + "type at once, which no value satisfies (give the type as one of two)");
+                    }
+                    if (property.getValue().path("description").asString("").contains("`null`")
+                            && !admitsNull(property.getValue())) {
+                        problems.add("schema " + schema.getKey() + "." + property.getKey() + " speaks of `null`, which "
+                                + "its type does not admit (nullable = true)");
                     }
                 }));
         document.path("paths").properties().forEach(path -> path.getValue().properties().forEach(op -> op.getValue()
@@ -241,6 +250,17 @@ public final class ApiDescriptionChecks {
                 }
             }
         }
+    }
+
+    /** Whether {@code null} is valid for a property, or for a value inside it when it is an object of names. */
+    private static boolean admitsNull(JsonNode schema) {
+        JsonNode type = schema.path("type");
+        if (type.asString("").equals("null") || type.isArray() && type.valueStream()
+                .anyMatch(t -> t.asString("").equals("null"))) {
+            return true;
+        }
+        return schema.path("oneOf").valueStream().anyMatch(ApiDescriptionChecks::admitsNull)
+                || schema.path("additionalProperties").isObject() && admitsNull(schema.path("additionalProperties"));
     }
 
     /** No schema, an empty one, or a bare {@code object}: a reader cannot tell what the answer holds. */

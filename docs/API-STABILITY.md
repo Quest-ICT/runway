@@ -37,7 +37,8 @@ permission allows. A change of that kind is made in `/__api/v2/`, which then run
 minor release, with the change described in the CHANGELOG.
 
 **One exception: security.** If keeping a behaviour would leave a hole (a token reaching more than it should, a
-secret coming back), the behaviour is fixed in `v1` and the CHANGELOG says so under "Admin API" in that release.
+secret coming back, a call that acts where the client asked it not to), the behaviour is fixed in `v1` and the
+CHANGELOG says so under "Admin API" in that release.
 
 **Every release says what changed.** Each release's CHANGELOG carries an "Admin API" line: the operations added, the
 fields added, anything fixed under the security exception, or "unchanged".
@@ -51,6 +52,7 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 | `1.4.0` | `v1` itself: System (about, health, dashboard, template cache), Jobs, Uploads, Token, Sites, Site superadmins, Site templates, Backups (and restore), Site users, Site roles and permissions. |
 | `1.5.0` | Restart (in System); Platform settings; Kernel settings; Embed hosts; Log levels; Platform activity (with bandwidth); Platform users; Platform roles and permissions; Plugins (with their platform settings); Site plugins and widgets; Site search engines; Protection (served by the protection module, so present only while it runs). New fields: `searchEngines` on sites, a site's dashboard, restores and creates from a backup; `applied` on a widget settings change; `hiddenFromSearchEngines` on the platform dashboard. |
 | `1.5.1` | New fields: `mailChangedBy` on the platform settings, `hiddenFromSearchEnginesCount` on the platform dashboard, `siteCount` on embed hosts, `quarantinedSiteCount`, `unreadableSites` and `unreadableSiteCount` on the health report (which is `DEGRADED` while a site's record cannot be read), `raisedTo` on log levels, `before` in a restore's `searchEngines`, `present` and `applied` on a plugin, `source` and `overridden` on a plugin setting, `enabled` in an install's report, `dropped` on a widget, `next`, `manualTotal`, `automaticTotal` and `unsaved` on the blocks (which take `limit`, `cursor` and `manual`). Security fixes that narrow what some tokens may do: changing where platform mail goes also needs `SET_CREDENTIALS`; changing where a site's links point (its base URL or, without one, its first host) also needs `MANAGE_TENANCIES`, whether the hosts are edited or a restore takes them from the archive, and so does choosing the default site; a site created from a backup takes the archive's base URL only with it; a token changes a role only while every holder is within its reach; `hiddenFromSearchEngines`, an embed host's `sites` and `quarantinedSites` are empty for a caller without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`; an IPv6 range wider than a `/32`, or IPv6 ranges together above a `/24`, need `MANAGE_PROTECTION`; lockout values have a range. The activity log's cursor is now an opaque text: one taken from an earlier release answers `400`. |
+| `1.6.0` | Script hosts (the list, and their assignment to sites); Site pages; Site review; Site fragments; Site messages; Site files; Site documents; Site icons (with the web app manifest); Site settings; Site logs (with bandwidth and insights). New fields: `consoleUrl` on a site, on a hosts change (absent keeps it) and in a restore's `routing`. |
 
 ## What a client should do to stay compatible
 
@@ -60,10 +62,12 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
   reader and may be reworded in any release; never parse it.
 - **Treat a job's `state` as closed:** `queued`, `running`, `succeeded`, `failed`. A job's report is open (rule 3).
 - **Send an `Idempotency-Key` on every `POST` you might retry**, and retry with the same key. The upload-session calls
-  ignore it (an upload resumes by its own id), and so do the ones that set a state (a plugin's enable, disable and
+  ignore it (an upload resumes by its own id), and so do two that change nothing of the site (a page's preview, and
+  reading a site's templates from disk again) and the ones that set a state (a plugin's enable, disable and
   retry; a user's or a site superadmin's suspend, resume, enable and disable; a site template's reset; a kernel
   setting's adopt; blocking an address): sent again, they set the same state again, and a repeated block starts its
-  period again. A site's suspend, resume and CAPTCHA switch-off do take the key. A retry of a call that started a job
+  period again. A site's suspend, resume and CAPTCHA switch-off do take the key, and so do publishing, unpublishing and
+  every review step of a page: withdrawing a change twice would discard one made in between. A retry of a call that started a job
   answers with the same job; one that was refused answers with the same refusal, except two kinds that are not kept
   under the key, so that the retry is checked again: a refusal about the upload itself (not found, not complete, or of
   the wrong kind), and a missing permission (`auth.*`). A password is not part of what makes two requests the
@@ -71,12 +75,21 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
   send a new key to set a different one. The server keeps up to 50,000 keys per token, each for 7 days; past that a
   new key is refused with `429 idempotency.too-many-keys` and `Retry-After`. Use a key per operation, not per attempt.
 - **Honour `Retry-After`.** API calls pass the same rate limiter as every other request; a throttled call gets `429`
-  with `Retry-After`, and the retry should keep its `Idempotency-Key`.
+  with `Retry-After`, and the retry should keep its `Idempotency-Key`. A program with many calls to make also paces
+  itself: as shipped an address gets 120 calls at once and then 2 a second, and one outside the server that keeps
+  collecting `429`s is blocked for a while. Send one call at a time and at most 2 a second
+  ([Administration](ADMINISTRATION.md) §17, *Rate limits*).
 - **Expect `503 job.shutting-down` around a restart.** Once a restart is accepted the node takes no new jobs, and jobs
   still queued end `failed` with `job.interrupted` after it: they did not start, so send them again.
 - **Treat a list's `next` as opaque** and stop when it is `null`. Start again without a cursor when one is refused.
 - **Use `?dryRun=true` where it is offered** before an irreversible call: it runs every check that can be made without
-  acting, and changes nothing.
+  acting, and changes nothing. A call that does not list the parameter refuses it with `400 operation.no-dry-run`, and
+  nothing is done. (Before `1.6.0` such a call ignored the parameter and acted, and `?dryRun` without a value was read
+  as absent; it is now `400 request.invalid-parameter`.) `dryRun=false` is accepted by every call.
+- **Send only fields the call takes.** A `PATCH`, and every call added since `1.6.0`, refuses any other with
+  `400 request.unknown-field`. Most `POST` and `PUT` calls of `1.4.0` and `1.5.0` ignore it, a few refuse it, and each
+  stays that way in `v1`.
+  Leave out a field you do not want to change rather than sending `null`, which clears it or is refused.
 - **Read what waits for a restart.** A kernel-settings save and a plugin's platform settings save answer
   `pendingRestart`: the keys saved since the node started, which apply after the next restart. The plugin list
   answers `restartRequired`, and `GET /__api/v1/app/about` reports plugin changes and pending kernel settings under

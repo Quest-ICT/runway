@@ -68,6 +68,62 @@
             </form>
         </div>
     </div>
+
+    <h3 class="mt-4" id="sh-heading">Script hosts</h3>
+    <div class="alert alert-info" role="note"><div id="sh-intro">Hosts you let a site's pages take scripts from.</div></div>
+    <div class="card mb-3">
+        <div class="table-responsive">
+            <table class="table table-vcenter card-table" data-listing-table="runway.app.scripthosts">
+                <thead>
+                <tr>
+                    <th scope="col" data-col-key="label" id="sh-h-label">Name</th>
+                    <th scope="col" data-col-key="source" id="sh-h-source">Source</th>
+                    <th scope="col" data-col-key="directives" id="sh-h-directives">Also joins</th>
+                    <th scope="col" data-col-key="sites" id="sh-h-sites">Assigned to</th>
+                    <th scope="col" data-nosort data-col-key="actions" id="sh-h-actions" class="w-1">Actions</th>
+                </tr>
+                </thead>
+                <tbody>
+                <tr id="sh-empty"><td colspan="5" class="text-secondary text-center" id="sh-empty-text">No script hosts.</td></tr>
+                <tr id="sh-row">
+                    <td><span class="sh-label">Google tag</span> <code class="sh-id text-secondary small">google-tag</code></td>
+                    <td><code class="sh-source">https://www.googletagmanager.com</code></td>
+                    <td class="sh-directives">connect-src</td>
+                    <td class="sh-sites text-secondary">—</td>
+                    <td>
+                        <form class="d-inline sh-remove-form" method="post" action="/__app/script-hosts/remove">
+                            <input class="sh-rcsrf" type="hidden" name="_csrf" value="">
+                            <input class="sh-rid" type="hidden" name="id" value="">
+                            <button type="submit" class="btn btn-sm btn-danger sh-remove">Remove</button>
+                        </form>
+                    </td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <div class="card">
+        <div class="card-header"><h3 class="card-title" id="sh-l-add">Add a script host</h3></div>
+        <div class="card-body">
+            <form method="post" action="/__app/script-hosts" class="row g-2" id="sh-form">
+                <input id="sh-csrf" type="hidden" name="_csrf" value="">
+                <div class="col-md-2"><label class="form-label" id="sh-l-id" for="sh-id">Id</label>
+                    <input class="form-control" id="sh-id" name="id" required pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" placeholder="google-tag" autocomplete="off" spellcheck="false"></div>
+                <div class="col-md-4"><label class="form-label" id="sh-l-label" for="sh-label">Name</label>
+                    <input class="form-control" id="sh-label" name="label" required maxlength="80" placeholder="Google tag" autocomplete="off"></div>
+                <div class="col-md-6"><label class="form-label" id="sh-l-source" for="sh-source">Source</label>
+                    <input class="form-control" id="sh-source" name="source" required placeholder="https://www.googletagmanager.com" autocomplete="off" spellcheck="false"></div>
+                <div class="col-12">
+                    <span class="form-label d-block" id="sh-l-directives">Also joins</span>
+                    <label class="form-check form-check-inline" id="sh-dir">
+                        <input class="form-check-input sh-dir-input" type="checkbox" name="directives" value="connect-src">
+                        <span class="form-check-label"><code class="sh-dir-name">connect-src</code> <span class="sh-dir-what text-secondary">requests</span></span></label>
+                </div>
+                <div class="col-12"><small class="form-hint" id="sh-hint">Saving with an existing id replaces it.</small></div>
+                <div class="col-12"><button type="submit" class="btn btn-primary" id="sh-save">Add</button></div>
+            </form>
+        </div>
+    </div>
 </div>
 </body>
 </html>

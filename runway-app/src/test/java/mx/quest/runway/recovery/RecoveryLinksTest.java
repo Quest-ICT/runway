@@ -76,6 +76,17 @@ class RecoveryLinksTest {
     }
 
     @Test
+    void aSiteWithAConsoleAddressGetsItsLinksThere() {
+        sites.save(site("main", List.of("www.main.test"), "https://www.main.test")
+                .withConsoleUrl("https://admin.main.test"));
+        assertThat(links().siteBase(sites.find("main").orElseThrow())).contains("https://admin.main.test");
+        platform.update(current -> current.withDefaultSiteId("main"));
+        assertThat(links().appBase(request("https", "evil.example", 443))).contains("https://admin.main.test");
+        sites.save(site("main", List.of("www.main.test"), null).withConsoleUrl("nonsense"));
+        assertThat(links().siteBase(sites.find("main").orElseThrow())).as("no page answers a link anywhere").isEmpty();
+    }
+
+    @Test
     void aSiteLinkIsTheSitesOwnAddressAndNeverTheRequests() {
         RecoveryLinks links = links();
         assertThat(links.siteBase(sites.find("main").orElseThrow())).contains("https://www.main.test");

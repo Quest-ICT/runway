@@ -16,6 +16,9 @@
     <attr sel="#fe-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
 
+    <!-- What the editor was opened on, so a save never overwrites one made since. -->
+    <attr sel="#fe-fingerprint" th:if="${!creating}" th:attr="value=${fingerprint}"/>
+
     <!-- Name: submitted+editable on create; on edit it is read-only and its `name` attribute is removed so it
          is not POSTed (the path variable is the identity). -->
     <attr sel="#fe-l-name-card" th:text="#{op.fragments.name}"/>

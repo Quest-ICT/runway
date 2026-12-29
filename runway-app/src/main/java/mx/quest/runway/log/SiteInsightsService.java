@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import mx.quest.runway.web.TenantConsolePaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -258,6 +259,9 @@ public class SiteInsightsService {
 
     /** Whether {@code path} is never public content (consoles, assets, health, browser icon/well-known probes). */
     static boolean isExcluded(String path) {
+        if (TenantConsolePaths.CONSOLE_ROUTES.contains(path)) {
+            return true; // the site console's sign-in and recovery: no page of the site, and a 404 where it is kept off
+        }
         for (String prefix : EXCLUDED_PREFIXES) {
             if (path.startsWith(prefix)) {
                 return true;

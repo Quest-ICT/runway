@@ -18,6 +18,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -231,6 +232,12 @@ public class SiteLogService {
      * newest first, across the site's whole retention window and within {@link AuditJournal.Limits#DEFAULT}.
      * Reads only that site's own folder (an unsafe id reads nothing). Never throws for the viewer.
      */
+    public AuditPage queryAuditAfter(String siteId, AuditQuery query, AuditJournal.Position after, int limit) {
+        return AuditJournal.queryAfter(logsDir(siteId), LogKind.AUDIT.prefix(), query, after, limit,
+                AuditJournal.Limits.DEFAULT, ZONE);
+    }
+
+    /** As {@link #queryAuditAfter}, by the number of matching entries to skip instead of a place in the log. */
     public AuditPage queryAudit(String siteId, AuditQuery query, int offset, int limit) {
         return AuditJournal.query(logsDir(siteId), LogKind.AUDIT.prefix(), query, offset, limit,
                 AuditJournal.Limits.DEFAULT, ZONE);
@@ -386,7 +393,15 @@ public class SiteLogService {
         if (!Files.isDirectory(dir)) {
             return;
         }
-        int retention = configs.get(siteDir.getFileName().toString()).effectiveRetentionDays(props.getMaxRetentionDays());
+        // From the file, never from a value read earlier: on a cluster every node prunes the logs they all share, and
+        // one that missed a change must not delete by the old number.
+        Optional<SiteLogConfig> stored = configs.stored(siteDir.getFileName().toString());
+        if (stored.isEmpty()) {
+            log.warn("kept every log of site '{}': its log.yml cannot be read, so how long it keeps them is not known",
+                    siteDir.getFileName());
+            return;
+        }
+        int retention = stored.get().effectiveRetentionDays(props.getMaxRetentionDays());
         LocalDate cutoff = today.minusDays(retention);
         try (Stream<Path> files = Files.list(dir)) {
             for (Path file : files.toList()) {

@@ -6,8 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import mx.quest.runway.platform.PlatformSettingsStore;
+import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
@@ -84,5 +87,39 @@ class ConsoleHostFilterTest {
         MockHttpServletResponse ok = new MockHttpServletResponse();
         filter.doFilter(listed, ok, new MockFilterChain());
         assertEquals(200, ok.getStatus());
+    }
+
+    /** The line is what an operator who got a 404 reads: it must not advise a list entry that would change nothing. */
+    @Test
+    void aHostWithScriptHostsIsLoggedWithTheReasonThatNoSettingLifts(@TempDir Path tmp, CapturedOutput output)
+            throws Exception {
+        StorageProperties props = new StorageProperties();
+        props.setExternal(tmp);
+        StorageLayout layout = StorageLayout.from(props);
+        SiteStore sites = new SiteStore(layout, new YamlStore());
+        sites.save(new Site("main", "Main", List.of("www.main.example"), Locale.ENGLISH, List.of(Locale.ENGLISH), null,
+                SiteStatus.ACTIVE));
+        PlatformSettingsStore platform = new PlatformSettingsStore(layout, new YamlStore());
+        platform.update(now -> now.withDefaultSiteId("main"));
+        SiteResolver resolver = new SiteResolver(sites, platform);
+
+        for (List<String> listed : List.of(List.<String>of(), List.of("www.main.example", "ops.example"))) {
+            ConsoleHostFilter filter = new ConsoleHostFilter(resolver, platform, listed, true,
+                    "www.main.example"::equals);
+            MockHttpServletRequest request = new MockHttpServletRequest("GET", "/app/login");
+            request.setServletPath("/app/login");
+            request.setServerName("www.main.example");
+            MockHttpServletResponse response = new MockHttpServletResponse();
+            int from = output.getAll().length();
+            filter.doFilter(request, response, new MockFilterChain());
+            assertEquals(404, response.getStatus());
+            String line = output.getAll().substring(from);
+            assertTrue(line.contains("it serves the site 'main', which has script hosts"), line);
+            assertTrue(line.contains(listed.isEmpty() ? "Sign in on the server's address, localhost, or the default site"
+                    : "Sign in on another host listed there"), line);
+            assertFalse(line.contains("not the default site"), line);
+            assertFalse(line.contains("is not listed"), line);
+            assertFalse(line.contains("add it to runway.console.hosts"), line);
+        }
     }
 }

@@ -27,7 +27,7 @@
           th:classappend="${d.disabled()} ? 'bg-secondary-lt' : 'bg-green-lt'"
           th:text="${d.disabled()} ? #{op.documents.disabled} : #{op.documents.enabled}"/>
     <attr sel="#dc-row//.dc-download" th:if="${!d.disabled()}"
-          th:href="@{/static/doc/{n}(n=${d.path()})}" th:text="#{op.documents.download}"/>
+          th:href="${d.publicUrl()}" th:text="#{op.documents.download}"/>
     <attr sel="#dc-row//.dc-tcsrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#dc-row//.dc-tpath" th:attr="value=${d.path()}"/>

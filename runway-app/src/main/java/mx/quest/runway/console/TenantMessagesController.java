@@ -1,6 +1,5 @@
 package mx.quest.runway.console;
 
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -8,21 +7,22 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import mx.quest.runway.content.ContentChangedEvent;
-import mx.quest.runway.content.PagesContentSource;
 import mx.quest.runway.i18n.SiteAwareMessageSource;
 import mx.quest.runway.i18n.SiteMessagesStore;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.content.MessageOperations;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.util.MultiValueMap;
@@ -68,46 +68,20 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 @Controller
 public class TenantMessagesController {
 
-    /**
-     * Upper bound on the edits ({@code cells + removedKeys}) one incremental save may carry — a DoS cap mirroring
-     * the {@code maxFormKeys} bound the full-grid form path enforces, so the JSON {@link #apply} path is not an
-     * unbounded-work hole. Generous enough for a whole-site translation pass (tens of thousands of cells) yet
-     * bounded; the endpoint is also {@code CONFIGURE_SITE}-gated behind per-site CSRF.
-     */
-    static final int MAX_EDITS_PER_REQUEST = 100_000;
-
     private static final Logger log = LoggerFactory.getLogger(TenantMessagesController.class);
 
     private final SiteResolver siteResolver;
     private final SiteMessagesStore store;
-    private final SiteAwareMessageSource siteMessages;
+    private final MessageOperations operations;
     private final MessageSource messages;
-    private final ApplicationEventPublisher events;
 
     public TenantMessagesController(SiteResolver siteResolver, SiteMessagesStore store,
-                                    SiteAwareMessageSource siteMessages,
-                                    @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                                    ApplicationEventPublisher events) {
+                                    MessageOperations operations,
+                                    @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.siteResolver = siteResolver;
         this.store = store;
-        this.siteMessages = siteMessages;
+        this.operations = operations;
         this.messages = messages;
-        this.events = events;
-    }
-
-    /**
-     * After a save: the read side re-reads the bundle, and every page's rendered text may have changed (a page's
-     * visible copy can come from the bundle through decoupled logic), so the pages source announces a change to
-     * its whole corpus — the search index rebuilds from the new strings.
-     */
-    private void messagesChanged(String siteId) {
-        siteMessages.evictSite(siteId); // read side re-reads the bundle → change is live next render
-        try {
-            events.publishEvent(new ContentChangedEvent(siteId, PagesContentSource.KEY, null));
-        } catch (RuntimeException e) {
-            // The save itself succeeded; an index that missed the change catches up at its freshness backstop.
-            log.warn("messages of site '{}' saved, but the change announcement failed", siteId, e);
-        }
     }
 
     /** One editor row: the message key and, in the site's locale order, its per-locale values. */
@@ -153,7 +127,7 @@ public class TenantMessagesController {
                        @RequestParam(name = "keep", required = false) List<String> keptKeys,
                        @RequestParam(name = "newKey", required = false) String newKey,
                        @RequestParam MultiValueMap<String, String> allParams,
-                       RedirectAttributes redirect) {
+                       Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
         List<Locale> locales = site.locales();
 
@@ -190,10 +164,10 @@ public class TenantMessagesController {
         }
 
         try {
-            store.save(site.id(), locales, grid);
-            messagesChanged(site.id());
+            operations.replaceAll(ConsoleCallers.person(authentication, site.id()), site.id(), grid);
             redirect.addFlashAttribute("flash", message("op.messages.saved", "Messages saved."));
-        } catch (IOException | RuntimeException e) {
+        } catch (RuntimeException e) {
+            log.warn("could not save the messages of site '{}'", site.id(), e);
             redirect.addFlashAttribute("error", message("op.messages.failed", "Could not save the messages."));
         }
         return "redirect:/__admin/messages";
@@ -218,64 +192,40 @@ public class TenantMessagesController {
     @PostMapping(value = "/__admin/messages/apply", consumes = "application/json")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
     @ResponseBody
-    public ResponseEntity<Map<String, Object>> apply(@RequestBody MessageEdits edits) {
+    public ResponseEntity<Map<String, Object>> apply(@RequestBody MessageEdits edits,
+                                                     Authentication authentication) {
         Site site = boundTenancy();
-        List<Locale> locales = site.locales();
 
-        int requested = (edits.cells() == null ? 0 : edits.cells().size())
-                + (edits.removedKeys() == null ? 0 : edits.removedKeys().size());
-        if (requested > MAX_EDITS_PER_REQUEST) {
-            return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of(
-                    "error", message("op.messages.failed", "Could not save the messages.")));
-        }
-
-        Set<String> allowedTags = new java.util.HashSet<>();
-        for (Locale locale : locales) {
-            allowedTags.add(locale.toLanguageTag());
-        }
-
-        // Group cells into localeTag → (key → value). Reject any locale the site does not offer (fail closed) so a
-        // posted tag can never become a bundle filename outside the site's own languages.
-        Map<String, Map<String, String>> upserts = new LinkedHashMap<>();
-        if (edits.cells() != null) {
-            for (Cell cell : edits.cells()) {
-                if (cell == null || cell.key() == null || cell.locale() == null) {
-                    continue;
-                }
-                String key = cell.key().strip();
-                if (key.isEmpty()) {
-                    continue;
-                }
-                if (!allowedTags.contains(cell.locale())) {
-                    return ResponseEntity.badRequest().body(Map.of(
-                            "error", message("op.messages.failed", "Could not save the messages."),
-                            "locale", cell.locale()));
-                }
-                upserts.computeIfAbsent(cell.locale(), t -> new LinkedHashMap<>())
-                        .put(key, cell.value() == null ? "" : cell.value());
-            }
-        }
+        Map<String, Map<String, String>> set = new LinkedHashMap<>();
         Set<String> removed = new LinkedHashSet<>();
         if (edits.removedKeys() != null) {
-            for (String k : edits.removedKeys()) {
-                if (k != null && !k.strip().isEmpty()) {
-                    removed.add(k.strip());
-                }
+            edits.removedKeys().stream().filter(k -> k != null && !k.isBlank()).forEach(k -> removed.add(k.strip()));
+        }
+        int requested = removed.size();
+        for (Cell cell : edits.cells() == null ? List.<Cell>of() : edits.cells()) {
+            // A key the editor also removes is gone whatever its cells say.
+            if (cell != null && cell.key() != null && cell.locale() != null && !cell.key().isBlank()
+                    && !removed.contains(cell.key().strip())) {
+                set.computeIfAbsent(cell.key().strip(), k -> new LinkedHashMap<>()).put(cell.locale(), cell.value());
+                requested++;
             }
         }
-
-        int saved = upserts.values().stream().mapToInt(Map::size).sum() + removed.size();
-        if (saved == 0) {
-            return ResponseEntity.ok(Map.of("saved", 0)); // nothing changed → no write, no eviction
-        }
+        String failed = message("op.messages.failed", "Could not save the messages.");
         try {
-            store.merge(site.id(), locales, upserts, removed);
-            messagesChanged(site.id());
-        } catch (IOException | RuntimeException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
-                    "error", message("op.messages.failed", "Could not save the messages.")));
+            MessageOperations.Changed changed = operations.edit(ConsoleCallers.person(authentication, site.id()),
+                    site.id(), set, removed, Mode.APPLY);
+            return ResponseEntity.ok(Map.of("saved", changed.values() + changed.removed()));
+        } catch (OperationException e) {
+            if (requested > MessageOperations.MAX_EDITS) {
+                return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE).body(Map.of("error", failed));
+            }
+            Map<String, Object> body = new LinkedHashMap<>(e.extra());
+            body.put("error", failed);
+            return ResponseEntity.status(e.kind().status()).body(body);
+        } catch (RuntimeException e) {
+            log.warn("could not save the messages of site '{}'", site.id(), e);
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of("error", failed));
         }
-        return ResponseEntity.ok(Map.of("saved", saved));
     }
 
     /**

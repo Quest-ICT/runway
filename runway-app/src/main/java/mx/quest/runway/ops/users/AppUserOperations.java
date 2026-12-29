@@ -152,6 +152,11 @@ public class AppUserOperations {
             throw new OperationException(Kind.INVALID, "user.invalid-username", "A user needs a username.",
                     "username", Map.of());
         }
+        if (User.reservedUsername(name)) {
+            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`: "
+                    + "the audit log writes API tokens that way.", "username", Map.of())
+                    .withConsoleMessage("op.users.error.reservedName");
+        }
         if (input.password() == null || input.password().isBlank()) {
             throw new OperationException(Kind.INVALID, "user.invalid-password", "A user needs a password.",
                     "password", Map.of());

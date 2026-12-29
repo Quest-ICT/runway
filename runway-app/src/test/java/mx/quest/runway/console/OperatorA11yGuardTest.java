@@ -259,6 +259,8 @@ class OperatorA11yGuardTest {
     @Autowired
     private BackupService backups;
     @Autowired
+    private mx.quest.runway.platform.ScriptHostService scriptHosts;
+    @Autowired
     private SiteMessagesStore siteMessages;
     @Autowired
     private StorageLayout layout;
@@ -298,6 +300,7 @@ class OperatorA11yGuardTest {
         documents.add("acme", "guide.pdf", "%PDF-1.4 a11y".getBytes(StandardCharsets.UTF_8));
         backups.create("acme");
         backups.create("acme");
+        scriptHosts.save("tag", "Tag", "https://tag.example.com", List.of("connect-src"));
         List<Locale> locales = List.of(Locale.ENGLISH, Locale.forLanguageTag("es"));
         siteMessages.save("acme", locales, java.util.Map.of(
                 "home.title", java.util.Map.of("en", "Home", "es", "Inicio"),
@@ -309,7 +312,9 @@ class OperatorA11yGuardTest {
                 PageReview.submitted("acme-editor", Instant.parse("2026-10-01T00:00:00Z")));
         // ... and a pending revision of a live page, made the real way: an editor without approval saves it.
         MockHttpSession editor = tenantLogin("editor");
-        mvc.perform(post("/__admin/pages/index").session(editor).with(csrf())
+        String opened = org.jsoup.Jsoup.parse(mvc.perform(get("/__admin/pages/index/edit").session(editor))
+                .andReturn().getResponse().getContentAsString()).getElementById("pe-fingerprint").attr("value");
+        mvc.perform(post("/__admin/pages/index").session(editor).with(csrf()).param("fingerprint", opened)
                 .param("html", "<!DOCTYPE html><html><head><title>t</title></head><body><main><h1>H</h1>"
                         + "<p>Proposed</p></main></body></html>")
                 .param("path", "/").param("template", "_master").param("title[en]", "Home v2"));
@@ -536,6 +541,9 @@ class OperatorA11yGuardTest {
         String server = render("/__app/config/server", appLogin("root"), "en", none);
         assertTrue(server.contains("id=\"lk-runway.csp.report-uri\"") && server.contains("sr-adopt")
                 && server.contains("id=\"st-adopt-form\""), "a locked row with its adopt button and form");
+        assertTrue(render("/__app/embed-hosts", appLogin("root"), "en", none).contains("https://tag.example.com"));
+        assertTrue(render("/__app/sites", appLogin("root"), "en", none).contains("value=\"tag\""),
+                "the script hosts dialog has a row");
         assertTrue(none.isEmpty(), String.join("\n", none));
     }
 

@@ -32,14 +32,17 @@ public final class SettingsForms {
             @Schema(description = "`string`, `int`, `long`, `boolean`, `enum`, `list`, `secret`, …") String type,
             @Schema(description = "Its label on the console, in English when the plugin ships English text, else "
                     + "its message key.") String label,
-            @Schema(description = "Its help text, in English when available, else `null`.") String help,
-            @Schema(description = "The declared default, as text; `null` for a secret.") String defaultValue,
-            @Schema(description = "The allowed range or values, or `null`.") String range,
+            @Schema(description = "Its help text, in English when available, else `null`.",
+                    nullable = true) String help,
+            @Schema(description = "The declared default, as text; `null` for a secret.",
+                    nullable = true) String defaultValue,
+            @Schema(description = "The allowed range or values, or `null`.", nullable = true) String range,
             @Schema(description = "The value now, as text; `null` for a secret. For a plugin's platform settings: the "
-                    + "one in force, or in force after the next restart while the key is in `pendingRestart`.")
+                    + "one in force, or in force after the next restart while the key is in `pendingRestart`.",
+                    nullable = true)
             String value,
             @Schema(description = "For a secret, whether one is set; `null` otherwise. A secret is never "
-                    + "returned.") Boolean secretSet,
+                    + "returned.", nullable = true) Boolean secretSet,
             @Schema(description = "Whether the console shows it under Advanced.") boolean advanced,
             @Schema(description = "Where the value comes from: `saved` (here), `default`, or, for one the server "
                     + "itself sets, where, such as `external/application.yml`.") String source,

@@ -2,12 +2,13 @@ package mx.quest.runway.site;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Optional;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.storage.StorageLayout;
-import mx.quest.runway.storage.StoreCache;
 import mx.quest.runway.storage.YamlStore;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
@@ -15,64 +16,73 @@ import org.springframework.stereotype.Service;
 /**
  * Reads and writes a site's {@link SiteContact} ({@code sites/<id>/contact.yml}).
  *
- * <p>Mirrors {@link SeoConfigService}/{@link SiteParamsService} exactly: a per-site {@link StoreCache} over the
- * hot read, evicted on {@link #save} and on any {@link SiteChangedEvent} (notably {@code DELETED}/{@code
- * RESTORED}, so a restored backup's contact takes effect at once), and the same tenant-scoped, fail-soft IO —
- * the id resolves only its own {@link StorageLayout#siteDir(String) folder}, and a missing/unreadable/malformed
- * file degrades to {@link SiteContact#EMPTY} rather than failing a page render.
+ * <p>Read, changed and announced as {@link SiteSettingsFile} describes. The id resolves only the site's own
+ * {@link StorageLayout#siteDir(String) folder}, and a file that cannot be read never fails a page render.
  */
 @Service
 public class SiteContactService {
 
-    private static final Logger log = LoggerFactory.getLogger(SiteContactService.class);
-    private static final String FILE = "contact.yml";
+    private final SiteSettingsFile<SiteContact> file;
 
-    private final StorageLayout layout;
-    private final YamlStore store;
-    private final StoreCache<String, SiteContact> cache = new StoreCache<>(512);
-
+    /** Without anyone to tell about a change (a tool or a test). */
     public SiteContactService(StorageLayout layout, YamlStore store) {
-        this.layout = layout;
-        this.store = store;
+        this(layout, store, event -> { });
     }
 
-    /** The site's contact information (cached; {@link SiteContact#EMPTY} when unset or unreadable). */
+    @Autowired
+    public SiteContactService(StorageLayout layout, YamlStore store, ApplicationEventPublisher events) {
+        this.file = new SiteSettingsFile<>("contact.yml", layout, store, SiteContact.EMPTY, new ContactFormat(), events);
+    }
+
+    /** The site's contact information (cached; {@link SiteContact#EMPTY} when unset). */
     public SiteContact get(String siteId) {
-        return cache.get(siteId, this::load);
+        return file.get(siteId);
     }
 
     /**
-     * Persists {@code contact} for {@code siteId} and evicts the cache so the next read sees it. An all-unset
-     * contact deletes the file (the "no contact" state), so a cleared form does not leave an empty document.
+     * Replaces the site's contact information. An all-unset contact deletes the file (the "no contact" state), so a
+     * cleared form does not leave an empty document.
      *
      * @throws IOException if the write (or delete) fails
      */
     public void save(String siteId, SiteContact contact) throws IOException {
-        if (contact == null || contact.isEmpty()) {
-            store.delete(file(siteId));
-        } else {
-            store.write(file(siteId), contact);
-        }
-        cache.invalidate(siteId);
+        update(siteId, now -> contact);
     }
 
-    /** Evict the affected site's entry on any lifecycle change (delete/restore/rename/etc.). */
+    /**
+     * Changes the contact information as it is stored now ({@link SiteSettingsFile#update}).
+     *
+     * @throws IOException if the write (or delete) fails
+     */
+    public SiteSettingsFile.Change<SiteContact> update(String siteId, UnaryOperator<SiteContact> change)
+            throws IOException {
+        return file.change(siteId, now -> {
+            SiteContact next = change.apply(now);
+            return next == null || next.isEmpty() ? SiteContact.EMPTY : next;
+        });
+    }
+
+    /** Evict the affected site's entry on any change of the site (delete, restore, reload, a peer's change). */
     @EventListener
     @Order(KernelEventOrder.STORES)
     public void onSiteChanged(SiteChangedEvent event) {
-        cache.invalidate(event.siteId());
+        file.onSiteChanged(event);
     }
 
-    private SiteContact load(String siteId) {
-        try {
-            return store.read(file(siteId), SiteContact.class).orElse(SiteContact.EMPTY);
-        } catch (IOException | RuntimeException e) { // RuntimeException covers UncheckedIOException/parse errors
-            log.warn("could not read {} for site '{}' — serving with no contact: {}", FILE, siteId, e.toString());
-            return SiteContact.EMPTY;
+    /** No contact is no file. */
+    private static final class ContactFormat implements SiteSettingsFile.Format<SiteContact> {
+        @Override
+        public Optional<SiteContact> read(YamlStore yaml, Path file) throws IOException {
+            return yaml.read(file, SiteContact.class);
         }
-    }
 
-    private Path file(String siteId) {
-        return layout.siteDir(siteId).resolve(FILE);
+        @Override
+        public void write(YamlStore yaml, Path file, SiteContact contact) throws IOException {
+            if (contact.isEmpty()) {
+                yaml.delete(file);
+            } else {
+                yaml.write(file, contact);
+            }
+        }
     }
 }

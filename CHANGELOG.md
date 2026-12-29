@@ -2,6 +2,170 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.6.0] — 2026-12-28
+
+_A site's console can have an address of its own, one site can be given a third party's scripts without opening the others
+to them, and every action of the site console has its API call. The plugin contract (SPI `1.2.0`) is unchanged, and so
+are the published plugins._
+
+### Upgrading — read this first
+
+**From `1.5.x`: a kernel upgrade, no flag, nothing to change by hand.** Coming from `1.5.0`, read `1.5.1`'s *Upgrading*
+first (some API tokens need one more permission), then install this release directly. Nothing about a site changes until you
+use the new settings. Paths are the installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**Before you upgrade, look at three things:**
+- **Programs that call the admin API.** A call that has no dry run now refuses `dryRun=true`; until now it ignored the
+  parameter and acted.
+- **API tokens that hold `VIEW_SITE_LOGS`.** The permission had no call until now. With this release such a token reads the
+  site's access log, visitors' addresses included where the site does not shorten them.
+- **`embedHosts` written by hand in `platform.yml`.** `*`, a keyword or a scheme such as `data:` no longer counts, and the
+  log says so at the start. Hosts added on the screen or through the API are not affected.
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.6.0.bin
+sudo ./runway-1.6.0.bin -y
+```
+
+The essential plugin moves with the kernel to `1.6.0`, so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.6.0/seed/ (the repair copy — Administration §12)
+```
+
+On a cluster, upgrade every node before you change settings: the nodes tell each other about more changes than before, and an
+older node does not listen for all of them.
+
+**3. Check.**
+- **About Runway** shows `1.6.0`, and on **Plugins** every row is *Loaded* and none *Blocked*; protection shows `1.6.0`.
+- Each site answers and its console signs in as before.
+
+**4. If you use script hosts on the default site**, a load balancer that checks `/` by IP address gets `404` from then on:
+let it check `/actuator/health` or `/__health`, which always answer.
+
+**5. Rollback**, if needed: `sudo bash runway-1.5.2.bin -y` puts 1.5.2 back, its protection files included. 1.5.2 reads
+everything this release saves. **If a site has a console address or script hosts, read Administration §15, *Rolling back
+from 1.6.0*, first**: 1.5.2 does not know them, so the site's console answers on its public hosts again, any change of the site
+made there drops the address, and a vendor's script tag left in the pages keeps running where the policy only reports. Take
+the tags and the script hosts away before you go back.
+
+### Security
+
+- **A sign-in counts only where its console answers.** On a site with its own console address, a session opened on a
+  public host is no longer honoured there, plugin pages included; the same holds for an operator's session, and
+  `/actuator/**`, on a host where the operator console does not answer.
+- **The strict security policy sends no nonce**, so a script on the list cannot load another from a host that is not, by
+  `import()` or through a redirect either.
+- **A new username cannot start with `api:`**, which names an API token in the audit log. Existing ones keep working, and
+  the server log names them.
+
+### Added
+
+- **A separate address for a site's console.** **Sites → Edit hosts** has a **Console address** field, such as
+  `https://admin.example.com`. The site's console and sign-in then answer only there, no page of the site does, and
+  password-reset links lead there, so a script on the public pages can no longer act as a site manager who is signed in
+  in the same browser. Someone who opens a public address on it is sent to the site's public host. Off by default; nothing
+  changes for a site without one. Administration §10.
+- **Script hosts: a third party's scripts on one site.** The operator lists a host, such as Google Analytics, under
+  **Settings → Embed hosts** and assigns it to a site under **Sites → Scripts**. That site's public pages may then load its
+  scripts, under the strict security policy too; every other site keeps its policy, byte for byte. The site needs a console
+  address and a public host first, and the operator console stops answering on that site's public hosts. While the default
+  site has script hosts, names that no site lists show only the consoles: list every name the site uses. An assignment
+  decides only where the policy is **enforced**: where it only reports, as shipped, a script in a page runs with or
+  without one. Administration §8.4.
+- **The manual** says how to create a site by hand in the data folder (Administration §10.3), how to pace a program that
+  sends many files or pages, with figures (§17), and that the nodes of a cluster share one data folder (§2).
+
+### Changed
+
+- **On a cluster, a change reaches every node at once** for the platform settings (the default site, embed hosts, script
+  hosts, storage ceilings; a bandwidth cap at the next count of that node) and for a site's contact, parameters, SEO
+  settings, manifest, icons, withheld documents and log settings. Before, the other nodes kept the old values until a
+  restart, so a document withheld on one stayed public on the others. Settings that are applied at start-up, and log
+  levels, are not affected.
+- **A site's audit log records more**: changes of fragments, error pages, messages, documents, icons, the web app
+  manifest, the SEO settings and maintenance mode (`fragment.…`, `messages.changed`, `document.…`, `icon.…`,
+  `manifest.changed`, `seo.changed`, `site.maintenance-changed`), from the console as well as the API. Before, they left
+  no line. Page and review changes are written before the console or the call answers.
+- **The page and fragment editors refuse to save over a change somebody else made** after they were opened, and keep what
+  was typed. Saving again replaces the other version.
+- **A restore keeps the site's own log settings**, and says so when the backup's differ. It leaves out, with a warning, a
+  host or base URL of the backup that is not valid.
+- **A backup gets its `.zip` name only once it is complete**, and a file deleted meanwhile no longer ends it.
+- **Uploaded files are checked by their size and streamed into place** instead of being read into memory, and two uploads
+  of one name at once no longer overwrite each other unless replacing was asked for.
+- **A wrong entry of `embedHosts`, `scriptHosts` or `siteScriptHosts` in `platform.yml`** is ignored with a warning, and
+  no longer stops the start or fails pages. An embed host written by hand as `*`, a keyword or a scheme such as `data:` no
+  longer counts.
+- **New pages, fragments, files and documents** have names of at most 220 characters.
+- **Site insights** no longer count sign-in and password-recovery addresses.
+
+### Fixed
+
+- **Two people or programs working on pages at the same moment could block each other for good**, and with them the page
+  editor of every site, until a restart.
+- **Two pages published on one address at the same moment** were both accepted, and the address then answered with an error.
+- **An edit made while a page was being renamed** could be lost. A rename that cannot be done is refused before anything is
+  touched.
+- **Changes of different settings of one site made at the same moment** all hold, withheld documents included.
+- **A site's settings file that cannot be read** no longer resets the site and is never written over without a copy: the last
+  values read stay in force. If none are known, the site's documents are withheld and its logs are kept. A cluster node that
+  cannot read `platform.yml` goes on with the settings it has.
+- **Old logs are deleted by the retention stored now**, on every node.
+- **On a site with a regional language** (`es-MX`), a page offered in that language is served; before, choosing its languages
+  in the editor could make it unreachable.
+- **A full or read-only disk** is no longer reported as an error in the page, and a page preview's error names the line and
+  column, not the server's folder.
+- **Documents** in a sub-folder, or with two dots in the name, can be withheld and deleted. Deleting one that is already gone
+  says so. When an icon drawn from an SVG would be over the size limit, no icon is replaced.
+- **Search finds a changed fragment's text at once**; it could take ten minutes.
+- **A range outside a file** gets `416` without a body. Before, the whole file was sent under that status.
+- **`HEAD` of a file of 64 KB or more** carries the same security headers as its `GET`.
+- **`GET /logout`** shows the site's error page under the site's own security policy; the console's policy blocked its
+  scripts.
+- **The web server's own error page**, for an address it refuses such as `/a%2Fb`, has a security policy, and no longer
+  names the server or repeats the address.
+- **A host name with a final dot** (`example.com.`) reaches the same site as without it.
+- **The log line for an operator console that answers `404`** names a site's script hosts when they are the reason, and says
+  where to sign in instead.
+
+### Admin API
+
+- **A call that has no dry run refuses `dryRun=true`** (`400 operation.no-dry-run`) and does nothing. Until now it ignored
+  the parameter and acted; this holds for the calls of `1.4.0` and `1.5.0` too. `dryRun` without a value is refused
+  everywhere; `dryRun=false` is accepted everywhere.
+- **A site's pages and their review**: `/sites/{siteId}/pages` (list, create, read, edit, delete, rename, publish,
+  unpublish, submit, withdraw, refresh from the master template, preview) and `/sites/{siteId}/review` (list, read,
+  approve, send back), with the console's permissions and the site's editorial level. An edit and an approval name the
+  content they act on by its `fingerprint`, and are refused when it has changed since.
+  Publishing, unpublishing and the review steps take an `Idempotency-Key`.
+- **A site's fragments, error pages and messages**: `/sites/{siteId}/fragments` (list, create, read, edit, delete,
+  reload, and `error-pages` to create one) and `GET` and `PATCH /sites/{siteId}/messages`. They need `CONFIGURE_SITE`.
+- **A site's files, documents, icons and manifest**: `/sites/{siteId}/files`, `/storage`, `/documents`, `/icons` and
+  `/manifest`. The site uploads of kind `static-file`, `document` and `icon-svg` now have calls that use them.
+- **A site's settings**: `GET` and `PATCH` on `/sites/{siteId}/config`, `/seo`, `/security-policy` (the strict policy and
+  the embed hosts) and `/maintenance`. `READ_SITE_SETTINGS` is enough to read them.
+- **A site's logs**: `/sites/{siteId}/logs/access`, `/logs/audit`, `/logs/audit.csv`, `/logs/settings`, `/bandwidth` and
+  `/insights`. The logs need `VIEW_SITE_LOGS`, which had no call until now. A token can lengthen how long the logs are
+  kept, never shorten it.
+- With these, every action of the site console has its API call, except the few that stay with people
+  (`docs/api/console-coverage.yml` says which and why).
+- **Script hosts**: `GET /app/script-hosts`, `PUT` and `DELETE /app/script-hosts/{id}`, `GET` and
+  `PUT /app/sites/{siteId}/script-hosts`. Changes need `CONFIGURE_PLATFORM` and `MANAGE_TENANCIES`.
+- `consoleUrl` on a site, on `PUT /app/sites/{siteId}/hosts` (absent keeps it; changing it needs `MANAGE_TENANCIES`)
+  and in a restore's `routing`. With `consoleUrl`, that call needs `hosts` too.
+- The calls new in this release refuse a field they do not take (`400 request.unknown-field`) and a `null` where it means
+  nothing. The description says which values can be `null`. A call that the web server itself refuses gets a problem
+  document.
+
 ## [1.5.2] — 2026-12-28
 
 _A patch release. Large files under a site's `/static/` are streamed instead of being held in memory while a visitor

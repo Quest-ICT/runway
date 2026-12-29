@@ -183,7 +183,8 @@ public class PlatformSettingsOperations {
                     change.gzipEnabled().or(current.gzipEnabled()),
                     smtp, current.settings(), current.siteQuotas(), current.embedHosts(), current.logLevels(),
                     current.siteStorageCeilings(),
-                    !moved ? current.mailChangedBy() : isSuperadmin(caller) ? null : caller.auditActor());
+                    !moved ? current.mailChangedBy() : isSuperadmin(caller) ? null : caller.auditActor(),
+                    current.scriptHosts(), current.siteScriptHosts());
             before.set(current);
             after.set(next);
             return next;
@@ -600,19 +601,23 @@ public class PlatformSettingsOperations {
      * @param mailChangedBy           who changed the mail account, while the superadmin has not confirmed it
      */
     public record SettingsView(
-            @Schema(description = "The catch-all site that answers hosts no other site claims, or `null`.")
+            @Schema(description = "The catch-all site that answers hosts no other site claims, or `null`.",
+                    nullable = true)
             String defaultSiteId,
             @Schema(description = "The stored password-hashing strength, `STANDARD` or `HIGH`, or `null` for the "
-                    + "server's default. Applies to new hashes after the next restart.") String passwordStrength,
+                    + "server's default. Applies to new hashes after the next restart.",
+                    nullable = true) String passwordStrength,
             @Schema(description = "The server's default strength, used when none is stored.")
             String defaultPasswordStrength,
-            @Schema(description = "The stored node name, or `null` (then `runway.node.name`, else the host name).")
+            @Schema(description = "The stored node name, or `null` (then `runway.node.name`, else the host name).",
+                    nullable = true)
             String nodeName,
             @Schema(description = "Response compression as this node runs it.") CompressionView compression,
-            @Schema(description = "The platform mail account, or `null` when none is set.") SmtpView smtp,
+            @Schema(description = "The platform mail account, or `null` when none is set.",
+                    nullable = true) SmtpView smtp,
             @Schema(description = "Who last changed the mail account, while the application superadmin has not "
                     + "confirmed it in the console: until then their own account is mailed no password-reset link. "
-                    + "`null` when nothing awaits them.") String mailChangedBy) {
+                    + "`null` when nothing awaits them.", nullable = true) String mailChangedBy) {
     }
 
     /**
@@ -631,9 +636,10 @@ public class PlatformSettingsOperations {
             @Schema(description = "Brotli, as it applies now.") boolean brotli,
             @Schema(description = "gzip, as it applies now.") boolean gzip,
             @Schema(description = "Where the server itself sets the master switch (then it cannot be changed "
-                    + "here), or `null`.") String enabledLockedBy,
-            @Schema(description = "Where the server itself sets Brotli, or `null`.") String brotliLockedBy,
-            @Schema(description = "Where the server itself sets gzip, or `null`.") String gzipLockedBy,
+                    + "here), or `null`.", nullable = true) String enabledLockedBy,
+            @Schema(description = "Where the server itself sets Brotli, or `null`.",
+                    nullable = true) String brotliLockedBy,
+            @Schema(description = "Where the server itself sets gzip, or `null`.", nullable = true) String gzipLockedBy,
             @Schema(description = "Whether the Brotli native library loaded on this node; without it only gzip is "
                     + "sent.") boolean brotliNativeAvailable) {
     }
@@ -641,7 +647,8 @@ public class PlatformSettingsOperations {
     /** The platform mail account, without its secrets. */
     public record SmtpView(
             @Schema(description = "The mail server's host name.") String host,
-            @Schema(description = "Its port, or `null` for the default of the chosen TLS mode.") Integer port,
+            @Schema(description = "Its port, or `null` for the default of the chosen TLS mode.",
+                    nullable = true) Integer port,
             @Schema(description = "Whether Runway signs in.") boolean auth,
             @Schema(description = "The sign-in user name.") String username,
             @Schema(description = "The From address of every platform message.") String from,
@@ -649,9 +656,9 @@ public class PlatformSettingsOperations {
             @Schema(description = "Whether the connection is TLS from the start (port 465).") boolean ssl,
             @Schema(description = "`password` or `oauth2` (SASL XOAUTH2 with a client-credentials token).")
             String authMethod,
-            @Schema(description = "The OAuth2 token endpoint, or `null`.") String oauthTokenUrl,
-            @Schema(description = "The OAuth2 client ID, or `null`.") String oauthClientId,
-            @Schema(description = "The OAuth2 scope, or `null`.") String oauthScope,
+            @Schema(description = "The OAuth2 token endpoint, or `null`.", nullable = true) String oauthTokenUrl,
+            @Schema(description = "The OAuth2 client ID, or `null`.", nullable = true) String oauthClientId,
+            @Schema(description = "The OAuth2 scope, or `null`.", nullable = true) String oauthScope,
             @Schema(description = "Whether a password is stored. Its value is never returned.") boolean passwordSet,
             @Schema(description = "Whether an OAuth2 client secret is stored. Its value is never returned.")
             boolean oauthClientSecretSet,

@@ -3,6 +3,7 @@ package mx.quest.runway.security;
 import mx.quest.runway.endpoint.AnonymousRouteMatcher;
 import mx.quest.runway.endpoint.EndpointContributorRegistry;
 import mx.quest.runway.endpoint.PreAuthBodyLimit;
+import mx.quest.runway.site.Site;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -71,8 +72,11 @@ public class TenantSecurityConfig {
 
         // Per-realm AND per-site session keys: the tenant SecurityContext and CSRF token are stored under
         // <base>::<siteId>, so distinct sites (and the app realm) never share either — even in one session.
-        SiteScopedSecurityContextRepository contextRepository =
-                new SiteScopedSecurityContextRepository(siteResolver, SITE_SECURITY_CONTEXT_KEY);
+        // A site with a console address of its own is signed in to only there.
+        HostBoundSecurityContextRepository contextRepository = new HostBoundSecurityContextRepository(
+                new SiteScopedSecurityContextRepository(siteResolver, SITE_SECURITY_CONTEXT_KEY),
+                request -> siteResolver.current().filter(Site::separateConsole).isEmpty()
+                        || siteResolver.isConsoleHost(request.getServerName()));
         SiteScopedCsrfTokenRepository csrfRepository =
                 new SiteScopedCsrfTokenRepository(siteResolver, SITE_CSRF_TOKEN_KEY);
 

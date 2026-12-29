@@ -151,10 +151,32 @@ public class SiteStorageCeilings {
     }
 
     /**
-     * Runs {@code write} if it keeps {@code siteId}'s files within the ceiling, holding the site's lock across the
-     * check and the write. Accepted when the site is unlimited, when {@code incoming} is no larger than
-     * {@code replaced} (the folder does not grow), or when the usage minus {@code replaced} plus {@code incoming} is
-     * at most the ceiling.
+     * Refuses a write that would take {@code siteId}'s files over the ceiling. Accepted when the site is unlimited,
+     * when {@code incoming} is no larger than {@code replaced} (the folder does not grow), or when the usage, counted
+     * now, minus {@code replaced} plus {@code incoming} is at most the ceiling. {@link #write} decides by this, so a
+     * dry run that asks it gets the answer the write would.
+     *
+     * @param incoming the size of what would be written, in bytes
+     * @param replaced the current size of the file it would replace ({@code 0} or negative for a new file)
+     * @throws OverCeiling when the write would take the folder over the ceiling
+     */
+    public void requireRoom(String siteId, long incoming, long replaced) {
+        Ceiling ceiling = of(siteId);
+        long kept = Math.max(0, replaced);
+        if (!ceiling.limited() || incoming <= kept) {
+            return;
+        }
+        long used = measure(siteId);
+        if (used - kept + incoming > ceiling.bytes()) {
+            usage.put(siteId, used);
+            throw new OverCeiling(siteId, used, incoming - kept, ceiling.bytes());
+        }
+    }
+
+    /**
+     * Runs {@code write} if it keeps {@code siteId}'s files within the ceiling ({@link #requireRoom}), holding the
+     * site's lock across the check and the write. The lock is held for a site without a ceiling too: whatever
+     * {@code write} checks before it stores (that no file has the name yet) then still holds when it stores.
      *
      * @param incoming the size of what is written, in bytes
      * @param replaced the current size of the file it replaces ({@code 0} or negative for a new file), read under
@@ -163,22 +185,8 @@ public class SiteStorageCeilings {
      * @throws IOException when the write itself fails
      */
     public void write(String siteId, long incoming, LongSupplier replaced, Write write) throws IOException {
-        Ceiling ceiling = of(siteId);
-        if (!ceiling.limited()) {
-            try {
-                write.run();
-            } finally {
-                usage.invalidate(siteId);
-            }
-            return;
-        }
         synchronized (locks.computeIfAbsent(siteId, id -> new Object())) {
-            long used = measure(siteId);
-            long kept = Math.max(0, replaced.getAsLong());
-            if (incoming > kept && used - kept + incoming > ceiling.bytes()) {
-                usage.put(siteId, used);
-                throw new OverCeiling(siteId, used, incoming - kept, ceiling.bytes());
-            }
+            requireRoom(siteId, incoming, replaced.getAsLong());
             try {
                 write.run();
             } finally {

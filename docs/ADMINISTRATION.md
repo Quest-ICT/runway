@@ -22,7 +22,8 @@ the **plugins** it loads, the **sites** it hosts (create, suspend, resume, delet
 **application-level user accounts** (fellow operators), and the platform-wide settings. You do all
 of this from the **operator console** at `/__app`, after signing in at `/app/login`. The console answers on
 the default site's host names and on host names that serve no site (the server's IP address, `localhost`), but
-not on a host name that serves another site, or only on the names you list in `runway.console.hosts` (**§8.6**).
+not on a host name that serves another site, or only on the names you list in `runway.console.hosts`; and never on a
+public host of a site you gave script hosts to (**§8.6**).
 
 The console's top bar is organized into **dropdown groups**: **Dashboard** (top-level), **Sites**
 (Manage sites, Backups, Templates, Site master users), **Access** (App users, Permissions),
@@ -75,13 +76,30 @@ Clustering is **opt-in and off by default** (`runway.cluster.enabled`, set in th
 starts, no session repository is wired, and the container's own `HttpSession` is used: one instance, scaled
 vertically on a bigger host. Turned on, several instances run behind a load balancer — HTTP sessions live in
 a Hazelcast `IMap` shared by every node (so a session survives losing the node that created it, with no
-sticky-session requirement), and a Hazelcast topic relays cache-invalidation events (site, page, content and
-per-site plugin-config changes) so every node evicts in step. Each node is a Hazelcast member itself by
+sticky-session requirement), and a Hazelcast topic relays cache-invalidation events (site, page, content, per-site
+plugin-config and, since 1.6.0, platform-settings changes) so every node evicts in step. (A platform setting that
+applies at start-up, and a log level, still reach the other nodes only when they restart.) Each node is a Hazelcast
+member itself by
 default (`runway.cluster.topology: EMBEDDED`, `tcp-ip` discovery with an explicit member list), or a client
 of a separately-run grid (`CLIENT_SERVER`).
 
-**The clustering keys.** All of them live in the external `application.yml` (or the environment) of **every**
-node, with the same values on each, and are read once at startup: a change needs a restart of every node. None is
+**Every node works on the same files.** A relayed event says only *what* changed; each node then reads the file again.
+So every node must mount the same `external/` (the sites with their logs, the plugins, the accounts and
+`application.yml` included) and the same `backups/`, for reading and writing, with the service account under the same
+numeric user and group id. Nodes with a copy each look right at first, because the sessions are shared, but a page saved
+on one never appears on the other. What stays with each node is the release itself, `logs/` (the launcher's own output)
+and the systemd unit with its drop-ins (§6). Two things follow:
+
+- The platform secret key is in a drop-in, not in the shared folder: give every node the same one (`--secret-key`, §3),
+  or a password one node stores is unreadable on the others.
+- A value that must differ from node to node cannot be in the shared `application.yml`. Set it in the environment of
+  that node, which wins: `RUNWAY_NODE_NAME=web-1`, for example. Every node also runs the automatic backups (§13) when
+  they are on in the shared settings; to run them once, leave them off there and set
+  `RUNWAY_BACKUPS_SCHEDULE_ENABLED=true` on one node.
+
+**The clustering keys.** All of them live in the external `application.yml`, which the nodes share (or in the
+environment of **every** node, with the same values on each), and are read once at startup: a change needs a restart
+of every node. None is
 on a console screen, because one node's console cannot change the others. While `enabled` is `false` none of the
 other keys is read, so a mistake in them shows only when you switch clustering on. Nor are they read in WIZARD mode:
 clustering starts only once first-run setup is done.
@@ -93,7 +111,7 @@ clustering starts only once first-run setup is done.
 | `runway.cluster.topology` | `embedded` | `embedded`: every node is a Hazelcast member and reads only the `embedded.*` keys. `client-server` (or `CLIENT_SERVER`): every node is a client of a grid you run separately and reads only the `client.*` keys. Any other value stops startup. |
 | `runway.cluster.session-ttl` | `30m` | How long an idle signed-in session lives while clustering is on. **Keep it equal to `server.servlet.session.timeout`** (§8): with clustering on, this value decides the timeout, and with it off that one does, so equal values mean switching clustering never changes when people are signed out. Write the unit (`30m`, `2h`): a bare number is read as **milliseconds** here, unlike `server.servlet.session.timeout`, where it means seconds. On an embedded member the grid also drops idle session entries itself after this time, but never sooner than 60 seconds. |
 | `runway.cluster.sessions-map-name` | `runway.sessions` | The name of the distributed map that holds the sessions. Change it only when two separate Runway estates share one external grid (`CLIENT_SERVER`): with the same name they would share sessions. |
-| `runway.cluster.events-topic-name` | `runway.events` | The name of the distributed topic that carries "this changed, drop your cached copy" messages between nodes (site, page, content and per-site plugin-setting changes). Same rule as the map name: different estates on one grid need different names. |
+| `runway.cluster.events-topic-name` | `runway.events` | The name of the distributed topic that carries "this changed, drop your cached copy" messages between nodes (site, page, content, per-site plugin-setting and platform-settings changes). Same rule as the map name: different estates on one grid need different names. |
 | `runway.cluster.embedded.discovery` | `tcp-ip` | How embedded members find each other: `tcp-ip` (the `members` list below; use it in production) or `multicast` (members find each other on the local network; convenient for a test cluster, and `members` is then ignored). Written exactly so, in lower case; any other value stops startup with a message naming it. |
 | `runway.cluster.embedded.members` | empty | With `tcp-ip`: the members' addresses as `host:port`, for example `["10.0.0.1:5701", "10.0.0.2:5701"]`. |
 | `runway.cluster.embedded.port` | `5701` | The port this node's member listens on for the other members. Open it between the nodes in the host firewall, and nowhere else: it is the cluster's internal traffic, sessions included. |
@@ -916,13 +934,33 @@ smtp:
 ```
 
 The same file also keeps `settings:` (Server settings and the policy cards, §8.5), `siteQuotas:` (each site's
-bandwidth cap, §12), `siteStorageCeilings:` (each site's storage limit, §10), `embedHosts:` (§8.4) and `logLevels:`
-(the levels set on Activity → Logs → Log levels).
+bandwidth cap, §12), `siteStorageCeilings:` (each site's storage limit, §10), `embedHosts:` (§8.4), `logLevels:`
+(the levels set on Activity → Logs → Log levels), `mailChangedBy:` (§8.3) and, since 1.6.0, `scriptHosts:` and
+`siteScriptHosts:` (the script hosts, and which site gets which, §8.4):
+
+```yaml
+embedHosts:
+- id: youtube
+  label: YouTube videos
+  source: https://www.youtube-nocookie.com
+  directives: [frame-src]
+scriptHosts:
+- id: google-tag
+  label: Google Analytics
+  source: https://www.googletagmanager.com     # exactly https:// and a host, with an optional port
+  alsoDirectives: [connect-src]                # what else the same host needs; [] for nothing
+siteScriptHosts:
+  acme: [google-tag]                           # site id: the ids of the script hosts it gets
+```
 
 **Editing platform.yml by hand.** The running server reads this file once and keeps it in memory, so a hand edit
 applies only **after a restart** — and a save of any console page that writes this file before that restart writes
-the old values back over your edit. Stop the service, edit, start it. An unknown `passwordStrength` is logged and
-ignored (the `application.yml` profile is used).
+the old values back over your edit. Stop the service, edit, start it. Prefer the screens or the API for the embed hosts
+and script hosts: they check an entry before they store it. A wrong entry written by hand in one of the host lists
+(`embedHosts:`, `scriptHosts:`, `siteScriptHosts:`) is ignored: the log names it once, the other entries work, and it
+stays in the file for you to correct (§8.4). A key the server does not know is ignored, and gone after the next save. An
+unknown `passwordStrength` is logged and ignored (the `application.yml` profile is used). A file that is not valid YAML
+stops the server from starting, and the log says where it is broken: keep a copy before you edit.
 
 **Clear template cache.** Below the settings form, **Clear template cache** empties the cache of parsed
 page and chrome templates on **the node that answers you**. You normally never need it: Runway keeps the
@@ -994,7 +1032,8 @@ link to that host would hand the sender the token. The address comes from what R
   with no port. A site with no host name offers no recovery, and nor does one whose first host is `localhost` (or
   `127.0.0.1`, `::1`) and that has no base URL: that is what the setup wizard gives the default site, and
   `https://localhost` reaches nobody who reads the mail. **A site served over plain `http` or on a port other than
-  443 needs its base URL set** (§10, *The site's base URL*), or its links point at `https://` and port 443.
+  443 needs its base URL set** (§10, *The site's base URL*), or its links point at `https://` and port 443. A site
+  whose console has **an address of its own** (§10, *A separate address for the site's console*) gets its links there.
 - **The application console:** with `runway.console.hosts` set (§8.6), the listed name the request came in on (as
   listed: case and a trailing dot in the request do not count), the request's scheme, and the port listed with the
   name if any, else the request's. The request's port is whatever the client wrote in its `Host` header (through a
@@ -1003,19 +1042,21 @@ link to that host would hand the sender the token. The address comes from what R
   without one, the console offers no recovery: set `runway.console.hosts`, or give the default site a public host
   name first, or a base URL.
 
-**Who decides the console's link.** Without `runway.console.hosts`, whoever sets the default site's hosts or base URL
-decides where the platform accounts' reset links go. So only a platform administrator (the application master or a
-wildcard administrator) can edit the default site's hosts, even where `MANAGE_SITE_HOSTS` is delegated, and a
-restore made from the site's own console keeps the site's hosts and base URL (§10). Choosing **which** site is the
+**Who decides the console's link.** Without `runway.console.hosts`, whoever sets the default site's hosts, base URL or
+console address decides where the platform accounts' reset links go. So only a platform administrator (the application
+master or a wildcard administrator) can edit the default site's hosts, even where `MANAGE_SITE_HOSTS` is delegated, and a
+restore made from the site's own console keeps the site's hosts, base URL and console address (§10). Choosing
+**which** site is the
 default decides it just as much, so an API token needs `MANAGE_TENANCIES` as well for that (since 1.5.1), whether through
 the platform settings, the default-site call or a demo installed as the default. Setting `runway.console.hosts`
 takes the default site out of it altogether.
 
-**Who decides a site's links.** A site's reset mails link to its base URL or, without one, its first host, so whoever
-sets those can receive the reset tokens of its superadmins and users. Since 1.5.1 only a platform administrator can
+**Who decides a site's links.** A site's reset mails link to its console address or, without one, to its base URL or
+its first host, so whoever sets those can receive the reset tokens of its superadmins and users. Since 1.5.1 only a platform administrator can
 change them, for any site: someone who holds only `MANAGE_SITE_HOSTS` still adds, removes and reorders the site's other
-hosts (§10). An API token that restores a site needs `MANAGE_TENANCIES` too to take a different base URL or first host
-from the backup, and a site created from a backup takes the backup's base URL only then.
+hosts (§10). An API token that restores a site needs `MANAGE_TENANCIES` too to take a different base URL, first host or
+console address from the backup (`site.link-origin` otherwise), and a site created from a backup takes the backup's
+base URL only then, and never its console address.
 
 **Who decides where platform mail goes.** Every reset link travels through the platform mail account (§8.1), so
 whoever points it at a server of theirs can read them all. Since 1.5.1, a change of the account other than of its
@@ -1120,9 +1161,9 @@ private: without it the nonce of a page version cannot be computed in advance fr
 - **Rotate** it by deleting the file and restarting the service: every nonce changes, and — because
   the page version folds a fingerprint of the secret — every page's ETag changes with it, so no browser
   or CDN can pair an old page body with a new header. Expect one full re-render per page afterwards.
-- **Several nodes** (clustering, §2): give every node the same file (copy it, `600`, same owner) so a
-  `304` from one node matches a page cached from another. With different files each node simply has
-  its own ETags — still correct, just fewer `304`s.
+- **Several nodes** (clustering, §2) share the file with the rest of `external/`, so a `304` from one node matches a page
+  cached from another. After a rotation, restart every node: one still running keeps the old secret, and until then the
+  nodes have different ETags (still correct, just fewer `304`s).
 - **If the file is unusable** (unreadable, truncated), public pages fall back to the allowlist policy and
   an ERROR is logged once at the first page request; nothing breaks. Fix or delete the file and restart.
 
@@ -1208,22 +1249,88 @@ directives it may join: `frame-src` (embedded pages and players), `img-src`, `me
 **public** pages get it; its console, sign-in and recovery pages never do, nor does any other site. The list
 shows how many sites use each host. Removing a host takes it away from every site on its next page, and a site's
 own file (`sites/<id>/csp.yml`) only ever counts hosts still on your list, so a restored or imported backup cannot
-widen anything. Changes apply at once, with no restart.
+widen anything. Changes apply at once, with no restart. An entry written into `platform.yml` by hand is ignored, with
+one warning in the log, when it has no id or its source is not one host; `script-src` and anything else outside the six
+directives above is left out of it.
 
-*Why scripts are not offered:* on a public page a `<script src>` in the markup runs only when the edge has stamped
-it with the page's nonce, and that follows the platform-wide `script-src` allowlist, so a script host added for one
-site would not run. A script host for those tags therefore stays a platform decision (`runway.csp.extra-hosts`, or a
-plugin that declares its hosts). *Why approval at all:* the policy is a security boundary between sites that share
-the server; letting a site manager type any source would let one compromised account load content from anywhere
-into that site's pages.
+*Why approval at all:* the policy is a security boundary between sites that share the server; letting a site manager
+type any source would let one compromised account load content from anywhere into that site's pages. Hosts for
+**scripts** are not on this list, because a site switches these on itself: you assign them (next).
+
+**Script hosts: a third party's scripts on one site.** Since 1.6.0 you can let one site's public pages take scripts from
+a host such as Google Analytics, without opening it to every site (`extra-hosts`) and without giving up the site's
+strict policy:
+
+1. **Give the site's console an address of its own** (**Sites → Edit hosts → Console address**, §10). It is required: a
+   script can act as anyone signed in on the address it runs on. The site must list at least one public host too: the
+   scripts apply only on those.
+2. **Add the host** under **Settings → Embed hosts → Script hosts**: an id (`google-tag`), a name, the source, and
+   whatever else the same host needs, such as `connect-src` for the data its script sends. A script source is exactly
+   `https://` and a host, with an optional port; no wildcard, which could cover names that other people control.
+3. **Assign it** in the site's row on **Sites**, **Scripts**.
+4. **Hosts the script only sends data to** are ordinary embed hosts (`connect-src`, `img-src`): approve them above, and
+   the site switches them on.
+
+From its next page on, a `<script src>` from that host in the site's markup runs, and so does one that a script of the
+site adds, under the strict policy too. Under the strict policy a vendor's file can load no further file from a host you
+did not assign, by any means: if it needs one, assign that host as well. A vendor's snippet usually has an inline part, which stays blocked: put that part
+in a file of the site. For Google Analytics, `/static/analytics.js` holds the `dataLayer` and `gtag('config', …)` lines,
+and the page has:
+
+```html
+<script src="/static/analytics.js"></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XXXX"></script>
+```
+
+**It decides only where the policy is enforced.** In the shipped `report` mode (`runway.csp.mode`) the browser reports
+what the policy does not allow and runs it all the same, so a `<script src>` in the pages runs with or without an
+assignment. The assignment decides once `runway.csp.mode` is `enforce`, and in `report` mode on a site with the strict
+policy. And without the strict policy a script of the site itself can always load others from any host (*What the
+policy does not stop*, below).
+
+**What you decide by assigning one.** Whoever controls the host decides what its scripts do to the visitors of those
+pages: read what they type, change what they see. `www.googletagmanager.com` serves every Google container, not only
+yours. The site manager sees the list on **Site config** and cannot change it.
+
+**Where they apply.** Only on the public hosts the site **lists**. The operator console stops answering on the public
+hosts of a site with script hosts, the default site's included (**§8.6**): sign in on the default site's console address,
+the server's address, or a name in `runway.console.hosts`. If that list is set, one of its names must stay off every
+such site, or the assignment is refused.
+
+**On the default site, list every name it answers on before you assign one.** A name no site lists, such as the server's
+address, shows the default site; where the operator console answers on such a name, that ends with the first assignment.
+Its pages hold the vendor's tag whatever the policy says, and the tag would run beside your sign-in while the policy only
+reports, or when a script of the site adds it. Someone who opens such a name in a browser over `https` is sent to the same
+page on the site's public address; anything else, a load balancer's check of `/` included, gets `404`, so point such a
+check at `/actuator/health` or `/__health`. With `runway.console.hosts` set, only its names lose the pages. Make sure that
+the site's base URL, if it has one, names a listed host.
+
+**Taking one back.** Remove it from the site, or from the list, which takes it from every site. It applies to the next
+page the server sends; a copy that a browser or a CDN holds keeps the script until it expires
+(`runway.http-cache.public-pages`, five minutes as shipped). On a cluster every node follows at once. **In an
+emergency**, such as a host that was broken into, keep this order:
+
+1. Take the `<script src>` out of the site's pages and templates, and out of any script of the site that loads it. Where
+   the policy is not enforced, only this stops the script.
+2. Remove the script host.
+3. Purge the CDN.
+
+Once a site has no script host, the operator console may answer on its public hosts again (**§8.6**), which is why the
+tag goes first. Both lists are in `platform.yml` (`scriptHosts`, `siteScriptHosts`), never in the site's folder, so a
+backup neither carries nor brings one. An entry written there by hand obeys the same rules: one with a wildcard, a
+keyword or no source reaches no site, and the log names it. A release before 1.6.0 does not know them: see *Rolling back
+from 1.6.0* in §15 first. The changes are in the activity log: `platform.script-host-saved`,
+`platform.script-host-removed` and `site.script-hosts-changed`. An API token needs `CONFIGURE_PLATFORM` **and**
+`MANAGE_TENANCIES` for any of them.
 
 **A stricter policy for one site.** Under **Site config → Strict security policy** (permission *Configure site*) a site
 puts its **public** pages on a policy of its own: every source is `'self'`, with none of the platform's `extra-hosts`,
 no plugin hosts (the CAPTCHA's) and no `'unsafe-inline'` for styles; images may also be `data:`, and no page may show the
 site's in a frame. The approved embed hosts the site switched on still count. It is **always enforced**, also while
 `runway.csp.mode` is `report`; with `mode: off` no policy is sent, this one included. There is no `'strict-dynamic'`, so
-a script of the site cannot load another from elsewhere. `form-action`, `base-uri`, the report address and
-`upgrade-insecure-requests` stay as you configured them. The console,
+a script of the site can load others only from the site itself, except from a script host you assigned to the site. `form-action`, `base-uri`, the report address and
+`upgrade-insecure-requests` stay as you configured them. The site's pages carry no nonce, because whatever a script with
+a nonce loads through `import()` is accepted from any host, and so is a redirect. The console,
 the sign-in and the recovery pages keep the platform's policy. On disk it is `strict: true` in `sites/<id>/csp.yml`; after
 editing the file by hand, reload the site (`POST /__reload/site/<id>`, Operations §2.1) or restart. A word there that is
 neither yes nor no counts as `true`, and while the file cannot be read the site keeps the policy it had; the server log
@@ -1248,11 +1355,13 @@ session), which keep their look. Violations reach the same collector, `/__csp-re
   origin (the same host name). A script on a public page can call `/__admin` with the session of a site user who
   is signed in in the same browser, read the form token from a console page and submit the form as that user.
   Nothing in the console's own headers prevents it, because the script runs in the public page. Treat a site's
-  scripts as able to act as that site's signed-in console users.
+  scripts as able to act as that site's signed-in console users, unless the site's console has **an address of its
+  own** (§10, *A separate address for the site's console*), which is what separates the two.
 
 That is why the **operator console is kept off site host names** (**§8.6**): it does not answer on
 a host name that serves a site other than the default one, so another site's scripts never share an origin with an
-operator's session. The default site's own scripts still do, when you sign in on its host name: for the strongest
+operator's session. The default site's own scripts still do, when you sign in on its host name (not those of a script
+host you assigned to it: the console does not answer there then): for the strongest
 separation, list a host name of its own in `runway.console.hosts` (one that serves no site) and sign in only there.
 
 ### 8.5 Server settings and the policy cards
@@ -1315,6 +1424,11 @@ and everything under it, the sign-in page `/app/login`, `/app/logout`, and passw
   **another** site, those paths answer `404` with that site's own "not found" page. (The response is not
   byte-for-byte an unknown page's: some headers differ, so a careful prober can tell a console path exists. It
   cannot reach it.) With no default site, only host names that serve no site work.
+- **Never on a public host of a site with script hosts** (§8.4), whichever of the two rules applies. The default site's
+  console address, if it has one, still works. And while the default site has script hosts, the names that serve no site
+  serve only the consoles where this one answers, not the default site's pages.
+- **An operator's sign-in counts only where the console answers.** A session opened on a name before the rule changed
+  opens nothing there any more, `/actuator/**` included; a metrics token still works on any name.
 - **With `runway.console.hosts` set**, it answers only on the names in the list. Every other name gets the `404`,
   the default site's names and the server's address included, unless you list them.
 
@@ -1327,7 +1441,8 @@ runway:
 
 Names are compared without case and without the port. There is no console field for this: a wrong value would lock
 every operator out of the console, and the file on the server is how you get back in. Change it, then restart. In a
-cluster each node reads its own file, so give every node the same list (each node's own address may be added).
+cluster the nodes share the file and each reads it when it starts: restart every node, and list each node's own address
+if you want to reach one node by it.
 
 **Behind a proxy.** The host name compared is the one the request names. With `runway.proxy.forwarded-headers` on, that
 is `X-Forwarded-Host` when the trusted proxy sends one, so the proxy must **set** that header from the request's own
@@ -1342,8 +1457,7 @@ http-request set-header X-Forwarded-Host %[req.hdr(host)]
 nginx: `proxy_set_header X-Forwarded-Host $host;`. A page on another site still cannot carry the operator's session
 (browsers keep that cookie on the console's host name), but nothing should let it name that host.
 Under the default rule the console also follows the **default site** setting: choosing another default site
-changes which names work at once on the node where you saved it (platform settings are not relayed between nodes, so
-restart the others).
+changes which names work at once, on every node of a cluster since 1.6.0 (before, on the node where you saved it).
 
 *Why:* a site's managers decide what scripts run on its pages (**§8.4**, *What the policy does not stop*). If you
 signed in to the console through that site's host name, those scripts would share the origin with your session and
@@ -1354,13 +1468,16 @@ the console's own pages can prevent that; a different host name does. Best: give
 address for emergencies, in `runway.console.hosts`.
 
 **What does not change.** A site's own console (`/__admin`, `/login`, `/forgot-password`, `/reset`) still answers
-on that site's host names. Public pages are unchanged. `/actuator/**` (health, Prometheus) still answers on any host
+on that site's host names, unless you give it an address of its own (§10). (The default site's console address, if it
+has one, serves the operator console too, under the default rule: no page of any site runs there.) Public pages are unchanged. `/actuator/**` (health, Prometheus) still answers on any host
 name, so monitoring by address keeps working. The first-run wizard (`/setup`) is not affected: the rule starts once
 setup is done.
 
 **The log.** The first time a host name is refused, the server logs one `INFO` line: *"Operator console refused on
-host 'shop.example.com' (it serves the site 'shop', not the default site) …"*, followed by what to do. That host is
-not logged again until the next restart, however many requests it gets.
+host 'shop.example.com' (it serves the site 'shop', not the default site) …"*, followed by what to do. On a public host
+of a site with script hosts it reads *"(it serves the site 'shop', which has script hosts)"* and names where to sign in
+instead: listing that name in `runway.console.hosts` does not help. A host is not logged again until the next restart,
+however many requests it gets.
 
 **Verify** (on the server, against the app port):
 
@@ -1625,6 +1742,7 @@ only at a site reload or a restart (**§12.2**). The keys, as the file writes th
 | `hosts` | a YAML list of hostnames, the primary first (rules under *Editing a site's hosts*) | Edit hosts |
 | `defaultLocale`, `locales` | language tags with a hyphen, such as `pt-BR`; `pt_BR` in a hand edit reads the same. The default is put first in `locales` if it is not there already | Edit (here) or Site config |
 | `baseUrl` | an origin such as `https://www.example.com`, or `null` for the first host | Edit hosts |
+| `consoleUrl` | an origin such as `https://admin.example.com`, or `null` for the console on the public hosts. One that cannot be used (not an origin, or a host already in use) leaves the console answering nowhere, with a WARN in the log | Edit hosts |
 | `status` | `ACTIVE` or `SUSPENDED`, in capitals | Suspend / Resume |
 | `maintenance`, `maintenanceMessage` | `true`/`false`, and the plain-text message | Settings → Maintenance (the site manager) |
 | `editorial` | `advisory`, `enforced` or `reviewed` | Site config (the site manager) |
@@ -1715,7 +1833,8 @@ wherever a site gets hosts: creating a site, installing a demo, and creating a s
 malformed host or one another site answers on, before anything is created. Restoring a backup brings back the
 hosts and base URL the site had when the backup was taken when it is made from the application console (a host
 given to another site since then is left off, the log says which: `restored site '…' without host(s) […]`, and you
-can add it back with **Edit hosts** once it is free). After such a restore, and after creating a site from a backup,
+can add it back with **Edit hosts** once it is free; a host or a base URL in the backup that is not a valid one is left
+off too, with a warning). After such a restore, and after creating a site from a backup,
 the Backups screen shows the site's hosts and base URL **as they now are**, with the same editor as **Edit hosts**:
 check them before anything else, because a backup taken on another installation, or before the site moved, brings
 back how it was reached then. A restore made from the site's own console keeps the hosts and
@@ -1756,8 +1875,8 @@ editing is gated by the **grantable** `MANAGE_SITE_HOSTS` permission, so you can
 operator role or user on the **Permissions** screen (**§9.1**) without granting the full tenancy
 lifecycle. The application superadmin always has it. Two things stay with a platform administrator (the application
 master or a wildcard administrator), because password-reset links go there (§8.3): **where a site's links point**, that
-is its base URL or, without one, its first host; and everything about the **default site**'s hosts. The activity line
-(`site.hosts-updated`) records the hosts and the base URL the site has after the change.
+is its base URL or, without one, its first host, and its console address; and everything about the **default site**'s
+hosts. The activity line (`site.hosts-updated`) records the hosts and both addresses the site has after the change.
 
 **The site's base URL.** The same dialog has a **Base URL** field (`baseUrl` in the site's `site.yml`): the origin
 every absolute link of the site is built on — canonical and alternate-language links, the sitemap, structured data
@@ -1769,6 +1888,67 @@ at the root of its host — and it is stored lowercased without a trailing `/`. 
 hosts (a CDN name, for example), but then make sure that name reaches the site, or every canonical link points
 nowhere. When set, the Sites row shows it ("Links: …"). It takes effect on the next request; the site manager
 cannot change it.
+
+**A separate address for the site's console.** Since 1.6.0 the same dialog has a **Console address** field
+(`consoleUrl` in `site.yml`), such as `https://admin.example.com`. Empty, the default, leaves the console on the
+site's public hosts, as always. Set it when scripts you do not fully trust run on the public pages: on a shared address
+they can act as a site manager who is signed in in the same browser (**§8.4**), and only a different host name stops
+that. With an address set, from the next request on:
+
+| | On the site's public hosts | On the console address |
+|---|---|---|
+| The console: `/__admin`, `/login`, `/logout`, `/forgot-password`, `/reset` | `404`, the site's own "not found" page | answers |
+| The site's pages and plugin pages | answer | `/` leads to the console. A person who opens any other address, by a link on a console screen for example, is sent to the same address on the site's public host (its base URL or, without one, its first host). A script, an image or a program gets `404` |
+| Files under `/static/`, and the site's icons | answer | answer, for the page preview and the console's screens, but sandboxed: a file opened there runs no script |
+| While the site is in maintenance | `503` | everything above works, the page preview's files included |
+| Above the monthly traffic cap | `503` | the console and its actions work; files under `/static/` and the icons answer `503`, so the page preview has no styles |
+
+Browsers say that a person is opening an address only over `https`, and on `localhost`; on a console address served over
+plain `http` such a link gets `404`.
+
+1. **Choose a host name no site uses**, not even this one. Only a scheme, a host name and an optional port are accepted.
+2. **Make the name reach this server first**, with a certificate, through the same proxy as the public hosts. Runway
+   does not check it. Until it works, nobody can sign in to that site's console. **If the site's sign-in asks for a
+   CAPTCHA**, also add the name to its reCAPTCHA key's domains at Google, and keep the ones that are there: on a name the
+   key does not list, nobody can pass the challenge (§12.3).
+3. **Save it in Edit hosts when nobody is working in that console**, then open the address: the site's sign-in page must
+   appear. Have a site manager **sign in** there, not only look at the page. Site managers use that address from now on,
+   and their password-reset links lead there; tell them the address, which the screen repeats when you save. It applies at
+   once: changes not yet saved in a screen open on a public host are lost, reset links already mailed must be requested
+   again, and a sign-in on a public host counts for nothing any more, plugin pages included.
+
+**If it goes wrong, empty the field in Edit hosts**: the application console does not depend on it. If only the CAPTCHA
+stops them, **Disable CAPTCHA** in the site's row on **Sites** lets them in without giving up the address. An address that you
+remove or change no longer belongs to the site, and a name that no site has shows the **default site** (below), its
+sign-in page included. A manager who opens an old bookmark would type their password there. So take the old name out of
+your DNS or proxy, or redirect it to the new address, and tell the managers. Reset links mailed to the old address do not
+work there. Because reset links go to this address, only a platform administrator can change it (an API token needs
+`MANAGE_TENANCIES`).
+
+**One domain or two.** The names may share a domain (`www.example.com` and `admin.example.com`): a script on a public page
+can then neither read the console nor act on it. It can still get in the way: it may set cookies for the whole of
+`example.com`, which the browser sends to the console too, and keep a manager from signing in with a second session cookie
+or with too many cookies. The signs are `400` errors on every console page in one browser (*Duplicate sessions* in the
+server log), or a sign-in that does not last; deleting the browser's cookies for the domain ends it until the next visit
+to the public site. If you do not trust the scripts that far, use a name under **another registered domain**, where they
+can set nothing. Do not set `server.servlet.session.cookie.domain`, which would share the sign-in session among all the
+names under it.
+
+In the page preview, links lead nowhere, since the pages are on another host, and widgets that call the site's public
+addresses (a live search box) show no data. The address asks search engines to stay away (`X-Robots-Tag`, `robots.txt`).
+Requests for public pages on it stay out of the site's own access log and Insights; the platform's log has them.
+
+A **restore** treats it like the hosts: keeping the site's hosts keeps it; taking the backup's takes the backup's
+address, or keeps the site's own when the backup has none or its host is in use. When neither can be used, because the
+backup has the site's pages on that very name, the site is left without one, with a warning, and its console answers on
+the public hosts again. **A site with script hosts is never left without one**: it keeps the address it has, that name is
+left out of the backup's hosts and base URL, and the report says so. The same goes for the names in
+`runway.console.hosts` (§8.6): the ones that the operator console could not do without stay out of the restored hosts. Only
+when there is no address to keep is the restore refused (`site.console-url-required`), with nothing changed; restore with
+the site's own hosts, or take the script hosts away first. A site created from a backup, and a
+transfer copy, have none. **Before you go back to a release older than 1.6.0**, read *Rolling back from
+1.6.0* in §15: the console answers on the public hosts again there, and a change of the site made there drops the
+address.
 
 **The default site (catch-all).** One site can be marked the **default** on the **Settings** screen
 (**§8.1**); it answers every request whose `Host` is not bound to another site — so a brand-new
@@ -1909,6 +2089,37 @@ solve different problems and the file-set allowlist that makes seeding safe is e
 **Verify it.** Install a demo on a test host, point a hosts entry at that host (or set it default), then browse
 it, switch its language if it is localized, and try its plugin widgets, such as the search box (with the `search`
 plugin installed). Delete it afterward to confirm it removes cleanly like any other site.
+
+### 10.3 Creating a site by hand, in the data folder
+
+For a script, or a server whose console is out of reach. The **Sites** screen and `POST /__api/v1/app/sites` do the same
+with every check, so prefer them.
+
+1. **Look first**: no other site may list the host. Nothing checks it when you write the file yourself:
+   `grep -rn "example.org" external/sites/*/site.yml`.
+2. Create `external/sites/<id>/site.yml`. The id is the folder's name: letters, digits, `.`, `_` and `-`.
+
+   ```yaml
+   id: example
+   name: "Example"
+   hosts:
+   - example.org
+   - www.example.org
+   defaultLocale: en
+   locales:
+   - en
+   status: ACTIVE
+   searchEngines: hidden   # leave this line out to let search engines index it
+   ```
+3. Put its pages in `external/sites/<id>/templates/`: `index.html`, and `index.meta.yml` with at least `path: /` and a
+   `title:` per language. Copy `_master.html` and `_master.th.xml` from another site too: without a master template the
+   site's health check says `degraded`.
+4. Give the files to the account Runway runs as, mode `0640` and folders `0750`, and on SELinux run `restorecon -R` on the
+   folder.
+5. **Load it** without a restart through the reload endpoint of §12.2, `POST /__reload/site/<id>`, or restart Runway.
+
+The site then serves its pages and nobody can sign in to it. When someone has to, create its superadmin under **Site
+master users**. From there it is a site like any other: it can be edited, backed up and deleted from the console.
 
 ## 11. Installing & managing plugins
 
@@ -2338,9 +2549,10 @@ The test answers are fixed categories. The status and *Last error* on the screen
 carry the driver's own message (never a password): the exception, its SQL state and the text, which is where the
 detail is.
 
-**Clusters.** Every node needs the same `external/plugin-settings/database.yml` and provider file
-(`database-postgresql.yml` or `database-mariadb.yml`) and the same platform secret key
-(`runway.security.secret-key`), because the password is stored encrypted with it. The database is shared, so a site
+**Clusters.** The nodes share `external/plugin-settings/database.yml` and the provider file
+(`database-postgresql.yml` or `database-mariadb.yml`) with the rest of `external/` (§2). Every node also needs the same
+platform secret key (`runway.security.secret-key`), because the password is stored encrypted with it. The database is
+shared, so a site
 deleted on one node has its schema dropped once, by that node. To change the server or the provider, stop **every**
 node first.
 
@@ -2654,11 +2866,19 @@ nothing until the caches are refreshed — silently. `POST /__reload/site/<id>` 
 
 What a reload re-reads: the site record and its host routing, per-site plugin settings, SEO, icons and the web
 manifest, template parameters (`params.yml`), widget-instance config (`widget-instances.yml`), messages, users and
-permissions, documents — and the site's **parsed templates** (its pages, `_master` and fragments). Template files
+permissions, documents and which of them are withheld (`doc-state.yml`), contact details (`contact.yml`), log settings
+(`log.yml`) — and the site's **parsed templates** (its pages, `_master` and fragments). Template files
 (`.html`, `.th.xml`, `.meta.yml` — pages, masters and fragments alike) and message bundles
 (`i18n/messages*.properties`) edited on disk need no reload — they show on the next request by themselves
 (Operations §5.2); the reload evicts them anyway, so "reload this site" after editing its files never leaves a
 doubt.
+
+**A settings file that cannot be read** (a typo, a permission) does not reset the site: the last values read from it stay
+in force, the server tries it again every few seconds, and the log says so once. If nothing was ever read from it since
+the start, the site has none of those settings, except where that would do harm: every document of the site is withheld
+until `doc-state.yml` can be read, and no log is deleted until `log.yml` can. Saving the settings on the console or through
+the API writes a good file and keeps the broken one beside it as `<name>.malformed-<time>`. This holds for `seo.yml`,
+`manifest.yml`, `contact.yml`, `params.yml`, `log.yml`, `doc-state.yml` and `csp.yml`.
 
 **The rule of thumb: content is live, configuration applies at the reload.** Templates (pages, masters, fragments)
 and messages edited on disk are served on the next request. Configuration — `site.yml`, `seo.yml`, `manifest.yml`,
@@ -2865,7 +3085,10 @@ transfer, or a saved backup), deleting and restoring — is a line in that site'
 `/__app/backups` are in the platform's activity log, under the same names, and not in the site's journal. **A
 restore keeps the site's logs and traffic history** (on either console): it replaces the content only, so the
 journal still holds what happened before it; logs or stats inside an archive are ignored, as no backup writes them.
-A site created from a backup starts its own logs.
+It keeps the site's **log settings** too (how many days logs are kept, whether addresses are anonymized), whatever the
+choices: with the backup's, the next daily clean-up could delete the journal the restore just kept. When the backup's are
+different, the restore and its dry run say so among the warnings. A site created from a backup starts its own logs, with
+the backup's log settings.
 
 **Pending editorial work travels with the site.** On a site whose manager has turned on review
 (*Site Manager & Designer Guide* §10), changes waiting for approval are kept beside their pages under
@@ -2907,7 +3130,8 @@ with:
 - every per-site plugin value that is **declared** secret, stored `ENC(...)`, or **named** like a credential
   (`secret`, `password`, `passwd`, `token`, `credential`, `apiKey`, `privateKey`) — **blanked** at any depth,
   including inside nested maps and lists, and kept as an empty key so the recipient sees what to fill in;
-- `site.yml` hostnames and base URL replaced with a reserved `<siteId>.example.com` placeholder;
+- `site.yml` hostnames and base URL replaced with a reserved `<siteId>.example.com` placeholder, and the console's
+  own address left out;
 - **participant exports skipped** — a plugin's out-of-folder state, which is either regenerable (a search
   index) or personal data that must not travel;
 - **plugin personal data omitted** — every file a plugin declares as personal in its
@@ -3005,8 +3229,10 @@ schedule work of their own.
 **Off-host mirror.** Set `offsite-dir` to an absolute path — ideally a **mounted remote share**
 (NFS/SMB/rclone-mount) or a second disk — and every newly-created backup (manual *or* scheduled)
 is copied there as `<offsite-dir>/<siteId>/<name>.zip`, so a copy survives loss of the deployment
-host. It is **best-effort**: if the target is unwritable (share unmounted) the local backup still
-succeeds and a warning is logged. Off-host copies are pruned by the same retention policy. (Runway
+host. A backup is named `.zip` only once it is complete: a `.zip.part` file is one still being written, or one that
+never finished, which the next backup of that site removes, off-host too where the share lets files be deleted. On a share
+that lets files be created but not renamed, the copy goes straight to its `.zip` name. The mirror is **best-effort**: if
+the target is unwritable (share unmounted) the local backup still succeeds and a warning is logged. Off-host copies are pruned by the same retention policy. (Runway
 does not push to object storage such as S3/GCS directly — mount it, or run a sidecar sync from the
 off-host directory. Runway writes the copies `0640` in folders `0750` (§16), so a sync job running as another
 user needs read access: give it an ACL on that folder, `sudo setfacl -R -m u:<user>:rX -m d:u:<user>:rX <offsite-dir>`.)
@@ -3087,9 +3313,9 @@ traffic and its managers' actions (see the Site manager guide, §3).
 | Sign-in and recovery | `login.success`, `login.failure` (with the client IP), `logout`, `recovery.requested` (a reset link was issued to that account), `recovery.completed` (the account's password was reset through the link), `account.password-changed`, `account.profile-changed` (own name or recovery email), `account.password-check-failed` (a wrong current password on the Account page) |
 | App users and site superadmins | `appuser.created` / `updated` / `suspended` / `resumed` / `password-reset` / `deleted`, `master.created` / `edited` / `password-reset` / `assigned` / `unassigned` / `suspended` / `resumed` / `deleted` |
 | Roles and permissions (`/__app/permissions`) | `permissions.role-assigned` / `role-revoked` (a user's roles), `permissions.permission-granted` / `permission-revoked` (a user's direct grants), `permissions.role-permission-granted` / `role-permission-revoked` (a role's grants), `permissions.role-created` / `role-deleted`, `permissions.role-inherit-added` / `role-inherit-removed` |
-| Sites | `site.created`, `site.updated`, `site.quota-changed`, `site.storage-ceiling-changed`, `site.suspended`, `site.resumed`, `site.deleted`, `site.hosts-updated`, `site.captcha-disabled`, `site.search-engines-changed`, `demo.installed`, `platform.default-site-changed` |
+| Sites | `site.created`, `site.updated`, `site.quota-changed`, `site.storage-ceiling-changed`, `site.suspended`, `site.resumed`, `site.deleted`, `site.hosts-updated`, `site.script-hosts-changed`, `site.captcha-disabled`, `site.search-engines-changed`, `demo.installed`, `platform.default-site-changed` |
 | Backups | `backup.saved`, `backup.downloaded`, `backup.deleted`, `site.restored`, `site.created-from-backup` |
-| Platform | `platform.settings-changed`, `platform.mail-confirmed` (the superadmin confirmed a mail account someone else changed), `platform.test-email`, `platform.restart`, `platform.kernel-settings-changed`, `platform.kernel-setting-adopted`, `platform.embed-host-saved`, `platform.embed-host-removed`, `platform.log-level-changed`, `platform.template-cache-cleared` |
+| Platform | `platform.settings-changed`, `platform.mail-confirmed` (the superadmin confirmed a mail account someone else changed), `platform.test-email`, `platform.restart`, `platform.kernel-settings-changed`, `platform.kernel-setting-adopted`, `platform.embed-host-saved`, `platform.embed-host-removed`, `platform.script-host-saved`, `platform.script-host-removed`, `platform.log-level-changed`, `platform.template-cache-cleared` |
 | Site templates | `site-template.created` / `imported` / `renamed` / `file-saved` / `file-reset` / `reset` / `deleted` |
 | Plugins | `plugin.installed`, `plugin.enabled`, `plugin.disabled`, `plugin.uninstalled`, `plugin.retried`, `plugin.settings-changed` |
 | Protection (the protection plugin) | `protection.settings-changed` (the names of the fields that changed), `protection.ip-blocked` (the address and how long), `protection.ip-unblocked` |
@@ -3153,7 +3379,8 @@ Each site keeps its own access log (its public traffic) and audit log (its manag
   `runway.access` log lines (Operations §3) are not affected.
 - `runway.logs.max-retention-days` (default `90`) — the longest a site may keep its logs. Each site chooses its own
   retention on its Logs screen (30 days unless it changes it), up to this; a lower platform value holds a site that
-  chose more to the new value from the next restart (§8.5). `0` or a negative value (only possible in
+  chose more to the new value from the next restart (§8.5). The site's own number stays stored, and holds again if you
+  raise the limit. `0` or a negative value (only possible in
   `application.yml`) means 1 day.
 - `runway.logs.queue-capacity` (default `8192`, at least `16`) — log lines wait in a queue between the request and
   the disk, so a slow disk never slows a page. When the queue is full, new lines are **dropped**, not waited for:
@@ -3332,7 +3559,8 @@ the default site, or install a demo site that becomes the default: each rewrites
 blocks. The same holds for a site's `site.yml`: any change to the site (its settings, hosts, base URL, maintenance,
 suspension, a restore) rewrites it without what the older release does not know. Under 1.4.1 or earlier that is the
 **hidden from search engines** setting: the site is served as visible there, and after such a change it is still
-visible when you roll forward. Note the hidden sites before the flip (the card on the console's home lists them), and
+visible when you roll forward. Under 1.5.2 or earlier it is also the site's **console address** (next paragraph). Note
+the hidden sites before the flip (the card on the console's home lists them), and
 hide them again afterwards if needed. **On a cluster**, upgrade every node before you use a setting the older release
 does not know, and do not edit sites while the nodes run different releases: an older node writes the record back
 without it. A template that reads a variable the older release does not provide fails with a `500` on every page of
@@ -3343,6 +3571,40 @@ service, restore the copy over `external/platform.yml`, run the newer release's 
 (`sudo ./runway-<newer-version>.bin -y`: it flips the link, puts that release's protection back and starts the
 service — a bare flip would leave the older release's protection under the newer kernel), confirm protection with
 the two `cmp` lines under *Verify the upgrade*, and take out of `application.yml` the keys you put back.
+
+**Rolling back from 1.6.0 to 1.5.2 or earlier: console addresses and script hosts.** The older release knows neither a
+site's console address (`consoleUrl` in its `site.yml`) nor the script hosts (`scriptHosts` and `siteScriptHosts` in
+`platform.yml`). If you use neither, there is nothing to do here. Under the older release:
+
+- **The console is back on the public hosts**: the site's `/__admin`, `/login` and `/reset` answer there, and its
+  reset links lead there. The name of the console address belongs to no site any more, so it serves the default site,
+  and the operator console too unless `runway.console.hosts` is set.
+- **A vendor's script left in the pages can still run**, now on the address where the site's managers sign in. A
+  `<script src>` in the markup is blocked only where the policy is enforced (`runway.csp.mode: enforce`, or a site with
+  the strict policy); in the shipped `report` mode it runs. One that a script of the site adds runs in `enforce` mode
+  too, unless the site has the strict policy.
+- **Reading keeps the fields, saving drops them.** While nothing is saved, both files stay as they are, and all of it
+  counts again when you roll forward. Any change of a site (its name, languages, hosts, base URL, editorial level,
+  search-engines setting, maintenance, suspension, or a restore) writes that site's `site.yml` without `consoleUrl`. Any
+  change stored in `platform.yml` drops both script-host lists for every site: Platform settings, Server settings and
+  the policy cards, an embed host, a log level, a site's bandwidth cap or storage limit, the choice of the default site,
+  or deleting a site that is the default or has a cap or limit of its own.
+
+*Before the flip*, while 1.6.0 still runs:
+
+1. Note the sites with a console address:
+   `sudo sh -c "grep -H '^consoleUrl: .http' /opt/runway-data/external/sites/*/site.yml"`. Note which script host each
+   site has too (**Sites → Scripts**).
+2. Take the vendors' script tags out of those sites' pages and templates, and out of the sites' own scripts that load
+   them; then purge the CDN.
+3. Take the script hosts off every site (**Sites → Scripts**). The list itself can stay. Otherwise they would apply
+   again, without your asking, as soon as you roll forward.
+4. Copy `platform.yml` aside as above, then flip.
+5. Tell the site managers to sign in on the site's public address. A reset link mailed before the flip points at the
+   console address and no longer works (except for the default site): they ask for a new one.
+
+*When you roll forward* (the steps below), keep this order: for each site you noted, open **Edit hosts**, set the
+console address again if it is gone, and sign in there; then assign the script hosts; then put the tags back.
 
 **Plugins across upgrades.** Installed plugins live in `external/plugins/` and carry through an
 upgrade untouched. A plugin compiled against a specific platform/SPI version may need a matching
@@ -3492,7 +3754,9 @@ sudo ufw status                        # ufw
   other sites' host names but still answers on the default site's: if people you do not fully trust manage that
   site's files or templates, do not sign in there, because their scripts would run with your session (**§8.4**).
 - Site users signed in to a site's console (`/__admin`) are exposed to that site's own scripts in the same browser
-  (**§8.4**); give *Configure site* and template editing only to people trusted with that site's console.
+  (**§8.4**). Give that console an address of its own (**§10**, *A separate address for the site's console*), which
+  separates the two; without one, give *Configure site* and template editing only to people trusted with that site's
+  console.
 - Confirm the bundled **`protection`** plugin is present and enabled (seeded into `external/plugins/protection/`
   on a fresh install) — it provides IP rate-limiting/blocklisting and login brute-force lockout, and if it is
   removed the fail-closed floor takes public sites to `503` (**§12**). Volumetric/network DDoS stays upstream at
@@ -3516,7 +3780,8 @@ is **Protection**, a site's login protection included, so give a site's client t
 
 - **The server:** its state (about, health, dashboard, the template cache), a restart, platform settings (the default
   site, password strength, node name, compression, mail) with a test email, kernel settings (Server settings, HTTP
-  caching included, and the backups, bandwidth, activity and plugins policy cards), embed hosts, log levels, the
+  caching included, and the backups, bandwidth, activity and plugins policy cards), embed hosts, script hosts (the list,
+  and which site gets which), log levels, the
   activity log (also as CSV) and bandwidth.
 - **People on the platform:** platform users, roles and permissions, and site superadmins.
 - **Plugins:** the list, install from an upload, enable, disable, remove, retry a failed one, and each plugin's
@@ -3525,8 +3790,10 @@ is **Protection**, a site's login protection included, so give a site's client t
 - **Sites:** create (also from a backup or a demo), change (whether search engines may index it included), hosts,
   suspend, resume, delete, the default site, and site templates.
 - **Backups:** store, download, live archives, restore and create-from-backup, with a dry run.
-- **Each site:** its users, roles and permissions, its plugin settings and widget instances, and whether search
-  engines may index it.
+- **Each site:** its users, roles and permissions, its plugin settings and widget instances, whether search engines
+  may index it, its pages and their review, its fragments, error pages and messages, its static
+  files, documents, icons and web app manifest, its configuration, SEO, security policy and maintenance mode, and its
+  logs, bandwidth and insights.
 
 `docs/api/console-coverage.yml` lists every kernel console route with its API call, the release planned for it, or
 the reason it stays with people. The protection module's screens are not in it; its own API covers them.
@@ -3570,22 +3837,22 @@ table says "also", the operation needs its own permission as well.
 
 | Capability | What it lets a token do |
 |---|---|
-| `MANAGE_TENANCIES` | Change, suspend, resume and delete sites, turn off a site's CAPTCHA, and manage any site's stored backups. With `MANAGE_SITE_HOSTS`, also set the default site's hosts and where any site's links point (its base URL or, without one, its first host); `MANAGE_SITE_HOSTS` alone sets the other hosts. |
+| `MANAGE_TENANCIES` | Change, suspend, resume and delete sites, turn off a site's CAPTCHA, and manage any site's stored backups. With `MANAGE_SITE_HOSTS`, also set the default site's hosts and where any site's links point (its console address, and its base URL or, without one, its first host); `MANAGE_SITE_HOSTS` alone sets the other hosts. With `CONFIGURE_PLATFORM`, also manage script hosts: the pair decides which third parties' scripts run on any site's public pages (§8.4). |
 | `CREATE_SITES` | Create sites, from a template, a demo or a backup. |
 | `MANAGE_TENANT_MASTERS` | Manage site superadmins: create, change, assign, unassign, enable, disable, delete. |
 | `MANAGE_APP_USERS` | Manage platform users, platform roles and each user's roles and permissions. |
-| `CONFIGURE_PLATFORM` | Platform and kernel settings, embed hosts, log levels, the default site, plugin settings, the template cache. Changing where platform mail goes also needs `SET_CREDENTIALS` (§8.3). |
+| `CONFIGURE_PLATFORM` | Platform and kernel settings, embed hosts, log levels, the default site, plugin settings, the template cache. Script hosts, and choosing the default site, need `MANAGE_TENANCIES` too. Changing where platform mail goes also needs `SET_CREDENTIALS` (§8.3). |
 | `MANAGE_PLUGINS` | Install, enable, disable, remove and retry plugins. A plugin runs with the server's full rights, so this is full control. |
 | `MANAGE_PROTECTION` | The protection module's login protection (honeypot, lockout and CAPTCHA of the operator sign-in: `PATCH /app/protection`) and its blocks, those included that `protection\|settings` alone may not set: ranges wider than `/8` (IPv4) or `/32` (IPv6) and ranges that together pass the share in §12. The module's other settings (rate limit, auto-block, allowlist, remember this device) are plugin settings: they need `protection\|settings` or `CONFIGURE_PLATFORM`. |
 | `RESTART` | Restart the node. |
-| `RESTORE_SITES` | Restore any site from a backup. It replaces the site's content and, unless told to keep them, its users and permissions. Taking a different base URL or first host from the backup also needs `MANAGE_TENANCIES`. |
+| `RESTORE_SITES` | Restore any site from a backup. It replaces the site's content and, unless told to keep them, its users and permissions. Taking a different base URL, first host or console address from the backup also needs `MANAGE_TENANCIES`. The site's logs and log settings stay as they are. |
 | `DOWNLOAD_FULL_BACKUPS` | Download any site's full archive, password hashes and encrypted secrets included. |
 | `SET_CREDENTIALS` | Also needed for what hands out a sign-in: creating a site (its superadmin), a platform user or a site superadmin, resetting a password, changing a recovery address, assigning a superadmin, and changing the platform mail account, which carries every password-reset link. An account it creates outlives the token. |
-| `RESTORE_SITE` | On a site token: restore its own site. |
+| `RESTORE_SITE` | On a site token: restore its own site. The site's logs and log settings stay as they are. |
 | `DOWNLOAD_FULL_BACKUP` | On a site token: download its own site's full archive. |
 | `MANAGE_ROLES` | On a site token: the site's custom roles and each user's roles and permissions, and the site's plugin settings. |
 | `SET_SITE_CREDENTIALS` | On a site token: also needed to create a site user with a password or reset one. |
-| `VIEW_SITE_LOGS` | On a site token: read the site's logs. No API operation reads them yet. |
+| `VIEW_SITE_LOGS` | On a site token: read the site's access and audit logs and its bandwidth. They name people and may hold visitors' addresses. With `CONFIGURE_SITE` too, change what the logs keep, but never shorten how long: that would delete the record of what the token did. |
 
 ### What a token can do, and when it stops
 
@@ -3619,37 +3886,75 @@ table says "also", the operation needs its own permission as well.
   with `503 job.shutting-down`, and site jobs still queued end with `job.interrupted` once the server is back, having
   changed nothing. Stopping the server any other way does the same, except that no queued job starts at all.
 - **Retries** are safe with an `Idempotency-Key` header: the same key answers with the same job or the same refusal,
-  for 7 days. Every `POST` takes one except the upload-session calls (an upload resumes by its own id) and the ones
+  for 7 days. Every `POST` takes one except the upload-session calls (an upload resumes by its own id), two that change
+  nothing of the site (a page's preview, and reading a site's templates from disk again) and the ones
   that set a state: a plugin's enable, disable and retry; a user's or a site superadmin's suspend, resume, enable and
   disable; a site template's reset; a kernel setting's adopt; and blocking an address. Those ignore the header; sent
   again, they set the same state again, and a repeated block starts its period again. (A site's suspend, resume and
-  CAPTCHA switch-off take the key.) A refusal about the upload itself (not found, not complete, or of the wrong kind)
+  CAPTCHA switch-off take the key, and so do publishing, unpublishing and every review step of a page.) A refusal about the upload itself (not found, not complete, or of the wrong kind)
   and a missing permission are not kept under the key, so the same key works once that is put right. A token may hold
   50,000 keys; past that a new one is refused with `429 idempotency.too-many-keys` until the oldest expire.
 - **Dry runs** (`?dryRun=true`) check everything that can be checked without acting and change nothing (only sending a
   test message tells whether the mail server takes it); a restore's dry run reads the archive and reports
-  the accounts, routing and plugin data it would bring.
-- **Uploads** (a backup to restore, a site template, a plugin) go in chunks through `/uploads`, each with its own cap
-  (`runway.api.max-upload-bytes.*`, listed in SETTINGS-REFERENCE.md under *Admin API*); a JSON body is capped by
-  `runway.api.max-json-bytes`.
+  the accounts, routing and plugin data it would bring. A call that has no dry run refuses the parameter with
+  `400 operation.no-dry-run` and does nothing, so trying one out never acts: storing a backup, the upload-session
+  calls, creating a folder, reading the templates from disk again, a page's submit, withdraw, reseed and preview,
+  returning a page to its editor, and every read. `dryRun` without a value is refused everywhere, and `dryRun=false`
+  is accepted everywhere: it asks for what the call does.
+- **Unknown fields.** A partial change (`PATCH`) and every call added since 1.6.0 refuse a field they do not take with
+  `400 request.unknown-field`, naming it. Most of the older `POST` and `PUT` calls ignore it; those that
+  already refused it still do. `null` clears a field only where the field's description says so; elsewhere a partial
+  change refuses it with a `400` that names the field.
+- **Names** of new pages, fragments, files and documents have at most 220 characters.
+- **Uploads** go in chunks through `/uploads`, each kind with its own cap (`runway.api.max-upload-bytes.*`, listed in
+  SETTINGS-REFERENCE.md under *Admin API*): on the platform a backup to restore, a site template or a plugin; on a site
+  a backup, a static file, a document or an SVG to make the icons from. A JSON body is capped by
+  `runway.api.max-json-bytes`, so a text file up to about that size (1 MiB as shipped) can go in the call itself
+  (`text`), without an upload.
 
 ### The audit trail
 
 Every change a token makes is recorded where the console's change would be: the activity log for the platform, the
 site's audit log for a site. The actor is `api:<token id>`, and the line ends with
-`via=api token=<name> issuer=<who issued it> ip=<address>`. A site's lines for API changes are written to disk before
-the call answers, so a flood of other traffic cannot push them out. Issuing, rotating, reactivating and revoking a
+`via=api token=<name> issuer=<who issued it> ip=<address>`. A site's lines for changes, made through the API or in the
+console, are written to disk before the call answers, so a flood of other traffic cannot push them out. Issuing, rotating, reactivating and revoking a
 token are recorded too, and so is a wrong secret sent for an existing token (`api.auth-failed`, at most once a
 minute per token and address).
+
+No new account can have a username that starts with `api:`, so an actor written that way is a token. An account that
+already had such a name keeps working: the log names it when its user file is read, and a restore that brings one back
+says so in its report. Give that person an account with another name.
 
 ### Rate limits
 
 API calls pass the same limiter as every other request (the protection plugin, §12): a burst past the limit gets `429`
-with `Retry-After`, and a well-behaved client waits that long and retries with the same `Idempotency-Key`. Every
+with `Retry-After`, and a well-behaved client waits that long and retries with the same `Idempotency-Key`. As shipped,
+an address can send 120 calls at once and then 2 a second, however many programs, tokens or people are behind it. Every
 program on the server calls from `127.0.0.1`, so they share one bucket. If a reverse proxy on the same server
 forwards public traffic without `X-Forwarded-For`, that traffic shares the bucket too; configure the proxy to send
 the header and list it as trusted (§7) so visitors and programs are counted apart, and exempt its health check as
 §12 shows: otherwise a program's burst can make the proxy's health check fail and take the sites offline.
+
+**A program with many calls to make**, such as one that keeps a site's files in step with a repository, should plan for
+this. *n* calls take about (*n* − 120) / 2 seconds with the shipped values, whatever the size of the files:
+
+| What is sent | Calls for each | 1,000 of them | 5,000 of them |
+|---|---|---|---|
+| A small text file (style sheet, script), as `text` | 1 | 7 minutes | 41 minutes |
+| A page edited: read it for its `fingerprint`, then change it | 2 | 16 minutes | 1 hour 22 minutes |
+| An image, a font, a document: open an upload, send it, complete it, store it | 4 | 32 minutes | 2 hours 46 minutes |
+
+- **Send only what changed.** Listing a folder gives the size and time of up to 500 files in one call (`limit=500`);
+  keep a record of what you sent (a digest of each file) and compare with that.
+- **Pace the calls: one at a time, at most 2 a second** after the first 120. Do not run several at once and rely on
+  `Retry-After` (always 1 second here): each refused call counts, and an address outside the server that collects 60
+  refusals within 60 seconds is blocked for 15 minutes, with everyone else behind it, their consoles included. Four
+  workers that each wait a second and try again get there in half a minute. A program on the server itself is slowed
+  down but never blocked.
+- **To move a whole site**, use a backup and a restore: one upload and a few calls.
+- **For a large sync that repeats**, list the program's address in the protection plugin's allowlist (§12.4; read there
+  what listing `127.0.0.1` also exempts), or raise `rate-limit.capacity` and `rate-limit.refill-per-second` (§12). Both
+  apply after a restart.
 
 ### What stays with people
 

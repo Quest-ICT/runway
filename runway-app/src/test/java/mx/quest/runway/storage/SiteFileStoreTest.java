@@ -165,4 +165,52 @@ class SiteFileStoreTest {
         assertTrue(store.readText("demo", "static/doc/missing.pdf").isEmpty());
         assertFalse(store.exists("demo", "static/doc/missing.pdf"));
     }
+
+    /** Others write into the folder while it is listed: their files come and go under temporary names. */
+    @Test
+    void aListingLeavesOutFilesStillBeingWrittenAndSurvivesThem() throws Exception {
+        store.write("acme", "static/doc/kept.pdf", new byte[] {1}, 100);
+        Path doc = layout.siteDir("acme").resolve("static/doc");
+        Files.writeString(doc.resolve(".kept.pdf.1234567890.tmp"), "half");
+        Files.writeString(doc.resolve(".kept.tmp"), "a real name");
+        assertEquals(List.of(".kept.tmp", "kept.pdf"), store.list("acme", "static/doc"));
+
+        java.util.concurrent.atomic.AtomicBoolean stop = new java.util.concurrent.atomic.AtomicBoolean();
+        List<Thread> writers = new java.util.ArrayList<>();
+        for (int w = 0; w < 3; w++) {
+            writers.add(Thread.ofPlatform().start(() -> {
+                while (!stop.get()) {
+                    try {
+                        Path temporary = Files.createTempFile(doc, ".x.pdf.", ".tmp");
+                        Files.delete(temporary);
+                    } catch (IOException e) {
+                        throw new java.io.UncheckedIOException(e);
+                    }
+                }
+            }));
+        }
+        try {
+            for (int i = 0; i < 3000; i++) {
+                assertEquals(List.of(".kept.tmp", "kept.pdf"), store.list("acme", "static/doc"));
+            }
+        } finally {
+            stop.set(true);
+            for (Thread writer : writers) {
+                writer.join();
+            }
+        }
+    }
+
+    @Test
+    void anEntryIsTheOneTheFolderListsAndNeverALink() throws IOException {
+        store.write("acme", "static/a.css", new byte[] {1, 2}, 100);
+        Files.createSymbolicLink(layout.siteDir("acme").resolve("static/link.css"), Path.of("a.css"));
+        for (SiteFileStore.Entry entry : store.listDirectory("acme", "static")) {
+            assertEquals(java.util.Optional.of(entry), store.entry("acme", "static/" + entry.name()));
+        }
+        for (String none : List.of("static/link.css", "static/none", "../other")) {
+            assertEquals(java.util.Optional.empty(), store.entry("acme", none), none);
+        }
+        assertThrows(IllegalArgumentException.class, () -> store.requireWritable("acme", "static/link.css"));
+    }
 }

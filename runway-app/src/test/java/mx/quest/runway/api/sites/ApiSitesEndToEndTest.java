@@ -233,6 +233,62 @@ class ApiSitesEndToEndTest {
         send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":null}");
     }
 
+    /** Its reset links go to the console's own address too, so that needs the same permission. */
+    @Test
+    void aConsoleAddressIsSetKeptAndRemoved() throws Exception {
+        String full = token("console-full", "MANAGE_SITE_HOSTS", "MANAGE_TENANCIES");
+        String hoster = token("console-hoster", "MANAGE_SITE_HOSTS");
+        String hosts = "/__api/v1/app/sites/delta/hosts";
+        String with = "{\"hosts\":[\"delta.test\"],\"consoleUrl\":\"https://Admin.delta.test/\"}";
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":null}").statusCode()).isEqualTo(200);
+        for (String query : List.of("?dryRun=true", "")) {
+            assertCode(send(hoster, "PUT", hosts + query, with), 403, "site.link-origin");
+            assertCode(send(full, "PUT", hosts + query, "{\"hosts\":[\"delta.test\"],\"consoleUrl\":\"https://delta.test\"}"),
+                    400, "site.invalid-console-url");
+            assertCode(send(full, "PUT", hosts + query, "{\"hosts\":[\"delta.test\"],\"consoleUrl\":\"admin\"}"),
+                    400, "site.invalid-console-url");
+        }
+        assertThat(send(full, "PUT", hosts + "?dryRun=true", with).body())
+                .contains("\"consoleUrl\":\"https://admin.delta.test\"");
+        assertThat(sites.find("delta").orElseThrow().consoleUrl()).isNull();
+        assertThat(send(full, "PUT", hosts, with).statusCode()).isEqualTo(200);
+        assertThat(send(hoster, "PUT", hosts, "{\"hosts\":[\"delta.test\",\"alias.test\"]}").body())
+                .as("not named: kept").contains("\"consoleUrl\":\"https://admin.delta.test\"");
+        assertCode(send(full, "PUT", "/__api/v1/app/sites/charlie/hosts", "{\"hosts\":[\"admin.delta.test\"]}"), 409,
+                "site.host-taken");
+        assertCode(send(full, "PUT", "/__api/v1/app/sites/charlie/hosts",
+                "{\"hosts\":[],\"consoleUrl\":\"https://admin.delta.test\"}"), 409, "site.host-taken");
+        assertCode(send(hoster, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"consoleUrl\":null}"), 403,
+                "site.link-origin");
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"consoleUrl\":null}").body())
+                .contains("\"consoleUrl\":null");
+        assertThat(activity.tail(20)).anyMatch(line -> line.contains("consoleUrl=https://admin.delta.test"));
+    }
+
+    /** The call replaces the whole list, so an address sent alone must not take every host away. */
+    @Test
+    void aConsoleAddressWithoutTheHostsIsRefusedAndOlderCallsStillWork() throws Exception {
+        String full = token("console-alone", "MANAGE_SITE_HOSTS", "MANAGE_TENANCIES");
+        String hosts = "/__api/v1/app/sites/delta/hosts";
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":null}").statusCode()).isEqualTo(200);
+        for (String body : List.of("{\"consoleUrl\":\"https://admin.delta.test\"}",
+                "{\"hosts\":null,\"consoleUrl\":\"https://admin.delta.test\"}", "{\"consoleUrl\":null}")) {
+            for (String query : List.of("?dryRun=true", "")) {
+                HttpResponse<String> refused = send(full, "PUT", hosts + query, body);
+                assertCode(refused, 400, "request.invalid-field");
+                assertThat(refused.body()).contains("\"field\":\"hosts\"");
+            }
+        }
+        assertThat(sites.find("delta").orElseThrow().hosts()).containsExactly("delta.test");
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[],\"consoleUrl\":\"https://admin.delta.test\"}").statusCode())
+                .as("an empty list is an answer").isEqualTo(200);
+        assertThat(sites.find("delta").orElseThrow().hosts()).isEmpty();
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"consoleUrl\":null}").statusCode()).isEqualTo(200);
+        assertThat(send(full, "PUT", hosts, "{\"baseUrl\":\"https://delta.test\"}").body())
+                .as("what earlier releases accepted means what it meant").contains("\"hosts\":[]");
+        assertThat(send(full, "PUT", hosts, "{\"hosts\":[\"delta.test\"],\"baseUrl\":null}").statusCode()).isEqualTo(200);
+    }
+
     /** A site whose record cannot be read is named, not a fault of the server, and can be deleted. */
     @Test
     void aSiteWhoseRecordCannotBeReadSaysSoAndCanBeDeleted() throws Exception {
@@ -270,7 +326,7 @@ class ApiSitesEndToEndTest {
         HttpResponse<String> languages = send(token, "PATCH", "/__api/v1/app/sites/charlie",
                 "{\"locales\":[\"" + cached.defaultLocale().toLanguageTag() + "\",\"pt\"]}");
         assertThat(languages.body()).contains("\"name\":\"Named again\"", "pt", "\"searchEngines\":\"hidden\"");
-        send(token, "PATCH", "/__api/v1/app/sites/charlie", "{\"searchEngines\":\"visible\"}");
+        sites.save(cached); // as it was: the other tests read this site too
     }
 
     @Test

@@ -71,6 +71,21 @@ class DefaultSiteMaintenanceTest {
     }
 
     @Test
+    void deletingASiteDropsItsScriptHostsAndKeepsTheOthers(@TempDir Path tmp) {
+        PlatformSettingsStore platform = platformIn(tmp);
+        mx.quest.runway.platform.ScriptHostService scripts = new mx.quest.runway.platform.ScriptHostService(platform);
+        scripts.save("tag", "Tag", "https://tag.example.com", java.util.List.of());
+        scripts.assign("gone", java.util.List.of("tag"));
+        scripts.assign("kept", java.util.List.of("tag"));
+
+        new DefaultSiteMaintenance(platform).onSiteChanged(new SiteChangedEvent("gone", SiteChangedEvent.Kind.DELETED));
+
+        assertEquals(java.util.Map.of("kept", java.util.List.of("tag")), platform.get().siteScriptHosts(),
+                "a new site with the same id would run scripts nobody gave it");
+        assertEquals(1, scripts.list().size(), "the list itself is untouched");
+    }
+
+    @Test
     void storageCeilingsSurviveAReloadAndEveryOtherChange(@TempDir Path tmp) {
         platformIn(tmp).update(previous -> PlatformSettings.EMPTY.withSiteStorageCeiling("acme", 5L << 30));
         // Every with* keeps the ceilings: a later save of another field must not drop them.
@@ -84,5 +99,18 @@ class DefaultSiteMaintenanceTest {
     void siteCapsSurviveAReloadFromDisk(@TempDir Path tmp) {
         platformIn(tmp).update(previous -> PlatformSettings.EMPTY.withSiteQuota("acme", 10L << 30));
         assertEquals(java.util.Map.of("acme", 10L << 30), platformIn(tmp).get().siteQuotas());
+    }
+
+    @Test
+    void aRelayedDeletionIsLeftToTheNodeThatDeletedTheSite(@TempDir Path tmp) {
+        PlatformSettingsStore peer = platformIn(tmp);
+        peer.update(previous -> new PlatformSettings("def", null).withSiteQuota("gone", 1024L));
+        // The node that deleted the site has cleaned the file, and another change followed; this peer knows of neither.
+        platformIn(tmp).update(current -> current.withSiteQuota("gone", null).withPasswordStrength("HIGH"));
+
+        mx.quest.runway.event.ClusterReplay.run(() -> new DefaultSiteMaintenance(peer).onSiteChanged(
+                new SiteChangedEvent("gone", SiteChangedEvent.Kind.DELETED)));
+
+        assertEquals("HIGH", platformIn(tmp).get().strength().orElseThrow(), "the peer wrote no old copy over it");
     }
 }

@@ -120,6 +120,11 @@ class ApiSiteUsersEndToEndTest {
                 "user.username-taken");
         assertCode(send(token, "POST", "/__api/v1/sites/acme/users",
                 "{\"username\":\"x\",\"password\":\"Pw-123456\",\"tier\":\"ROOT\"}"), 400, "user.invalid-tier");
+        for (String query : List.of("?dryRun=true", "")) {
+            assertCode(send(token, "POST", "/__api/v1/sites/acme/users" + query,
+                    "{\"username\":\"Api:7Hq2mXv9Rk4p\",\"password\":\"Pw-123456\",\"tier\":\"OPERATOR\"}"), 400,
+                    "user.invalid-username");
+        }
 
         HttpResponse<String> list = send(token, "GET", "/__api/v1/sites/acme/users", null);
         assertCode(list, 200, "\"username\":\"newbie\"");

@@ -413,7 +413,7 @@ supplies the default for an absent field. So:
 |---|---|---|
 | `application.yml` | operator; the first-run wizard (`WizardService`) merges the superadmin pin into it | The operator's configuration override (loaded by `spring.config.import`). Keep it mode `600`. |
 | `layout.yml` | `DataLayout` | The layout marker above. |
-| `platform.yml` | `PlatformSettingsStore` | Platform settings edited on **Settings → Platform settings**: the default site, platform mail (SMTP), node name, compression and password-strength overrides; and under `settings:` the kernel settings edited on **Settings → Server settings** and the policy cards (full property name → value; `ENC(...)` for a token), loaded at startup below `external/application.yml` (`KernelSettingsInitializer`), declared in the jar's `kernel-settings.yml`. Also `siteQuotas:` (each site's own bandwidth cap in bytes, set on **Sites**, read live), `siteStorageCeilings:` (each site's own storage limit for its files in bytes, set on **Sites**, read live), `embedHosts:` (the hosts approved on **Settings → Embed hosts**: `id`, `label`, `source`, `directives`, read live) and `logLevels:` (logger name → level, set on **Activity → Logs → Log levels**; applied at once on save and again at every start; a `logging.level.*` set in `application.yml` wins over it) and `mailChangedBy:` (who last changed where platform mail goes, while the application superadmin has not confirmed it; since 1.5.1, and dropped when an older release saves the file). |
+| `platform.yml` | `PlatformSettingsStore` | Platform settings edited on **Settings → Platform settings**: the default site, platform mail (SMTP), node name, compression and password-strength overrides; and under `settings:` the kernel settings edited on **Settings → Server settings** and the policy cards (full property name → value; `ENC(...)` for a token), loaded at startup below `external/application.yml` (`KernelSettingsInitializer`), declared in the jar's `kernel-settings.yml`. Also `siteQuotas:` (each site's own bandwidth cap in bytes, set on **Sites**, read live), `siteStorageCeilings:` (each site's own storage limit for its files in bytes, set on **Sites**, read live), `embedHosts:` (the hosts approved on **Settings → Embed hosts**: `id`, `label`, `source`, `directives`, read live) and `logLevels:` (logger name → level, set on **Activity → Logs → Log levels**; applied at once on save and again at every start; a `logging.level.*` set in `application.yml` wins over it) and `mailChangedBy:` (who last changed where platform mail goes, while the application superadmin has not confirmed it; since 1.5.1, and dropped when an older release saves the file). Since 1.6.0 also `scriptHosts:` (the hosts sites may take scripts from: `id`, `label`, `source`, `alsoDirectives`) and `siteScriptHosts:` (site id → the ids assigned to it), read live; an older release ignores them, and drops them when it saves the file. Under it those scripts are blocked only where the policy is enforced (`runway.csp.mode: enforce`, or a site with the strict policy): in the shipped `report` mode a script tag left in the pages keeps running (Administration §15, *Rolling back from 1.6.0*). |
 | `app-users.yml` | `AppUserStore` | Application-realm accounts (Argon2id hashes). |
 | `site-users.yml` | `TenantMasterStore` | Tenant superadmins, each assigned to one or more sites (application-managed, so kept outside every site folder). |
 | `app-roles.yml` | `RoleStore` | Application-realm custom roles. Validated at startup; an invalid file stops the start. |
@@ -483,8 +483,8 @@ carries the same nonce and shared caches keep working. The secret is this file.
 - **Rotation:** delete the file and restart. Every nonce changes, and because a fingerprint of the secret (never
   the secret) is folded into each page ETag, **every page ETag changes once** too, so no browser or CDN can pair
   an old body (old nonce) with a new header. Caches simply revalidate.
-- **Clustering:** give every node the same file, as with other shared secrets; otherwise each node has its own
-  ETags (still correct, fewer cross-node `304`s).
+- **Clustering:** the nodes share the file with the rest of `external/`. Restart every node after a rotation: one that
+  still runs keeps the old secret, so its ETags differ until then (still correct, fewer cross-node `304`s).
 - **If it cannot be created or read**, the feature turns itself off for that process (logged once at `ERROR`):
   public pages keep the host-allowlist policy and their ETags say so. Never a `500`.
 - It is platform state under `external/`, so it never travels in a site backup.
@@ -496,7 +496,7 @@ permissions and the rotation procedure are covered.
 
 | Path | Owner | Holds |
 |---|---|---|
-| `site.yml` | `SiteStore` | The site record: id, name, hosts, locales, base URL, status, and the optional `editorial:` level (`advisory` \| `enforced` \| `reviewed`; absent or unrecognised reads as `advisory`). |
+| `site.yml` | `SiteStore` | The site record: id, name, hosts, locales, base URL, status, the optional `consoleUrl:` (since 1.6.0; an older release ignores it, so the site's console answers on the public hosts again, and drops it when it saves the file), and the optional `editorial:` level (`advisory` \| `enforced` \| `reviewed`; absent or unrecognised reads as `advisory`). |
 | `users.yml` | `SiteUserStore` | The site's own accounts (not the tenant superadmin). |
 | `roles.yml` | `RoleStore` | The site's custom roles. An invalid file quarantines that site's console, not the platform. |
 | `permissions.yml` | `GrantStore` | The site's permission grants. |
@@ -505,14 +505,14 @@ permissions and the rotation procedure are covered.
 | `i18n/messages[_xx].properties` | `SiteMessagesStore` | The site's messages; the default locale is the unsuffixed file. |
 | `static/` | site manager (served by `SiteStaticController`) | The site's public assets at `/static/**`. |
 | `static/doc/` | `DocumentService` | Uploaded documents. |
-| `doc-state.yml` | `DocumentService` | The documents a site manager has disabled (withheld from the public without deleting them). |
+| `doc-state.yml` | `DocumentService` | The documents a site manager has disabled (withheld from the public without deleting them). While it cannot be read and nothing was read from it since the start, every document of the site is withheld. |
 | `icons/` | `SiteIconService` | `favicon.svg`, `favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png`. |
 | `manifest.yml` | `SiteManifestService` | The web app manifest's fields (served as `/manifest.webmanifest`). |
 | `seo.yml` | `SeoConfigService` | Site-wide SEO settings. |
 | `csp.yml` | `SiteCspService` | `hosts:` the ids of the operator's approved embed hosts this site switched on (**Site config → Embedded content**). Only ids still approved count. `strict: true` puts the site's public pages on the strict policy (**Site config → Strict security policy**); absent means `false`. |
 | `contact.yml` | `SiteContactService` | The site's contact details. |
 | `params.yml` | `SiteParamsService` | Template parameters: a flat key → value map exposed to every render as `${params.key}`. |
-| `log.yml` | `SiteLogConfigService` | The site's own log-retention preference. |
+| `log.yml` | `SiteLogConfigService` | The site's own log-retention preference. In every backup, but a restore keeps the site's own (since 1.6.0); a site created from a backup takes it. |
 | `logs/` | `SiteLogService` | `access-<date>.log` and `audit-<date>.log` day-files; the audit files use the audit journal format (§2, above). |
 | `stats/bandwidth.csv` | `BandwidthService` | Hourly served-bytes buckets. |
 | `plugins/<plugin>.yml` | `SitePluginConfigService` | A plugin's per-site settings. |
@@ -622,7 +622,7 @@ binding is missing and the old "blank keeps the secret" applies.
 | `GET /__health` | a site's host | Per-site probe: `{"status":"up\|degraded\|down","time":…}`; detail with `runway.health.token`. |
 | `POST /__reload/site/<id>`, `POST /__reload/sites` | loopback only | Re-read a site (or all) without a restart; `runway.reload.token` bearer. |
 | `POST /__csp-report` | any | CSP violation reports (the default `runway.csp.report-uri`). |
-| `/login`, `/logout`, `/forgot-password`, `/reset` | a site's host | Site sign-in and password recovery. |
+| `/login`, `/logout`, `/forgot-password`, `/reset` | a site's host, or only its console address when it has one (the public hosts then answer `404`) | Site sign-in and password recovery. |
 | `/app/login`, `/app/logout`, `/app/forgot-password`, `/app/reset` | the platform host | Application-realm sign-in and recovery. |
 | `/static/**`, `/static/doc/**` | a site's host | The site's assets and documents. |
 | `/favicon.svg`, `/favicon.ico`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/manifest.webmanifest` | a site's host | Site icons and web app manifest. |

@@ -1,15 +1,15 @@
 package mx.quest.runway.console;
 
-import java.io.IOException;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import mx.quest.runway.authz.AuthzExpressions;
-import mx.quest.runway.log.SiteLogService;
-import mx.quest.runway.page.Page;
-import mx.quest.runway.page.PageStore;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.sites.SiteSettingsOperations.ConfigChanged;
+import mx.quest.runway.ops.sites.SiteSettingsOperations.ConfigEdit;
+import mx.quest.runway.ops.sites.SiteSettingsOperations;
 import mx.quest.runway.site.EditorialLevel;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteContact;
@@ -64,10 +64,10 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * never a path/param id — so this screen can only ever read and write the current site's own files, and a
  * second site is provably untouched.
  *
- * <p><b>Immediate apply.</b> A name/locale change is persisted via {@link SiteLifecycleService#updateConfig}
- * which publishes a {@code SiteChangedEvent(UPDATED)}; every per-site cache (resolver index, params, SEO, i18n,
- * manifest…) drops the site's entry, so the change is live on the next request. Contact and params evict their
- * own caches on save.
+ * <p><b>Immediate apply.</b> Each part is saved by its own store ({@link SiteLifecycleService} for the name, the
+ * languages and the editorial level, {@link SiteContactService}, {@link SiteParamsService}), which publishes a
+ * {@code SiteChangedEvent(UPDATED)} for a part that changed: every per-site cache drops the site's entry, on the other
+ * nodes of a cluster too, so the change is live on the next request.
  *
  * <p><b>Audit.</b> A save that changed anything is recorded in the site's audit log as
  * {@code site-config.changed}, naming which parts changed ({@code name}, {@code languages}, {@code contact},
@@ -84,12 +84,10 @@ public class TenantSiteConfigController {
             org.slf4j.LoggerFactory.getLogger(TenantSiteConfigController.class);
 
     private final SiteResolver siteResolver;
-    private final SiteLifecycleService lifecycle;
+    private final SiteSettingsOperations operations;
     private final SiteContactService contacts;
     private final SiteParamsService siteParams;
-    private final PageStore pages;
     private final MessageSource messages;
-    private final SiteLogService siteLog;
     private final AuthzExpressions authz;
 
     private final mx.quest.runway.platform.EmbedHostService embedHosts;
@@ -97,25 +95,27 @@ public class TenantSiteConfigController {
     private final RunwayCspProperties csp;
     private final mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines;
 
-    public TenantSiteConfigController(SiteResolver siteResolver, SiteLifecycleService lifecycle,
-                                      SiteContactService contacts, SiteParamsService siteParams, PageStore pages,
+    private final mx.quest.runway.platform.ScriptHostService scriptHosts;
+
+    public TenantSiteConfigController(SiteResolver siteResolver, SiteSettingsOperations operations,
+                                      SiteContactService contacts, SiteParamsService siteParams,
                                       @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                                      SiteLogService siteLog, AuthzExpressions authz,
+                                      AuthzExpressions authz,
                                       mx.quest.runway.platform.EmbedHostService embedHosts,
                                       mx.quest.runway.site.SiteCspService siteCsp,
                                       mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines,
-                                      RunwayCspProperties csp) {
+                                      RunwayCspProperties csp,
+                                      mx.quest.runway.platform.ScriptHostService scriptHosts) {
+        this.scriptHosts = scriptHosts;
         this.csp = csp;
         this.searchEngines = searchEngines;
         this.embedHosts = embedHosts;
         this.siteCsp = siteCsp;
-        this.siteLog = siteLog;
         this.authz = authz;
         this.siteResolver = siteResolver;
-        this.lifecycle = lifecycle;
+        this.operations = operations;
         this.contacts = contacts;
         this.siteParams = siteParams;
-        this.pages = pages;
         this.messages = messages;
     }
 
@@ -126,6 +126,7 @@ public class TenantSiteConfigController {
         model.addAttribute("site", site);
         model.addAttribute("effectiveBaseUrl", mx.quest.runway.site.SiteViews.toView(site).baseUrl());
         model.addAttribute("embedHosts", embedHosts.list());
+        model.addAttribute("scriptHosts", scriptHosts.assigned(site.id()));
         model.addAttribute("embedChosen", siteCsp.chosen(site.id()));
         model.addAttribute("strictPolicy", siteCsp.strict(site.id()));
         model.addAttribute("policyUnreadable", siteCsp.unreadable(site.id()));
@@ -156,13 +157,15 @@ public class TenantSiteConfigController {
                              org.springframework.security.core.Authentication authentication,
                              RedirectAttributes redirect) {
         Site site = boundTenancy();
+        // An approval withdrawn while the screen was open drops that host; the rest is saved.
+        List<String> approved = embedHosts.list().stream().map(h -> h.id()).toList();
+        List<String> kept = hosts == null ? List.of() : hosts.stream().filter(approved::contains).distinct().toList();
         try {
-            siteCsp.save(site.id(), hosts);
+            operations.editPolicy(ConsoleCallers.person(authentication, site.id()), site.id(), Patch.keep(),
+                    Patch.of(kept), Mode.APPLY);
         } catch (java.io.UncheckedIOException e) {
             return policyNotSaved(e, redirect);
         }
-        siteLog.audit(site.id(), authentication == null ? "unknown" : authentication.getName(),
-                "site.embeds-changed", String.join(",", siteCsp.chosen(site.id())));
         redirect.addFlashAttribute("flash", messages.getMessage("op.config.embeds.saved", null,
                 "Embedded content saved.", LocaleContextHolder.getLocale()));
         return "redirect:/__admin/config";
@@ -179,12 +182,11 @@ public class TenantSiteConfigController {
                                    RedirectAttributes redirect) {
         Site site = boundTenancy();
         try {
-            siteCsp.saveStrict(site.id(), strict);
+            operations.editPolicy(ConsoleCallers.person(authentication, site.id()), site.id(), Patch.of(strict),
+                    Patch.keep(), Mode.APPLY);
         } catch (java.io.UncheckedIOException e) {
             return policyNotSaved(e, redirect);
         }
-        siteLog.audit(site.id(), authentication == null ? "unknown" : authentication.getName(),
-                "site.strict-policy-changed", strict ? "on" : "off");
         redirect.addFlashAttribute("flash", messages.getMessage(
                 strict ? "op.config.strict.on" : "op.config.strict.off", null, "Security policy saved.",
                 LocaleContextHolder.getLocale()));
@@ -234,80 +236,30 @@ public class TenantSiteConfigController {
                        @RequestParam(required = false) String editorial,
                        Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
-        String actor = authentication == null ? "" : authentication.getName();
-
-        // --- Validate the name + language set BEFORE writing anything (an invalid submit changes nothing). The
-        //     rules are shared with the operator's Sites screen (SiteConfigInput), so the two can never disagree.
-        //     The default is NOT force-added to the available set — a default outside it is an error to fix. ---
-        SiteConfigInput.Valid valid;
+        Map<String, String> params = zipParams(paramKeys, paramValues);
+        // The form's "add a language" field is posted with the ticked languages, blank unless one was typed.
+        List<String> locales = localeTags == null ? List.of()
+                : localeTags.stream().filter(tag -> tag != null && !tag.isBlank()).toList();
+        ConfigChanged saved;
         try {
-            valid = SiteConfigInput.validate(name, defaultLocale, localeTags);
-        } catch (SiteConfigInput.Invalid invalid) {
-            return reject(redirect, invalid.messageKey(), invalid.getMessage());
-        }
-        Locale defaultLoc = valid.defaultLocale();
-        List<Locale> available = valid.locales(); // default first, the rest in submitted order
-        // The editorial level: only an APPROVE_PAGES holder may change it; a missing value keeps the current one;
-        // an unknown value is rejected before anything is written.
-        EditorialLevel level = site.editorial();
-        if (editorial != null && !editorial.isBlank() && !editorial.equals(site.editorial().key())) {
-            EditorialLevel requested = EditorialLevel.parseStrict(editorial).orElse(null);
-            if (requested == null) {
-                return reject(redirect, "op.config.error.editorial", "Choose a valid editorial level.");
-            }
-            if (!authz.may("APPROVE_PAGES")) {
-                return reject(redirect, "op.config.error.editorialPermission",
-                        "Changing the editorial level requires the Approve pages permission.");
-            }
-            level = requested;
-        }
-
-        // --- Persist name + languages (publishes UPDATED → caches evict → live next request). ---
-        lifecycle.updateConfig(site.id(), valid.name(), defaultLoc, available);
-        List<String> changed = new ArrayList<>();
-        if (!valid.name().equals(site.name())) {
-            changed.add("name");
-        }
-        if (!available.equals(site.locales()) || !defaultLoc.equals(site.defaultLocale())) {
-            changed.add("languages");
-        }
-        if (level != site.editorial()) {
-            lifecycle.updateEditorial(site.id(), level);
-            changed.add("editorial=" + level.key());
-        }
-
-        // --- Persist contact + site params (each evicts its own cache). ---
-        SiteContact contactBefore = contacts.get(site.id());
-        Map<String, String> paramsBefore = siteParams.get(site.id());
-        try {
-            SiteContact contactAfter = new SiteContact(blankToNull(contactEmail), blankToNull(contactPhone),
-                    blankToNull(contactAddress));
-            contacts.save(site.id(), contactAfter);
-            if (!contactAfter.equals(contactBefore)) {
-                changed.add("contact");
-            }
-            siteParams.save(site.id(), zipParams(paramKeys, paramValues));
-            if (!siteParams.get(site.id()).equals(paramsBefore)) {
-                changed.add("params");
-            }
-        } catch (IOException | RuntimeException e) {
-            // A params key with a nested value throws IllegalArgumentException from the service; surface it and
-            // keep the (already-saved) name/languages. The form re-renders with the flash error.
-            auditChanges(site.id(), actor, changed);
+            saved = operations.editConfig(ConsoleCallers.person(authentication, site.id()), site.id(),
+                    new ConfigEdit(Patch.of(name), Patch.of(defaultLocale), Patch.of(locales),
+                            Patch.of(contactEmail), Patch.of(contactPhone), Patch.of(contactAddress),
+                            current -> params, Patch.of(editorial)), Mode.APPLY);
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+            return "redirect:/__admin/config";
+        } catch (RuntimeException e) {
+            log.warn("could not save the configuration of site '{}'", site.id(), e);
             redirect.addFlashAttribute("error", message("op.config.error.save", "Could not save site settings."));
             return "redirect:/__admin/config";
         }
-        auditChanges(site.id(), actor, changed);
-
-        // --- Advisory warnings (routing/URLs degrade gracefully, never break). `site` is the pre-save snapshot,
-        //     so site.defaultLocale() is the OLD default. ---
-        boolean defaultChanged = !defaultLoc.equals(site.defaultLocale());
-        List<String> orphaned = pagesLosingLocale(site, available);
+        List<String> orphaned = saved.pagesWithRemovedLanguages();
         String flash = orphaned.isEmpty()
                 ? message("op.config.saved", "Site settings saved.")
                 : message("op.config.saved.langWarn", "Saved. Some pages still declare a language you removed: ")
                         + String.join(", ", orphaned);
-        if (defaultChanged) {
+        if (saved.defaultLanguageChanged()) {
             // Existing pages keep their URL paths (authored for the previous default), so a slug may no longer
             // match its content language — nudge the operator to review page paths (we never rewrite them).
             flash += " " + message("op.config.saved.defaultLocaleWarn",
@@ -316,22 +268,6 @@ public class TenantSiteConfigController {
         }
         redirect.addFlashAttribute("flash", flash);
         return "redirect:/__admin/config";
-    }
-
-    /**
-     * Pages that declare a locale no longer in the site's available set. Such a page is not broken — it falls
-     * back to its {@linkplain Page#primaryLocale(Locale) primary locale} — but the operator should know the
-     * removed language will no longer route, so we warn (never silently drop, never hard-block). Read-only.
-     */
-    private List<String> pagesLosingLocale(Site site, List<Locale> available) {
-        List<String> orphaned = new ArrayList<>();
-        for (Page page : pages.findAll(site.id())) {
-            boolean loses = page.locales().stream().anyMatch(loc -> !available.contains(loc));
-            if (loses) {
-                orphaned.add(page.slug());
-            }
-        }
-        return orphaned;
     }
 
     /**
@@ -356,18 +292,6 @@ public class TenantSiteConfigController {
         return params;
     }
 
-    /** Records which parts of the site config a save changed (nothing when it changed nothing). */
-    private void auditChanges(String siteId, String actor, List<String> changed) {
-        if (!changed.isEmpty()) {
-            siteLog.audit(siteId, actor, "site-config.changed", String.join(",", changed));
-        }
-    }
-
-    private String reject(RedirectAttributes redirect, String key, String fallback) {
-        redirect.addFlashAttribute("error", message(key, fallback));
-        return "redirect:/__admin/config";
-    }
-
     private Site boundTenancy() {
         return siteResolver.current()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "no bound tenancy"));
@@ -375,9 +299,5 @@ public class TenantSiteConfigController {
 
     private String message(String key, String fallback) {
         return messages.getMessage(key, null, fallback, LocaleContextHolder.getLocale());
-    }
-
-    private static String blankToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value.strip();
     }
 }

@@ -89,6 +89,20 @@ class BackupRestoreOptionsTest {
     }
 
     @Test
+    void anArchivedAccountNamedLikeAnApiTokenComesBackWithAWarning() throws IOException {
+        new YamlStore().write(layout.siteDir("alpha").resolve("users.yml"),
+                new mx.quest.runway.security.UserFile(List.of(user("api:7Hq2", true))));
+        byte[] archive = backup("alpha");
+        users("alpha", user("new-admin", true));
+        RestoreOptions options = RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.KEEP);
+        for (RestoreReport report : List.of(svc.inspect("alpha", new ByteArrayInputStream(archive), options),
+                svc.restore("alpha", new ByteArrayInputStream(archive), options))) {
+            assertThat(report.warnings()).anyMatch(w -> w.contains("api:7Hq2") && w.contains("reserved"));
+        }
+        assertThat(usernames("alpha")).containsExactly("api:7Hq2");
+    }
+
+    @Test
     void keepLeavesTheSitesOwnAccountsRolesAndGrants() throws IOException {
         users("alpha", user("old-admin", true));
         Files.writeString(layout.siteDir("alpha").resolve("roles.yml"), "roles: []\n# archived\n");
@@ -216,7 +230,7 @@ class BackupRestoreOptionsTest {
     }
 
     private static User user(String username, boolean enabled) {
-        return new User(username + "-id", username, HASH, username, username + "@example.com", enabled, false,
+        return new User(username.replace(':', '_') + "-id", username, HASH, username, username + "@example.com", enabled, false,
                 Realm.TENANT, Set.of(Roles.ADMIN), List.of());
     }
 

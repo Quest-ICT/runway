@@ -1,6 +1,8 @@
 package mx.quest.runway.backup;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -61,6 +63,30 @@ class ScheduledAndOffsiteBackupTest {
 
         assertTrue(Files.exists(external.resolve("backups").resolve("demo").resolve(name)), "local copy exists");
         assertTrue(Files.exists(offsite.resolve("demo").resolve(name)), "off-host copy exists");
+    }
+
+    @Test
+    void anUnfinishedOffHostCopyIsRemovedByTheNextBackup() throws IOException {
+        Path offDir = Files.createDirectories(offsite.resolve("demo"));
+        Path dead = Files.writeString(offDir.resolve("backup-20260101-000001-000.zip.part"), "half");
+        String name = service(offsite.toString(), 0).create("demo");
+        assertFalse(Files.exists(dead));
+        try (var files = Files.list(offDir)) {
+            assertEquals(List.of(name), files.map(p -> p.getFileName().toString()).toList());
+        }
+    }
+
+    /** A folder in the way of the final name stands for a share that refuses the rename. */
+    @Test
+    void aFailedOffHostCopyLeavesNoUnfinishedFileBehind() throws IOException {
+        Path from = Files.writeString(external.resolve("whole.zip"), "whole");
+        Path to = Files.createDirectories(offsite.resolve("taken.zip"));
+        Files.writeString(to.resolve("inside"), "x");
+        assertThrows(IOException.class, () -> BackupService.copyWhole(from, to));
+        assertFalse(Files.exists(offsite.resolve("taken.zip.part")));
+        Path free = offsite.resolve("free.zip");
+        BackupService.copyWhole(from, free);
+        assertEquals("whole", Files.readString(free));
     }
 
     @Test

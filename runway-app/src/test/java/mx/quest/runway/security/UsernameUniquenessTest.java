@@ -244,4 +244,24 @@ class UsernameUniquenessTest {
         assertDoesNotThrow(app::validate, "the store still passes its fail-closed load check");
         assertEquals(2, app.list().size());
     }
+
+    @Test
+    void aNameThatReadsAsAnApiTokensIsRefusedForANewAccountAndKeptForAnOldOne(@TempDir Path tmp) throws Exception {
+        Wiring w = wire(tmp);
+        for (String name : List.of("api:7Hq2mXv9Rk4p", " API:x", "Api:")) {
+            assertThrows(IllegalArgumentException.class, () -> w.siteUsers().save("acme", siteUser("u1", name)), name);
+            assertThrows(IllegalArgumentException.class, () -> w.masters().save(master("m1", name, "acme")), name);
+        }
+        w.siteUsers().save("acme", siteUser("u2", "apiary"));
+        User person = siteUser("u3", "ana");
+        w.siteUsers().save("acme", person);
+        assertThrows(IllegalArgumentException.class, () -> w.siteUsers().save("acme", renamed(person, "api:ana")));
+
+        // One stored before the rule: it is found, and changes of anything but the name go through.
+        new YamlStore().write(w.layout().siteDir("beta").resolve("users.yml"),
+                new UserFile(List.of(siteUser("old", "api:old"))));
+        User old = w.siteUsers().findByUsername("beta", "api:old").orElseThrow();
+        w.siteUsers().save("beta", old.withPasswordHash("$argon2id$new"));
+        assertEquals("$argon2id$new", w.siteUsers().findByUsername("beta", "API:old").orElseThrow().passwordHash());
+    }
 }

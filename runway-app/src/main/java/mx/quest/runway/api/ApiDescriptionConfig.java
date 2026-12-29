@@ -8,11 +8,14 @@ import io.swagger.v3.oas.models.security.SecurityScheme;
 import io.swagger.v3.oas.models.servers.Server;
 import io.swagger.v3.oas.models.Components;
 import io.swagger.v3.oas.models.media.Content;
+import io.swagger.v3.oas.models.media.JsonSchema;
 import io.swagger.v3.oas.models.media.MediaType;
 import io.swagger.v3.oas.models.media.Schema;
 import io.swagger.v3.oas.models.responses.ApiResponse;
 import io.swagger.v3.oas.models.responses.ApiResponses;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.info.BuildProperties;
@@ -38,6 +41,12 @@ public class ApiDescriptionConfig {
     /** The security scheme's name in the document. */
     public static final String BEARER = "bearerToken";
 
+    /**
+     * Marks a field that is an object of names to values, any of which may be {@code null}: give its {@code @Schema} an
+     * extension of this name with the value {@code true}. The served document has the values' type instead.
+     */
+    public static final String NULL_VALUES = "x-null-values";
+
     @Bean
     public OpenAPI runwayAdminApi(ObjectProvider<BuildProperties> build) {
         String version = build.getIfAvailable() == null ? "development" : build.getIfAvailable().getVersion();
@@ -53,10 +62,17 @@ public class ApiDescriptionConfig {
                                 sent as `Authorization: Bearer rwt_…`. Platform calls are under `/__api/v1/app`; one \
                                 site's calls are under `/__api/v1/sites/{siteId}`. Errors are RFC 9457 problem \
                                 documents with a stable `code`. Long operations answer `202` with a job to poll. \
-                                A `POST` that creates or starts something accepts an `Idempotency-Key`; one that \
-                                sets a state (enable, suspend, adopt…) needs none, since repeating it sets the same \
-                                state. Requests are rate-limited per client \
-                                address like any other traffic: on `429`, wait for `Retry-After`.""")
+                                A `POST` that creates, changes or starts something accepts an `Idempotency-Key`, \
+                                except those that set a state (enable, suspend, adopt…), which can be repeated \
+                                safely; the parameters of each call say which it is. `?dryRun=true` tries a call \
+                                out where its parameters list `dryRun`; every other call refuses the parameter with \
+                                `400 operation.no-dry-run` and does nothing. A body read as a partial change \
+                                (`PATCH`), and every body new since 1.6.0, refuses a field the call does not take \
+                                with `400 request.unknown-field`. Requests are rate-limited per client \
+                                address like any other traffic: as shipped, 120 at once and then 2 a second. On \
+                                `429`, wait for `Retry-After`. A program with many calls to make sends one at a \
+                                time and at most 2 a second: every `429` counts, and an address outside the server \
+                                that collects 60 within a minute is blocked for 15 minutes.""")
                         .license(new License().name("AGPL-3.0, with the Runway additional permission for plugins")))
                 .servers(List.of(new Server().url("/").description("The Runway server this document came from.")))
                 .components(new Components().addSecuritySchemes(BEARER, new SecurityScheme()
@@ -94,6 +110,54 @@ public class ApiDescriptionConfig {
                 }
             });
         };
+    }
+
+    /**
+     * Says of every value that can be {@code null} that it can, in the way OpenAPI 3.1 understands. Two cases the
+     * generator does not write itself:
+     *
+     * <ul>
+     *   <li>A field that is an object, or null: it would get a reference to the object's schema and the type
+     *       {@code null} side by side, and both apply at once, so that no value at all is valid. It becomes one or the
+     *       other.</li>
+     *   <li>An object of names to values where a value may be null, which an annotation cannot say of a map's
+     *       values: the field is marked with {@link #NULL_VALUES}, and the mark is taken away here.</li>
+     * </ul>
+     */
+    @Bean
+    public OpenApiCustomizer nullableValues() {
+        return document -> {
+            if (document.getComponents() == null || document.getComponents().getSchemas() == null) {
+                return;
+            }
+            document.getComponents().getSchemas().values().stream().map(ApiDescriptionConfig::properties)
+                    .forEach(properties -> properties.replaceAll((name, value) -> nullable(value)));
+        };
+    }
+
+    @SuppressWarnings("rawtypes")
+    private static Map<String, Schema> properties(Schema<?> schema) {
+        return schema.getProperties() == null ? new HashMap<>() : schema.getProperties();
+    }
+
+    private static Schema<?> nullable(Schema<?> field) {
+        if (field.getExtensions() != null && field.getExtensions().remove(NULL_VALUES) != null) {
+            Schema<?> values = field;
+            while (values.getAdditionalProperties() instanceof Schema<?> inner) {
+                values = inner;
+            }
+            values.addType("null");
+        }
+        if (field.get$ref() == null || field.getTypes() == null || !field.getTypes().contains("null")) {
+            return field;
+        }
+        Schema<?> none = new JsonSchema();
+        none.addType("null");
+        Schema<?> either = new JsonSchema();
+        either.setDescription(field.getDescription());
+        either.addOneOfItem(new JsonSchema().$ref(field.get$ref()));
+        either.addOneOfItem(none);
+        return either;
     }
 
     private static void refusal(io.swagger.v3.oas.models.Operation operation, String status, String description) {

@@ -1,13 +1,10 @@
 package mx.quest.runway.console;
 
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.pages.PageOperations;
 import mx.quest.runway.page.MasterTemplates;
 import mx.quest.runway.page.Page;
-import mx.quest.runway.page.PageAuthoringException;
-import mx.quest.runway.page.PageScaffold;
-import mx.quest.runway.page.PageWriteService;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteResolver;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -15,8 +12,9 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.stereotype.Controller;
+import org.springframework.security.core.Authentication;
 import org.springframework.ui.Model;
+import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -43,14 +41,14 @@ public class TenantPageNewController {
 
     private final SiteResolver siteResolver;
     private final MasterTemplates masters;
-    private final PageWriteService writer;
+    private final PageOperations operations;
     private final MessageSource messages;
 
-    public TenantPageNewController(SiteResolver siteResolver, MasterTemplates masters, PageWriteService writer,
+    public TenantPageNewController(SiteResolver siteResolver, MasterTemplates masters, PageOperations operations,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.siteResolver = siteResolver;
         this.masters = masters;
-        this.writer = writer;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -68,38 +66,15 @@ public class TenantPageNewController {
     @PreAuthorize("@authz.may('EDIT_PAGES')")
     public String create(@RequestParam String slug, @RequestParam(required = false) String title,
                          @RequestParam(required = false) String path, @RequestParam(required = false) String master,
-                         RedirectAttributes redirect) {
-        Site site = boundTenancy();
-        Locale def = site.defaultLocale();
-        Map<String, String> titleMap = (title == null || title.isBlank())
-                ? Map.of() : Map.of(def.getLanguage(), title.trim());
-        String cleanPath = (path == null || path.isBlank()) ? null : path.trim();
-        boolean standalone = master == null || master.isBlank();
+                         Authentication authentication, RedirectAttributes redirect) {
+        String siteId = boundTenancy().id();
         try {
-            String html;
-            String thxml;
-            String template;
-            if (standalone) {
-                html = PageScaffold.standalone();
-                thxml = null;
-                template = "_master";
-            } else {
-                String masterHtml = masters.readHtml(site.id(), master)
-                        .orElseThrow(() -> new PageAuthoringException("missing-master", "no such master: " + master));
-                PageScaffold.Scaffold scaffold = PageScaffold.fromMaster(masterHtml);
-                html = scaffold.html();
-                thxml = scaffold.thxml();
-                template = master;
-            }
-            // A new page starts indexable with no canonical or Cache-Control override; the author sets these
-            // in the editor.
-            Page page = new Page(slug, cleanPath, Map.of(), List.of(), titleMap, Map.of(), "", template, true,
-                    false, null, null);
-            writer.create(site.id(), page, html, thxml);
+            String created = operations.create(ConsoleCallers.person(authentication, siteId), siteId, slug, path, title,
+                    master, Mode.APPLY).slug();
             redirect.addFlashAttribute("flash", message("op.pages.new.created", "Page created."));
-            return "redirect:/__admin/pages/" + slug + "/edit";
-        } catch (PageAuthoringException ex) {
-            redirect.addFlashAttribute("error", message("op.pages.error." + ex.code(), ex.getMessage()));
+            return "redirect:/__admin/pages/" + created + "/edit";
+        } catch (OperationException ex) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, ex));
             return "redirect:/__admin/pages/new";
         }
     }

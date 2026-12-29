@@ -3,8 +3,13 @@ package mx.quest.runway.console;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import mx.quest.runway.page.FragmentException;
+import java.util.function.Supplier;
+import mx.quest.runway.ops.Caller;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.content.FragmentOperations;
+import mx.quest.runway.ops.content.FragmentOperations.FragmentDetail;
 import mx.quest.runway.page.FragmentTemplates;
 import mx.quest.runway.site.SiteResolver;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -12,6 +17,7 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -58,15 +64,15 @@ public class TenantFragmentsController {
     private final SiteResolver siteResolver;
     private final FragmentTemplates fragments;
     private final MessageSource messages;
-    private final mx.quest.runway.page.MasterTemplates masters;
+    private final FragmentOperations operations;
 
     /** The statuses a site most often wants its own page for, offered when creating one. */
     static final List<Integer> SUGGESTED_ERROR_CODES = List.of(404, 410, 403, 500);
 
     public TenantFragmentsController(SiteResolver siteResolver, FragmentTemplates fragments,
                                      @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                                     mx.quest.runway.page.MasterTemplates masters) {
-        this.masters = masters;
+                                     FragmentOperations operations) {
+        this.operations = operations;
         this.siteResolver = siteResolver;
         this.fragments = fragments;
         this.messages = messages;
@@ -104,145 +110,110 @@ public class TenantFragmentsController {
     /** The edit form for an existing fragment; 404 if the name is unsafe or the fragment is absent. */
     @GetMapping("/__admin/fragments/{name}/edit")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String edit(@PathVariable String name, Model model) {
+    public String edit(@PathVariable String name, Authentication authentication, Model model) {
         String siteId = currentSiteId();
-        if (FragmentTemplates.isErrorPageName(name)) {
-            if (!fragments.errorPageExists(siteId, name)) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no such error page");
-            }
-            editModel(model, name, fragments.readErrorPageHtml(siteId, name).orElse(""),
-                    fragments.readErrorPageLogic(siteId, name).orElse(""), false);
-            return "operator/op-layout";
+        FragmentDetail now;
+        try {
+            now = operations.get(ConsoleCallers.person(authentication, siteId), siteId, name);
+        } catch (OperationException absent) {
+            throw new ResponseStatusException(HttpStatus.valueOf(absent.kind().status()), "no such fragment");
         }
-        if (!fragments.exists(siteId, name)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no such fragment");
-        }
-        editModel(model, name, fragments.readHtml(siteId, name).orElse(""),
-                fragments.readLogic(siteId, name).orElse(""), false);
+        editModel(model, name, now.html(), now.thxml() == null ? "" : now.thxml(), false);
+        model.addAttribute("fingerprint", now.fingerprint());
         return "operator/op-layout";
     }
 
-    /**
-     * Creates the site's page for error {@code code} (400–599) from its {@code _master}, with starter text for the
-     * status, and opens it in the editor. Without a master it is a plain standalone page. An existing one is
-     * refused.
-     */
+    /** Creates the site's page for an error status ({@link FragmentOperations#createErrorPage}) and opens it. */
     @PostMapping("/__admin/fragments/error-pages")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String createErrorPage(@RequestParam(required = false) String code, RedirectAttributes redirect) {
+    public String createErrorPage(@RequestParam(required = false) String code, Authentication authentication,
+                                  RedirectAttributes redirect) {
         String siteId = currentSiteId();
-        String name = "_" + (code == null ? "" : code.trim());
-        try {
-            if (!FragmentTemplates.isErrorPageName(name)) {
-                throw new FragmentException("bad-status", "not an error status: " + code);
-            }
-            int status = Integer.parseInt(name.substring(1));
-            String[] text = starterText(status);
-            String content = "  <h1>" + text[0] + "</h1>\n  <p>" + text[1] + "</p>\n"
-                    + "  <p><a href=\"/\">" + text[2] + "</a></p>\n";
-            Optional<String> master = masters.readHtml(siteId, "_master");
-            String html;
-            String thxml;
-            if (master.isPresent()) {
-                mx.quest.runway.page.PageScaffold.Scaffold scaffold =
-                        mx.quest.runway.page.PageScaffold.fromMaster(master.get(), status + " " + text[0], content);
-                html = scaffold.html();
-                thxml = scaffold.thxml();
-            } else {
-                html = "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>" + status + " "
-                        + text[0] + "</title>\n</head>\n<body>\n<main>\n" + content + "</main>\n</body>\n</html>\n";
-                thxml = null;
-            }
-            fragments.createErrorPage(siteId, name, html, thxml);
+        return run(redirect, "redirect:/__admin/fragments", () -> {
+            String name = operations.createErrorPage(ConsoleCallers.person(authentication, siteId), siteId, code,
+                    Mode.APPLY).name();
             redirect.addFlashAttribute("flash", message("op.fragments.errors.created", "Error page created."));
             return "redirect:/__admin/fragments/" + name + "/edit";
-        } catch (FragmentException e) {
-            redirect.addFlashAttribute("error", errorMessage(e));
-            return "redirect:/__admin/fragments";
-        }
-    }
-
-    /**
-     * Starter heading, sentence and home-link text for an error page, in plain English for the site manager to
-     * rewrite in the site's own words and languages (they are the site's content, not console text).
-     */
-    static String[] starterText(int status) {
-        return switch (status) {
-            case 404 -> new String[] {"Page not found",
-                    "The page you are looking for is not here. It may have moved, or the address may be mistyped.",
-                    "Go to the home page"};
-            case 410 -> new String[] {"Page removed", "This page has been removed and is not coming back.",
-                    "Go to the home page"};
-            case 403 -> new String[] {"Access denied", "You do not have access to this page.", "Go to the home page"};
-            case 500 -> new String[] {"Something went wrong",
-                    "We could not show this page. Please try again in a few minutes.", "Go to the home page"};
-            default -> {
-                HttpStatus known = HttpStatus.resolve(status);
-                yield new String[] {known == null ? "Error" : known.getReasonPhrase(),
-                        "This page cannot be shown right now.", "Go to the home page"};
-            }
-        };
+        });
     }
 
     /** Creates a new fragment (rejects an existing name); on success redirects to its editor. */
     @PostMapping("/__admin/fragments")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
     public String create(@RequestParam String name, @RequestParam(required = false) String html,
-                         @RequestParam(required = false) String thxml, RedirectAttributes redirect) {
+                         @RequestParam(required = false) String thxml, Authentication authentication,
+                         RedirectAttributes redirect) {
         String siteId = currentSiteId();
-        try {
-            fragments.create(siteId, name, html == null ? "" : html, thxml);
+        return run(redirect, "redirect:/__admin/fragments/new", () -> {
+            operations.create(ConsoleCallers.person(authentication, siteId), siteId, name, html, thxml, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.fragments.created", "Fragment created."));
             return "redirect:/__admin/fragments/" + name + "/edit";
-        } catch (FragmentException e) {
-            redirect.addFlashAttribute("error", errorMessage(e));
-            return "redirect:/__admin/fragments/new";
-        }
+        });
     }
 
-    /** Saves (overwrites) an existing fragment's source; a bad name is a flash error, never a 500. */
+    /**
+     * Saves an existing fragment's or error page's sources as the editor shows them. When someone else saved it since the
+     * editor was opened, nothing is written: the editor is shown again with what was typed, and saving once more replaces
+     * the other version knowingly.
+     */
     @PostMapping("/__admin/fragments/{name}")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
     public String save(@PathVariable String name, @RequestParam(required = false) String html,
-                       @RequestParam(required = false) String thxml, RedirectAttributes redirect) {
+                       @RequestParam(required = false) String thxml,
+                       @RequestParam(required = false) String fingerprint, Authentication authentication,
+                       Model model, RedirectAttributes redirect) {
         String siteId = currentSiteId();
-        try {
-            if (FragmentTemplates.isErrorPageName(name)) {
-                if (!fragments.errorPageExists(siteId, name)) {
-                    throw new FragmentException("no-such-fragment", "no such error page: " + name);
+        Caller caller = ConsoleCallers.person(authentication, siteId);
+        String body = html == null ? "" : html;
+        return run(redirect, "redirect:/__admin/fragments", () -> {
+            try {
+                operations.edit(caller, siteId, name, Patch.of(html), Patch.of(thxml), fingerprint, Mode.APPLY);
+            } catch (OperationException refused) {
+                if (!"fragment.changed".equals(refused.code())) {
+                    throw refused;
                 }
-                fragments.saveErrorPage(siteId, name, html == null ? "" : html, thxml);
-            } else {
-                fragments.save(siteId, name, html == null ? "" : html, thxml);
+                editModel(model, name, body, thxml == null ? "" : thxml, false);
+                model.addAttribute("fingerprint", operations.get(caller, siteId, name).fingerprint());
+                model.addAttribute("error", ConsoleCallers.message(messages, refused));
+                return "operator/op-layout";
             }
             redirect.addFlashAttribute("flash", message("op.fragments.saved", "Fragment saved."));
             return "redirect:/__admin/fragments/" + name + "/edit";
-        } catch (FragmentException e) {
-            redirect.addFlashAttribute("error", errorMessage(e));
-            return "redirect:/__admin/fragments";
-        }
+        });
     }
 
     /** Deletes a fragment, then returns to the list. */
     @PostMapping("/__admin/fragments/{name}/delete")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String delete(@PathVariable String name, RedirectAttributes redirect) {
-        boolean removed = FragmentTemplates.isErrorPageName(name)
-                ? fragments.deleteErrorPage(currentSiteId(), name)
-                : fragments.delete(currentSiteId(), name);
-        redirect.addFlashAttribute(removed ? "flash" : "error", removed
-                ? message("op.fragments.deleted", "Fragment deleted.")
-                : message("op.fragments.deleteFailed", "No such fragment."));
-        return "redirect:/__admin/fragments";
+    public String delete(@PathVariable String name, Authentication authentication, RedirectAttributes redirect) {
+        String siteId = currentSiteId();
+        return run(redirect, "redirect:/__admin/fragments", () -> {
+            operations.delete(ConsoleCallers.person(authentication, siteId), siteId, name, Mode.APPLY);
+            redirect.addFlashAttribute("flash", message("op.fragments.deleted", "Fragment deleted."));
+            return "redirect:/__admin/fragments";
+        });
     }
 
     /** Reload: clears the site's chrome cache so an out-of-band edit takes effect on the next render. */
     @PostMapping("/__admin/fragments/{name}/reload")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String reload(@PathVariable String name, RedirectAttributes redirect) {
-        fragments.reload(currentSiteId(), name);
-        redirect.addFlashAttribute("flash", message("op.fragments.reloaded", "Fragment reloaded."));
-        return "redirect:/__admin/fragments";
+    public String reload(@PathVariable String name, Authentication authentication, RedirectAttributes redirect) {
+        String siteId = currentSiteId();
+        return run(redirect, "redirect:/__admin/fragments", () -> {
+            operations.reload(ConsoleCallers.person(authentication, siteId), siteId, name);
+            redirect.addFlashAttribute("flash", message("op.fragments.reloaded", "Fragment reloaded."));
+            return "redirect:/__admin/fragments";
+        });
+    }
+
+    /** Runs {@code action}; a refusal becomes the error flash on {@code refused}. */
+    private String run(RedirectAttributes redirect, String refused, Supplier<String> action) {
+        try {
+            return action.get();
+        } catch (OperationException e) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, e));
+            return refused;
+        }
     }
 
     /**
@@ -260,10 +231,6 @@ public class TenantFragmentsController {
         model.addAttribute("contentTemplate", "operator/admin/fragment-editor");
         model.addAttribute("contentScripts", "operator/admin/fragment-editor");
         model.addAttribute("pageTitleKey", creating ? "op.fragments.new.title" : "op.fragments.edit.title");
-    }
-
-    private String errorMessage(FragmentException e) {
-        return message("op.fragments.error." + e.code(), e.getMessage());
     }
 
     private String currentSiteId() {

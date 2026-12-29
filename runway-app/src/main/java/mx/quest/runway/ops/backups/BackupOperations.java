@@ -23,9 +23,11 @@ import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
+import mx.quest.runway.ops.platform.ScriptHostOperations;
 import mx.quest.runway.ops.sites.LinkOrigin;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.site.SiteHosts;
+import mx.quest.runway.site.SiteScriptHosts;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.Realm;
 import mx.quest.runway.storage.PathSafety;
@@ -51,8 +53,8 @@ import org.springframework.stereotype.Service;
  *   <tr><td>live archive, transfer</td><td>{@code MANAGE_TENANCIES} or {@code DOWNLOAD_FULL_BACKUPS}</td>
  *       <td>{@code MANAGE_BACKUPS}</td></tr>
  *   <tr><td>live archive, full</td><td>{@code DOWNLOAD_FULL_BACKUPS}</td><td>{@code DOWNLOAD_FULL_BACKUP}</td></tr>
- *   <tr><td>restore</td><td>{@code RESTORE_SITES}; also {@code MANAGE_TENANCIES} when it takes a base URL or first
- *       host from the archive that moves the site's links ({@link LinkOrigin})</td><td>{@code RESTORE_SITE}</td></tr>
+ *   <tr><td>restore</td><td>{@code RESTORE_SITES}; also {@code MANAGE_TENANCIES} when it takes a base URL, first
+ *       host or console address from the archive that moves the site's links ({@link LinkOrigin})</td><td>{@code RESTORE_SITE}</td></tr>
  *   <tr><td>create a site from a backup</td><td>{@code CREATE_SITES}; the archive's base URL comes along only with
  *       {@code MANAGE_TENANCIES}</td><td>—</td></tr>
  * </table>
@@ -72,9 +74,11 @@ public class BackupOperations {
     private final AppActivityLog activity;
     private final SiteLogService siteLog;
     private final PlatformSettingsStore platform;
+    private final SiteScriptHosts scriptRules;
 
     public BackupOperations(OperationGuard guard, BackupService backups, SiteStore sites, AppActivityLog activity,
-                            SiteLogService siteLog, PlatformSettingsStore platform) {
+                            SiteLogService siteLog, PlatformSettingsStore platform, SiteScriptHosts scriptRules) {
+        this.scriptRules = scriptRules;
         this.platform = platform;
         this.guard = guard;
         this.backups = backups;
@@ -230,10 +234,17 @@ public class BackupOperations {
             return RestoreOptions.site(accounts);
         }
         // The archive's hosts and base URL are its uploader's to write, so taking them is held to the same rule as
-        // setting them.
+        // setting them: who may move the site's links, and what a site with script hosts must keep. The restore already
+        // keeps the site's own value where it can, so the second refuses only when there is none to keep.
         return RestoreOptions.platform(accounts, choice(RestoreOptions.Routing.class, routing, "routing",
-                "keep or archive")).withRoutingCheck((before, after) -> LinkOrigin.require(guard, caller, before, after,
-                        platform.get().defaultSite().filter(site::equals).isPresent()));
+                "keep or archive")).withRoutingCheck((before, after) -> {
+                    LinkOrigin.require(guard, caller, before, after,
+                            platform.get().defaultSite().filter(site::equals).isPresent());
+                    if (scriptRules.assignedTo(site)) {
+                        ScriptHostOperations.requirePublicHost(after);
+                        ScriptHostOperations.requireRoom(scriptRules, after);
+                    }
+                });
     }
 
     /**

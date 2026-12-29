@@ -228,7 +228,9 @@ public class ApiBackupsController {
             + "data. **Replaces the whole "
             + "site; only a backup taken before brings the current state back.** An archive of another site is "
             + "refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read "
-            + "once, nothing is changed, and the report answers at once. Platform: `RESTORE_SITES`, and "
+            + "once, nothing is changed, and the report answers at once. The site always keeps its logs and its log "
+            + "settings, and one with script hosts its console address; the report's `warnings` say where the archive's "
+            + "differ. Platform: `RESTORE_SITES`, and "
             + "`MANAGE_TENANCIES` too when `routing` is `archive` and the archive's base URL or, without one, first "
             + "host moves where the site's links point (for the default site, when it changes any host). Site: "
             + "`RESTORE_SITE`. Written to the log as `site.restored` with the choices.")
@@ -243,7 +245,9 @@ public class ApiBackupsController {
             + "with it).", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "404", description = "`site.not-found`, `backup.not-found`, `upload.not-found`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "409", description = "`backup.site-mismatch` (dry run; a job fails with it); "
+    @ApiResponse(responseCode = "409", description = "`backup.site-mismatch`, `site.console-url-required` and "
+            + "`site.platform-console-unreachable` (dry run; a job fails with them; the last two when a site with script "
+            + "hosts has no address of its own to keep instead of the archive's); "
             + "`upload.not-complete`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "422", description = "`backup.invalid`, `backup.newer-format` (dry run).",

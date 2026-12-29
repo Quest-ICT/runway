@@ -50,7 +50,7 @@ public class SiteTemplateOperations {
             @Schema(description = "Its display name.") String name,
             @Schema(description = "What it is for.") String description,
             @Schema(description = "It is the built-in `default`.") boolean builtIn,
-            @Schema(description = "Its files, or `null` in a list.") List<FileView> files) {
+            @Schema(description = "Its files, or `null` in a list.", nullable = true) List<FileView> files) {
     }
 
     /**

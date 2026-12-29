@@ -40,6 +40,7 @@
     <attr sel="#si-row//.s-default" th:if="${site.id() == defaultSiteId}" th:text="#{op.sites.defaultBadge}"/>
     <attr sel="#si-row//.s-name" th:text="${site.name()}"/>
     <attr sel="#si-row//.s-base" th:if="${site.baseUrl() != null}" th:text="#{op.sites.base.row(${site.baseUrl()})}"/>
+    <attr sel="#si-row//.s-console" th:if="${site.consoleUrl() != null}" th:text="#{op.sites.console.row(${site.consoleUrl()})}"/>
     <attr sel="#si-row//.s-hosts"
           th:text="${site.hosts().isEmpty() ? '—' : #strings.listJoin(site.hosts(), ', ')}"/>
     <attr sel="#si-row//.s-masters"
@@ -120,8 +121,29 @@
     <attr sel="#si-row//.s-base-label" th:text="#{op.sites.base}"/>
     <attr sel="#si-row//.s-base-input" th:attr="value=${site.baseUrl()},placeholder=${site.hosts().isEmpty() ? '' : 'https://' + site.hosts().get(0)}"/>
     <attr sel="#si-row//.s-base-hint" th:text="#{op.sites.base.hint}"/>
+    <attr sel="#si-row//.s-console-label" th:text="#{op.sites.console}"/>
+    <attr sel="#si-row//.s-console-input" th:attr="value=${site.consoleUrl()}"/>
+    <attr sel="#si-row//.s-console-hint" th:text="#{op.sites.console.hint}"/>
     <attr sel="#si-row//.s-hosts-cancel" th:text="#{op.sites.hosts.cancel}"/>
     <attr sel="#si-row//.s-hosts-save" th:text="#{op.sites.hosts.save}"/>
+
+    <!-- Scripts: which of the operator's script hosts this site gets (a platform admin's; shown once the list has one). -->
+    <attr sel="#si-row//.s-scripts-btn" th:if="${canEditSites and !scriptHosts.isEmpty()}" th:text="#{op.scripts.assign}"
+          th:attr="data-bs-target='#si-scripts-modal-' + ${iter.index}"/>
+    <attr sel="#si-row//.s-scripts-modal" th:if="${canEditSites and !scriptHosts.isEmpty()}"
+          th:attr="id='si-scripts-modal-' + ${iter.index},aria-labelledby='si-scripts-title-' + ${iter.index}"/>
+    <attr sel="#si-row//.s-scripts-title" th:text="#{op.scripts.assign}" th:id="|si-scripts-title-${iter.index}|"/>
+    <attr sel="#si-row//.s-scripts-siteid" th:text="${site.id()}"/>
+    <attr sel="#si-row//.s-scripts-form" th:attr="action='/__app/sites/' + ${site.id()} + '/script-hosts'"/>
+    <attr sel="#si-row//.s-scripts-hint" th:text="#{op.scripts.assign.hint}"/>
+    <attr sel="#si-row//.s-scripts-needs" th:unless="${site.separateConsole()}" th:text="#{op.scripts.consoleRequired}"/>
+    <attr sel="#si-row//.s-script" th:each="sh : ${scriptHosts}"/>
+    <attr sel="#si-row//.s-script-input" th:value="${sh.id()}" th:checked="${scriptsBySite.get(site.id()).contains(sh.id())}"
+          th:disabled="${!site.separateConsole()}"/>
+    <attr sel="#si-row//.s-script-label" th:text="${sh.label()}"/>
+    <attr sel="#si-row//.s-script-source" th:text="${sh.source()}"/>
+    <attr sel="#si-row//.s-scripts-cancel" th:text="#{op.sites.hosts.cancel}"/>
+    <attr sel="#si-row//.s-scripts-save" th:text="#{op.scripts.assign.save}" th:disabled="${!site.separateConsole()}"/>
 
     <!-- Install a bundled demo site (opt-in): one row per not-yet-installed demo. -->
     <attr sel="#si-demos-title" th:text="#{op.demos.title}"/>

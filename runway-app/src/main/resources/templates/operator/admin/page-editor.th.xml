@@ -18,6 +18,7 @@
     <attr sel="#pe-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#pe-revision-key" th:attr="value=${revisionKey}"/>
+    <attr sel="#pe-fingerprint" th:attr="value=${fingerprint}"/>
 
     <!-- Editorial banners -->
     <attr sel="#pe-ed-blocked" th:if="${!blocked.isEmpty()}"/>
@@ -107,8 +108,8 @@
     <!-- Locale availability checkboxes (empty selection ⇒ site default only). -->
     <attr sel="#pe-l-locales" th:text="#{op.pages.col.locales}"/>
     <attr sel="#pe-loc-row" th:each="loc : ${siteLocales}" th:id="${null}"/>
-    <attr sel="#pe-loc-row//.pe-loc-cb" th:attr="value=${loc.language}"
-          th:checked="${pageLocaleCodes.contains(loc.language)}"/>
+    <attr sel="#pe-loc-row//.pe-loc-cb" th:attr="value=${loc.toLanguageTag()}"
+          th:checked="${pageLocaleCodes.contains(loc.toLanguageTag())}"/>
     <attr sel="#pe-loc-row//.pe-loc-label" th:text="${loc.getDisplayLanguage(loc)}"/>
 
     <!-- Per-locale title / description / localized-path (names build title[<code>] etc. for PageForm). -->

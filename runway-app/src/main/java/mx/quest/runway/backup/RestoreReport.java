@@ -24,7 +24,8 @@ import java.util.List;
 public record RestoreReport(
         @Schema(description = "The site restored or created.") String siteId,
         @Schema(description = "The site the archive was taken from.") String archiveSiteId,
-        @Schema(description = "The archive's purpose (`full` or `transfer`), or `null` for an older archive.")
+        @Schema(description = "The archive's purpose (`full` or `transfer`), or `null` for an older archive.",
+                nullable = true)
                 String purpose,
         @Schema(description = "The archive's format version.") int formatVersion,
         @Schema(description = "Nothing was changed.") boolean dryRun,
@@ -66,7 +67,7 @@ public record RestoreReport(
      */
     public record Account(
             @Schema(description = "Its login name.") String username,
-            @Schema(description = "Its tier role (`ADMIN`, `EDITOR`, …), or `null`.") String tier,
+            @Schema(description = "Its tier role (`ADMIN`, `EDITOR`, …), or `null`.", nullable = true) String tier,
             @Schema(description = "It may sign in.") boolean enabled) {
     }
 
@@ -75,13 +76,18 @@ public record RestoreReport(
      * @param hosts    the hosts the site answers on after the restore
      * @param baseUrl  its base URL after the restore, or {@code null} when derived
      * @param released the archive's hosts left out because another site answers on them
+     * @param consoleUrl the address of the site's own console after the restore, or {@code null} when it is on the
+     *                 public hosts
      */
     public record RoutingOutcome(
             @Schema(description = "`keep` or `archive`.") String mode,
             @Schema(description = "The hosts the site answers on after the restore.") List<String> hosts,
-            @Schema(description = "Its base URL after the restore, or `null` when derived.") String baseUrl,
+            @Schema(description = "Its base URL after the restore, or `null` when derived.",
+                    nullable = true) String baseUrl,
             @Schema(description = "The archive's hosts left out because another site answers on them.")
-                    List<String> released) {
+                    List<String> released,
+            @Schema(description = "The address of the site's own console after the restore, or `null` when it answers "
+                    + "on the public hosts.", nullable = true) String consoleUrl) {
         public RoutingOutcome {
             hosts = List.copyOf(hosts);
             released = List.copyOf(released);
@@ -105,7 +111,7 @@ public record RestoreReport(
             @Schema(description = "The site's setting after the restore: `visible` or `hidden`.") String result,
             @Schema(description = "The site's setting before the restore, or `null` for a new site or when its record "
                     + "could not be read. `hidden` before and `visible` after: the restore made the site visible to "
-                    + "search engines again.") String before) {
+                    + "search engines again.", nullable = true) String before) {
 
         /** An outcome with no setting before it: a new site. */
         public SearchEnginesOutcome(String mode, String archive, String result) {

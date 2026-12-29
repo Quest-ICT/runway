@@ -12,6 +12,7 @@ import mx.quest.runway.event.ClusterReplay;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.page.PageChangedEvent;
 import mx.quest.runway.plugin.SitePluginConfigChangedEvent;
+import mx.quest.runway.platform.PlatformSettingsChangedEvent;
 import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.wizard.ActiveModeCondition;
 import org.slf4j.Logger;
@@ -136,6 +137,15 @@ public class ClusterEventRelay {
         topic.publish(ClusterEventEnvelope.contentChanged(e.siteId(), e.sourceKey(), e.id(), localNodeId));
     }
 
+    @EventListener
+    @Order(KernelEventOrder.RELAY)
+    public void onPlatformSettingsChanged(PlatformSettingsChangedEvent e) {
+        if (ClusterReplay.active()) {
+            return;
+        }
+        topic.publish(ClusterEventEnvelope.platformSettingsChanged(localNodeId));
+    }
+
     // --- topic message → local event ---------------------------------------------------------------------
 
     private final class TopicListener implements MessageListener<ClusterEventEnvelope> {
@@ -178,6 +188,7 @@ public class ClusterEventRelay {
             case PAGE_CHANGED -> events.publishEvent(new PageChangedEvent(env.getSiteId(), env.getSlug()));
             case CONTENT_CHANGED -> events.publishEvent(new ContentChangedEvent(env.getSiteId(),
                     env.getSourceKey(), env.getContentId()));
+            case PLATFORM_SETTINGS_CHANGED -> events.publishEvent(new PlatformSettingsChangedEvent());
         }
     }
 

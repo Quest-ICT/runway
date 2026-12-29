@@ -24,6 +24,10 @@ import mx.quest.runway.spi.model.Realm;
 public final class Permissions {
 
     // --- TENANT realm — grantable baseline ---
+    /**
+     * Everything about a page but whether visitors can reach it. That includes its path: except where a site reviews its
+     * pages, changing the path of a published page moves its public address at once.
+     */
     public static final Permission EDIT_PAGES = tenant("EDIT_PAGES");
     public static final Permission DISABLE_PAGES = tenant("DISABLE_PAGES");
     public static final Permission CONFIGURE_SITE = tenant("CONFIGURE_SITE");

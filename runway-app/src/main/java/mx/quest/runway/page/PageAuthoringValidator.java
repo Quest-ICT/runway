@@ -53,6 +53,14 @@ public class PageAuthoringValidator {
      *                                with a sibling's route
      */
     public void validate(String siteId, Page page) {
+        validate(siteId, page, page.slug());
+    }
+
+    /**
+     * {@link #validate(String, Page)} for a page that takes the place of {@code replaced}: that page still answers at
+     * its address, but will not once this one is written, so it collides with nothing.
+     */
+    void validate(String siteId, Page page, String replaced) {
         String slug = page.slug();
         if (slug == null || !PathSafety.isSafeId(slug)) {
             throw new PageAuthoringException("unsafe-slug", "unsafe page id: " + slug);
@@ -71,7 +79,7 @@ public class PageAuthoringValidator {
             throw new PageAuthoringException("unsafe-master", "unsafe master name: " + page.template());
         }
         if (page.published()) {
-            requireNoRouteCollision(siteId, slug, page);
+            requireNoRouteCollision(siteId, slug, replaced, page);
         }
     }
 
@@ -83,7 +91,7 @@ public class PageAuthoringValidator {
      * sibling's declared locales either — otherwise two pages sharing a default path but declaring disjoint
      * locales pass here yet make {@code findByPath} throw a {@code 500} for every visitor.
      */
-    private void requireNoRouteCollision(String siteId, String slug, Page page) {
+    private void requireNoRouteCollision(String siteId, String slug, String replaced, Page page) {
         Site site = sites.find(siteId).orElseThrow(() ->
                 new PageAuthoringException("no-tenancy", "no such tenancy: " + siteId));
         // The locales a request can be looked up under: the site default (unprefixed URLs) plus every
@@ -93,7 +101,7 @@ public class PageAuthoringValidator {
         lookupLocales.addAll(site.locales());
         List<Page> siblings = pages.findAll(siteId).stream()
                 .filter(Page::published)
-                .filter(other -> !other.slug().equals(slug))
+                .filter(other -> !other.slug().equals(slug) && !other.slug().equals(replaced))
                 .toList();
         for (Locale locale : lookupLocales) {
             String path = page.pathFor(locale);

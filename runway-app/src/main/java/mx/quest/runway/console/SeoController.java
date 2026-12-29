@@ -1,14 +1,19 @@
 package mx.quest.runway.console;
 
-import java.io.IOException;
+import java.io.UncheckedIOException;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.sites.SiteSettingsOperations.SeoEdit;
+import mx.quest.runway.ops.sites.SiteSettingsOperations;
 import mx.quest.runway.seo.SeoConfigService;
-import mx.quest.runway.seo.SiteSeoConfig;
 import mx.quest.runway.site.SiteResolver;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,12 +34,14 @@ public class SeoController {
 
     private final SiteResolver siteResolver;
     private final SeoConfigService seo;
+    private final SiteSettingsOperations operations;
     private final MessageSource messages;
 
-    public SeoController(SiteResolver siteResolver, SeoConfigService seo,
+    public SeoController(SiteResolver siteResolver, SeoConfigService seo, SiteSettingsOperations operations,
                          @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.siteResolver = siteResolver;
         this.seo = seo;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -57,15 +64,16 @@ public class SeoController {
                        @RequestParam(required = false) String bingVerification,
                        @RequestParam(required = false) String extraHead,
                        @RequestParam(defaultValue = "false") boolean documentsNoindex,
-                       RedirectAttributes redirect) {
+                       Authentication authentication, RedirectAttributes redirect) {
+        String siteId = currentSiteId();
         try {
-            seo.save(currentSiteId(), new SiteSeoConfig(blankToNull(ogImage), HeadFieldRules.ogType(ogType),
-                    HeadFieldRules.twitterCard(twitterCard), blankToNull(twitterSite), blankToNull(googleVerification),
-                    blankToNull(bingVerification), blankToNull(extraHead), documentsNoindex));
+            operations.editSeo(ConsoleCallers.person(authentication, siteId), siteId, new SeoEdit(Patch.of(ogImage),
+                    Patch.of(ogType), Patch.of(twitterCard), Patch.of(twitterSite), Patch.of(googleVerification),
+                    Patch.of(bingVerification), Patch.of(extraHead), Patch.of(documentsNoindex)), Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.seo.saved", "SEO settings saved."));
-        } catch (SiteConfigInput.Invalid invalid) {
-            redirect.addFlashAttribute("error", message(invalid.messageKey(), invalid.getMessage()));
-        } catch (IOException e) {
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (UncheckedIOException e) {
             redirect.addFlashAttribute("error", message("op.seo.failed", "Could not save SEO settings."));
         }
         return "redirect:/__admin/seo";
@@ -79,9 +87,5 @@ public class SeoController {
 
     private String message(String key, String fallback) {
         return messages.getMessage(key, null, fallback, LocaleContextHolder.getLocale());
-    }
-
-    private static String blankToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value.strip();
     }
 }

@@ -19,9 +19,10 @@ import org.springframework.context.annotation.Configuration;
 public class SiteWebConfig {
 
     @Bean
-    public FilterRegistrationBean<SiteContextFilter> siteContextFilterRegistration(SiteResolver resolver) {
+    public FilterRegistrationBean<SiteContextFilter> siteContextFilterRegistration(SiteResolver resolver,
+                                                                                  SiteScriptHosts scripts) {
         FilterRegistrationBean<SiteContextFilter> registration =
-                new FilterRegistrationBean<>(new SiteContextFilter(resolver));
+                new FilterRegistrationBean<>(new SiteContextFilter(resolver, scripts::on));
         registration.setOrder(FilterOrder.CORE_SITE_CONTEXT);
         registration.addUrlPatterns("/*");
         registration.setName("siteContextFilter");

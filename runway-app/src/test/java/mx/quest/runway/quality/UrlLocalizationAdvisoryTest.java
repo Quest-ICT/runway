@@ -1,4 +1,4 @@
-package mx.quest.runway.console;
+package mx.quest.runway.quality;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -37,14 +37,14 @@ class UrlLocalizationAdvisoryTest {
 
     @Test
     void singleLocaleSiteIsNeverFlagged() {
-        assertFalse(TenantPageEditorController.urlsNotLocalized(
+        assertFalse(PathAdvisories.urlsNotLocalized(
                 page(Map.of(), List.of(EN)), site(EN, List.of(EN))));
     }
 
     @Test
     void multilingualPageWithNoPerLocalePathsIsFlagged() {
         // No localizedPaths → every locale falls back to "/about"; the ES URL is /es/about (English slug).
-        assertTrue(TenantPageEditorController.urlsNotLocalized(
+        assertTrue(PathAdvisories.urlsNotLocalized(
                 page(Map.of(), List.of(EN, ES)), site(EN, List.of(EN, ES))));
     }
 
@@ -52,39 +52,39 @@ class UrlLocalizationAdvisoryTest {
     void aSingleLocalePageOnAMultilingualSiteIsNotFlagged() {
         // Scoped to the PAGE's locales: a page offered in only one language has no other-locale URL to
         // mismatch, even though the site itself offers more languages.
-        assertFalse(TenantPageEditorController.urlsNotLocalized(
+        assertFalse(PathAdvisories.urlsNotLocalized(
                 page(Map.of(), List.of(EN)), site(EN, List.of(EN, ES))));
     }
 
     @Test
     void aPerLocaleSlugOverrideClearsTheFlag() {
         // es → /acerca-de is a real localized slug, so the page is (at least partly) localized: not flagged.
-        assertFalse(TenantPageEditorController.urlsNotLocalized(
+        assertFalse(PathAdvisories.urlsNotLocalized(
                 page(Map.of("es", "/acerca-de"), List.of(EN, ES)), site(EN, List.of(EN, ES))));
     }
 
     @Test
     void theFlagIsIndependentOfWhichLocaleIsDefault() {
         // Same un-localized page, default now ES: still flagged (the shared "/about" slug now serves Spanish).
-        assertTrue(TenantPageEditorController.urlsNotLocalized(
+        assertTrue(PathAdvisories.urlsNotLocalized(
                 page(Map.of(), List.of(ES, EN)), site(ES, List.of(ES, EN))));
     }
 
     @Test
     void anUnderscoreInTheDefaultPathIsFlagged() {
         assertEquals("/about_us",
-                TenantPageEditorController.underscoreInAnyPath(page(Map.of(), List.of(EN), "/about_us")));
+                PathAdvisories.underscoreInAnyPath(page(Map.of(), List.of(EN), "/about_us")));
     }
 
     @Test
     void anUnderscoreInAnyLocalizedPathIsFlagged() {
-        assertEquals("/acerca_de", TenantPageEditorController.underscoreInAnyPath(
+        assertEquals("/acerca_de", PathAdvisories.underscoreInAnyPath(
                 page(Map.of("es", "/acerca_de"), List.of(EN, ES), "/about-us")));
     }
 
     @Test
     void aFullyHyphenatedPathIsNotFlagged() {
-        assertNull(TenantPageEditorController.underscoreInAnyPath(
+        assertNull(PathAdvisories.underscoreInAnyPath(
                 page(Map.of("es", "/acerca-de"), List.of(EN, ES), "/about-us")));
     }
 
@@ -93,13 +93,13 @@ class UrlLocalizationAdvisoryTest {
     @Test
     void aSpaceInTheDefaultPathIsFlaggedAsImproper() {
         assertEquals("/about us",
-                TenantPageEditorController.improperCharsInAnyPath(page(Map.of(), List.of(EN), "/about us")));
+                PathAdvisories.improperCharsInAnyPath(page(Map.of(), List.of(EN), "/about us")));
     }
 
     @Test
     void aSymbolInAnyLocalizedPathIsFlaggedAsImproper() {
         // '%' passes PathSafety (it is not a control/traversal char) but has to be percent-encoded in a URL.
-        assertEquals("/precios%", TenantPageEditorController.improperCharsInAnyPath(
+        assertEquals("/precios%", PathAdvisories.improperCharsInAnyPath(
                 page(Map.of("es", "/precios%"), List.of(EN, ES), "/pricing")));
     }
 
@@ -107,13 +107,13 @@ class UrlLocalizationAdvisoryTest {
     void anAccentedLetterIsNotImproper() {
         // An accented letter is a LETTER, so it is not "improper" (spaces/symbols are) — it is reported by the
         // separate, softer non-ASCII advisory below, which can explain the trade-off instead of "don't use it".
-        assertNull(TenantPageEditorController.improperCharsInAnyPath(
+        assertNull(PathAdvisories.improperCharsInAnyPath(
                 page(Map.of("es", "/cafe-y-te"), List.of(EN, ES), "/café")));
     }
 
     @Test
     void dotSlashDigitsAndHyphenAreNotImproper() {
-        assertNull(TenantPageEditorController.improperCharsInAnyPath(
+        assertNull(PathAdvisories.improperCharsInAnyPath(
                 page(Map.of(), List.of(EN), "/blog/2024/v2.0-notes")));
     }
 
@@ -122,18 +122,18 @@ class UrlLocalizationAdvisoryTest {
     @Test
     void anAccentedLetterIsFlaggedAsNonAscii() {
         assertEquals("/café",
-                TenantPageEditorController.nonAsciiLetterInAnyPath(page(Map.of(), List.of(EN), "/café")));
+                PathAdvisories.nonAsciiLetterInAnyPath(page(Map.of(), List.of(EN), "/café")));
     }
 
     @Test
     void anAccentedLocalizedPathIsFlaggedAsNonAscii() {
-        assertEquals("/niños", TenantPageEditorController.nonAsciiLetterInAnyPath(
+        assertEquals("/niños", PathAdvisories.nonAsciiLetterInAnyPath(
                 page(Map.of("es", "/niños"), List.of(EN, ES), "/kids")));
     }
 
     @Test
     void anAsciiOnlyPathHasNoNonAsciiLetter() {
-        assertNull(TenantPageEditorController.nonAsciiLetterInAnyPath(
+        assertNull(PathAdvisories.nonAsciiLetterInAnyPath(
                 page(Map.of(), List.of(EN), "/about-us")));
     }
 
@@ -142,8 +142,8 @@ class UrlLocalizationAdvisoryTest {
         // The euro sign is non-ASCII but NOT a letter: it must be caught by the improper advisory (it has to be
         // encoded), never by the non-ASCII-LETTER advisory — the two never double-report the same character.
         Page p = page(Map.of(), List.of(EN), "/€");
-        assertEquals("/€", TenantPageEditorController.improperCharsInAnyPath(p));
-        assertNull(TenantPageEditorController.nonAsciiLetterInAnyPath(p));
+        assertEquals("/€", PathAdvisories.improperCharsInAnyPath(p));
+        assertNull(PathAdvisories.nonAsciiLetterInAnyPath(p));
     }
 
     // --- Uppercase (case-sensitive routing → duplicate-URL / broken-link risk) ---
@@ -151,25 +151,25 @@ class UrlLocalizationAdvisoryTest {
     @Test
     void anUppercaseLetterInTheDefaultPathIsFlagged() {
         assertEquals("/About",
-                TenantPageEditorController.uppercaseInAnyPath(page(Map.of(), List.of(EN), "/About")));
+                PathAdvisories.uppercaseInAnyPath(page(Map.of(), List.of(EN), "/About")));
     }
 
     @Test
     void anUppercaseLetterInAnyLocalizedPathIsFlagged() {
-        assertEquals("/Acerca-De", TenantPageEditorController.uppercaseInAnyPath(
+        assertEquals("/Acerca-De", PathAdvisories.uppercaseInAnyPath(
                 page(Map.of("es", "/Acerca-De"), List.of(EN, ES), "/about")));
     }
 
     @Test
     void anAllLowercaseHyphenatedPathHasNoUppercase() {
-        assertNull(TenantPageEditorController.uppercaseInAnyPath(
+        assertNull(PathAdvisories.uppercaseInAnyPath(
                 page(Map.of(), List.of(EN), "/about-us-2024")));
     }
 
     @Test
     void anAccentedLowercaseLetterIsNotUppercase() {
         // A non-ASCII LOWERCASE letter must never register as uppercase.
-        assertNull(TenantPageEditorController.uppercaseInAnyPath(
+        assertNull(PathAdvisories.uppercaseInAnyPath(
                 page(Map.of(), List.of(EN), "/café")));
     }
 
@@ -178,27 +178,27 @@ class UrlLocalizationAdvisoryTest {
         // The check is uppercase-of-any-script (Character.isUpperCase), not ASCII A–Z: a capitalized accented
         // slug carries the same case-sensitivity/duplicate-URL risk and is flagged.
         assertEquals("/Éxito",
-                TenantPageEditorController.uppercaseInAnyPath(page(Map.of(), List.of(EN), "/Éxito")));
+                PathAdvisories.uppercaseInAnyPath(page(Map.of(), List.of(EN), "/Éxito")));
     }
 
     // --- The improper-char check must NOT double-flag what the sibling advisories own (underscore, uppercase) ---
 
     @Test
     void anUnderscorePathIsNotImproper() {
-        assertNull(TenantPageEditorController.improperCharsInAnyPath(page(Map.of(), List.of(EN), "/about_us")));
+        assertNull(PathAdvisories.improperCharsInAnyPath(page(Map.of(), List.of(EN), "/about_us")));
     }
 
     @Test
     void anUppercasePathIsNotImproper() {
-        assertNull(TenantPageEditorController.improperCharsInAnyPath(page(Map.of(), List.of(EN), "/About")));
+        assertNull(PathAdvisories.improperCharsInAnyPath(page(Map.of(), List.of(EN), "/About")));
     }
 
     @Test
     void aNullDefaultPathIsHandledByAllPathChecks() {
         Page p = page(Map.of(), List.of(EN), null);
-        assertNull(TenantPageEditorController.improperCharsInAnyPath(p));
-        assertNull(TenantPageEditorController.nonAsciiLetterInAnyPath(p));
-        assertNull(TenantPageEditorController.uppercaseInAnyPath(p));
-        assertNull(TenantPageEditorController.underscoreInAnyPath(p));
+        assertNull(PathAdvisories.improperCharsInAnyPath(p));
+        assertNull(PathAdvisories.nonAsciiLetterInAnyPath(p));
+        assertNull(PathAdvisories.uppercaseInAnyPath(p));
+        assertNull(PathAdvisories.underscoreInAnyPath(p));
     }
 }

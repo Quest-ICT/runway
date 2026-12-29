@@ -33,7 +33,7 @@ public record TokenPrincipal(String tokenId, String name, Realm realm, String si
         }
     }
 
-    /** The audit actor for this token: {@code api:<id>}, a server-generated id no person can choose. */
+    /** The audit actor for this token: {@code api:<id>}, a server-generated id; no account can get such a name. */
     public String auditActor() {
         return "api:" + tokenId;
     }

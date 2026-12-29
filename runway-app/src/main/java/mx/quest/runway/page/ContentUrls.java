@@ -36,6 +36,17 @@ public final class ContentUrls {
     }
 
     /**
+     * The site locale that {@code declared} stands for: itself when the site has it, or for a language declared alone
+     * ({@code es}) the first regional form of it the site has ({@code es-MX}); {@code null} when there is none.
+     */
+    public static Locale ownLocale(Locale declared, List<Locale> siteLocales) {
+        if (siteLocales.contains(declared)) {
+            return declared;
+        }
+        return siteLocales.stream().filter(l -> declared.equals(Locale.of(l.getLanguage()))).findFirst().orElse(null);
+    }
+
+    /**
      * The content's available locales <b>for URL purposes</b>: its declared {@link Routable#locales()}
      * <em>intersected with the site's own</em> (the router only ever serves the site's locale prefixes —
      * advertising a declared-but-unserved locale would be a URL the site 404s), or the site default alone when
@@ -48,8 +59,9 @@ public final class ContentUrls {
         }
         List<Locale> served = new ArrayList<>(content.locales().size());
         for (Locale locale : content.locales()) {
-            if (site.locales().contains(locale)) {
-                served.add(locale);
+            Locale own = ownLocale(locale, site.locales());
+            if (own != null && content.hasLocale(own, siteDefault) && !served.contains(own)) {
+                served.add(own);
             }
         }
         return served.isEmpty() ? List.of(siteDefault) : List.copyOf(served);

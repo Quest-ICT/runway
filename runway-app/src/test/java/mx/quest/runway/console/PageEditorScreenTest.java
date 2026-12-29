@@ -283,6 +283,7 @@ class PageEditorScreenTest {
     @Test
     void savingUpdatesTheContentAndMetadataAndPreservesTheDraftFlag() throws Exception {
         mvc.perform(post("/__admin/pages/editme").session(sessionFor("admin")).with(csrf())
+                        .param("fingerprint", writer.pending().fingerprint("acme", "editme"))
                         .param("html", "<html><body>NEW_BODY_MARK</body></html>")
                         .param("thxml", "<thlogic></thlogic>")
                         .param("path", "/editme").param("template", "_master")
@@ -292,6 +293,44 @@ class PageEditorScreenTest {
         assertEquals("<html><body>NEW_BODY_MARK</body></html>", writer.readBody("acme", "editme").orElseThrow());
         assertEquals("New Title", pages.find("acme", "editme").orElseThrow().title().get("en"));
         assertTrue(pages.find("acme", "editme").orElseThrow().draft(), "editing content keeps the draft state");
+    }
+
+    @Test
+    void aSaveOverSomebodyElsesIsRefusedWithWhatWasTypedStillInTheEditor() throws Exception {
+        MockHttpSession session = sessionFor("admin");
+        String opened = fingerprintIn(mvc.perform(get("/__admin/pages/editme/edit").session(session))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        assertEquals(writer.pending().fingerprint("acme", "editme"), opened, "the editor carries what it was opened on");
+        // Somebody else saves meanwhile.
+        writer.save("acme", pages.find("acme", "editme").orElseThrow(), "<html><body>THEIRS</body></html>", null);
+
+        String again = mvc.perform(typed(session, opened)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        assertEquals("<html><body>THEIRS</body></html>", writer.readBody("acme", "editme").orElseThrow(),
+                "the other save stands");
+        org.jsoup.nodes.Document shown = org.jsoup.Jsoup.parse(again);
+        assertTrue(again.contains("someone else saved this page after you opened it"), "it says why");
+        assertEquals("<html><body>MINE</body></html>", shown.getElementById("pe-body").wholeText().strip());
+        assertEquals("My title", shown.select("[name=title[en]]").attr("value"), "nothing typed is lost");
+
+        // Saving again is a decision made knowing about the other save.
+        mvc.perform(typed(session, fingerprintIn(again))).andExpect(status().is3xxRedirection());
+        assertEquals("<html><body>MINE</body></html>", writer.readBody("acme", "editme").orElseThrow());
+
+        // A form that says nothing about what it was opened on is not trusted to know.
+        mvc.perform(typed(session, "")).andExpect(status().isOk())
+                .andExpect(content().string(Matchers.containsString("someone else saved this page")));
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder typed(
+            MockHttpSession session, String fingerprint) {
+        return post("/__admin/pages/editme").session(session).with(csrf()).param("fingerprint", fingerprint)
+                .param("html", "<html><body>MINE</body></html>").param("path", "/editme")
+                .param("template", "_master").param("title[en]", "My title").param("locales", "en");
+    }
+
+    private static String fingerprintIn(String editor) {
+        return org.jsoup.Jsoup.parse(editor).getElementById("pe-fingerprint").attr("value");
     }
 
     @Test
@@ -329,6 +368,7 @@ class PageEditorScreenTest {
     @Test
     void savingThreadsTemplateParametersThroughToThePage() throws Exception {
         mvc.perform(post("/__admin/pages/editme").session(sessionFor("admin")).with(csrf())
+                        .param("fingerprint", writer.pending().fingerprint("acme", "editme"))
                         .param("html", "<html><body>P</body></html>")
                         .param("path", "/editme").param("template", "_master")
                         .param("title[en]", "Edit Me").param("locales", "en")
@@ -347,6 +387,7 @@ class PageEditorScreenTest {
     void savingAnUnsafePathIsRejectedAndTheBodyIsUnchanged() throws Exception {
         String before = writer.readBody("acme", "untitled").orElseThrow();
         mvc.perform(post("/__admin/pages/untitled").session(sessionFor("admin")).with(csrf())
+                        .param("fingerprint", writer.pending().fingerprint("acme", "untitled"))
                         .param("html", "<html>SHOULD_NOT_PERSIST</html>")
                         .param("path", "/__admin").param("template", "_master"))
                 .andExpect(status().is3xxRedirection());

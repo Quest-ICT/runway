@@ -24,4 +24,14 @@ public final class SiteViews {
                 : site.hosts().isEmpty() ? null : "https://" + site.hosts().get(0);
         return new SiteView(site.id(), site.name(), site.defaultLocale(), site.locales(), baseUrl);
     }
+
+    /**
+     * What a console screen puts before the path of a public address of {@code site}: nothing while the console shares
+     * the public hosts, so the link stays on the host in use; the site's public origin when the console has its own
+     * address, where the public pages do not answer. Empty when the site has no public address to name.
+     */
+    public static String publicPrefix(Site site) {
+        String base = site.separateConsole() ? toView(site).baseUrl() : null;
+        return base == null ? "" : base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+    }
 }

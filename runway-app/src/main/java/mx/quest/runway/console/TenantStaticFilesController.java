@@ -5,11 +5,15 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import mx.quest.runway.bandwidth.Bytes;
-import mx.quest.runway.log.SiteLogService;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.content.FileOperations;
 import mx.quest.runway.site.SiteResolver;
 import mx.quest.runway.site.SiteStorageCeilings;
-import mx.quest.runway.site.StaticFilesService;
+import mx.quest.runway.site.SiteViews;
 import mx.quest.runway.site.StaticFilesService.Refused;
+import mx.quest.runway.site.StaticFilesService;
+import mx.quest.runway.storage.IncomingFile;
 import mx.quest.runway.storage.SiteFileStore;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
@@ -44,16 +48,16 @@ public class TenantStaticFilesController {
     private final SiteResolver siteResolver;
     private final StaticFilesService staticFiles;
     private final MessageSource messages;
-    private final SiteLogService siteLog;
+    private final FileOperations operations;
     private final SiteStorageCeilings ceilings;
 
     public TenantStaticFilesController(SiteResolver siteResolver, StaticFilesService staticFiles,
                                        @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                                       SiteLogService siteLog, SiteStorageCeilings ceilings) {
+                                       FileOperations operations, SiteStorageCeilings ceilings) {
         this.siteResolver = siteResolver;
         this.staticFiles = staticFiles;
         this.messages = messages;
-        this.siteLog = siteLog;
+        this.operations = operations;
         this.ceilings = ceilings;
     }
 
@@ -80,11 +84,12 @@ public class TenantStaticFilesController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no such folder");
         }
         List<Row> rows = new ArrayList<>();
+        String origin = siteResolver.current().map(SiteViews::publicPrefix).orElse("");
         for (SiteFileStore.Entry entry : staticFiles.list(siteId, folder)) {
             String path = folder.isEmpty() ? entry.name() : folder + "/" + entry.name();
             rows.add(new Row(entry.name(), entry.directory(),
                     entry.directory() ? "" : Bytes.human(entry.size()), entry.size(), entry.modified(), path,
-                    "/static/" + UriUtils.encodePath(path, StandardCharsets.UTF_8),
+                    origin + "/static/" + UriUtils.encodePath(path, StandardCharsets.UTF_8),
                     StaticFilesService.isDocuments(path)));
         }
         List<Crumb> crumbs = new ArrayList<>();
@@ -135,15 +140,12 @@ public class TenantStaticFilesController {
                 }
                 String original = upload.getOriginalFilename();
                 try {
-                    if (upload.getSize() > staticFiles.maxFileBytes()) {
-                        throw new Refused("tooLarge", "too large");
-                    }
-                    String name = staticFiles.upload(siteId, folder, original, upload.getBytes(), replace);
-                    stored.add(name);
-                    siteLog.audit(siteId, actor(authentication), "static.uploaded", join(folder, name));
-                } catch (Refused why) {
-                    refused.add(original + ": " + message("op.static.refused." + why.code(), why.getMessage()));
-                } catch (IOException | IllegalArgumentException failed) {
+                    String path = operations.upload(ConsoleCallers.person(authentication, siteId), siteId, folder,
+                            original, IncomingFile.of(upload.getSize(), upload::getInputStream), replace, Mode.APPLY).path();
+                    stored.add(path.substring(path.lastIndexOf('/') + 1));
+                } catch (OperationException why) {
+                    refused.add(original + ": " + ConsoleCallers.message(messages, why));
+                } catch (RuntimeException failed) {
                     refused.add(original + ": " + message("op.static.failed", "could not be saved"));
                 }
             }
@@ -171,12 +173,11 @@ public class TenantStaticFilesController {
         String siteId = currentSiteId();
         String folder = safeFolder(dir);
         try {
-            staticFiles.createFolder(siteId, folder, name);
-            siteLog.audit(siteId, actor(authentication), "static.folder-created", join(folder, name.strip()));
+            operations.createFolder(ConsoleCallers.person(authentication, siteId), siteId, folder, name);
             redirect.addFlashAttribute("flash", message("op.static.folderCreated", "Folder created."));
-        } catch (Refused why) {
-            redirect.addFlashAttribute("error", message("op.static.refused." + why.code(), why.getMessage()));
-        } catch (IOException failed) {
+        } catch (OperationException why) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, why));
+        } catch (java.io.UncheckedIOException failed) {
             redirect.addFlashAttribute("error", message("op.static.failed", "could not be saved"));
         }
         return back(folder);
@@ -193,17 +194,11 @@ public class TenantStaticFilesController {
         String target = path == null || path.isBlank() ? "" : path;
         String parent = target.contains("/") ? target.substring(0, target.lastIndexOf('/')) : "";
         try {
-            if (staticFiles.delete(siteId, target)) {
-                ceilings.changed(siteId);
-                siteLog.audit(siteId, actor(authentication), "static.deleted", target);
-                redirect.addFlashAttribute("flash", message("op.static.deleted", "Deleted."));
-            } else {
-                redirect.addFlashAttribute("error", message("op.static.notDeleted",
-                        "Nothing was deleted: the file is gone, or the folder is not empty."));
-            }
-        } catch (Refused why) {
-            redirect.addFlashAttribute("error", message("op.static.refused." + why.code(), why.getMessage()));
-        } catch (IOException failed) {
+            operations.delete(ConsoleCallers.person(authentication, siteId), siteId, target, Mode.APPLY);
+            redirect.addFlashAttribute("flash", message("op.static.deleted", "Deleted."));
+        } catch (OperationException why) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, why));
+        } catch (java.io.UncheckedIOException failed) {
             redirect.addFlashAttribute("error", message("op.static.failed", "could not be saved"));
         }
         return back(safeFolderOrRoot(parent));
@@ -228,14 +223,6 @@ public class TenantStaticFilesController {
     private static String back(String folder) {
         return "redirect:" + SCREEN + (folder.isEmpty() ? ""
                 : "?dir=" + UriUtils.encodeQueryParam(folder, StandardCharsets.UTF_8));
-    }
-
-    private static String join(String folder, String name) {
-        return folder.isEmpty() ? name : folder + "/" + name;
-    }
-
-    private static String actor(Authentication authentication) {
-        return authentication == null ? "unknown" : authentication.getName();
     }
 
     private String currentSiteId() {

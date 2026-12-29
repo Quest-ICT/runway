@@ -44,7 +44,9 @@ public class ClusterEventEnvelope implements Serializable {
          * A {@code content.ContentChangedEvent} — {@link #getSiteId()} + {@link #getSourceKey()} +
          * {@link #getContentId()} (nullable ⇒ the source's whole corpus for the site).
          */
-        CONTENT_CHANGED
+        CONTENT_CHANGED,
+        /** A {@code platform.PlatformSettingsChangedEvent} — no payload: the peer reads {@code platform.yml} again. */
+        PLATFORM_SETTINGS_CHANGED
     }
 
     private Kind kind;
@@ -121,6 +123,11 @@ public class ClusterEventEnvelope implements Serializable {
         env.setSourceKey(sourceKey);
         env.setContentId(contentId);
         return env;
+    }
+
+    /** A {@link Kind#PLATFORM_SETTINGS_CHANGED} envelope. */
+    public static ClusterEventEnvelope platformSettingsChanged(String originNodeId) {
+        return new ClusterEventEnvelope(Kind.PLATFORM_SETTINGS_CHANGED, null, null, null, null, null, originNodeId);
     }
 
     public Kind getKind() {

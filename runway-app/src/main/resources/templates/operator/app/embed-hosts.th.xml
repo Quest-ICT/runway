@@ -39,4 +39,39 @@
     <attr sel="#eh-dir//.eh-dir-what" th:text="#{'op.embed.directive.' + ${d}}"/>
     <attr sel="#eh-hint" th:text="#{op.embed.hint}"/>
     <attr sel="#eh-save" th:text="#{op.embed.save}"/>
+
+    <!-- Script hosts: the operator's own list, assigned to sites on Sites (rows over ${scriptHosts}). -->
+    <attr sel="#sh-heading" th:text="#{op.scripts.heading}"/>
+    <attr sel="#sh-intro" th:text="#{op.scripts.intro}"/>
+    <attr sel="#sh-h-label" th:text="#{op.embed.col.label}"/>
+    <attr sel="#sh-h-source" th:text="#{op.embed.col.source}"/>
+    <attr sel="#sh-h-directives" th:text="#{op.scripts.col.also}"/>
+    <attr sel="#sh-h-sites" th:text="#{op.scripts.col.sites}"/>
+    <attr sel="#sh-h-actions" th:text="#{op.plugins.col.actions}"/>
+    <attr sel="#sh-empty" th:if="${scriptHosts.isEmpty()}"/>
+    <attr sel="#sh-empty-text" th:text="#{op.scripts.empty}"/>
+    <attr sel="#sh-row" th:each="s : ${scriptHosts}" th:id="${null}"/>
+    <attr sel="#sh-row//.sh-label" th:text="${s.label()}"/>
+    <attr sel="#sh-row//.sh-id" th:text="${s.id()}"/>
+    <attr sel="#sh-row//.sh-source" th:text="${s.source()}"/>
+    <attr sel="#sh-row//.sh-directives" th:text="${s.alsoDirectives().isEmpty() ? '—' : #strings.listJoin(s.alsoDirectives(), ', ')}"/>
+    <attr sel="#sh-row//.sh-sites" th:text="${s.sites().isEmpty() ? '—' : #strings.listJoin(s.sites(), ', ')}"/>
+    <attr sel="#sh-row//.sh-rcsrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#sh-row//.sh-rid" th:attr="value=${s.id()}"/>
+    <attr sel="#sh-row//.sh-remove" th:text="#{op.embed.remove}"
+          th:attr="data-confirm=#{op.embed.removeConfirm(${s.label()}, ${s.siteCount()})}"/>
+    <attr sel="#sh-l-add" th:text="#{op.scripts.add}"/>
+    <attr sel="#sh-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#sh-l-id" th:text="#{op.embed.field.id}"/>
+    <attr sel="#sh-l-label" th:text="#{op.embed.col.label}"/>
+    <attr sel="#sh-l-source" th:text="#{op.embed.col.source}"/>
+    <attr sel="#sh-l-directives" th:text="#{op.scripts.col.also}"/>
+    <attr sel="#sh-dir" th:each="d : ${directives}" th:id="${null}"/>
+    <attr sel="#sh-dir//.sh-dir-input" th:value="${d}"/>
+    <attr sel="#sh-dir//.sh-dir-name" th:text="${d}"/>
+    <attr sel="#sh-dir//.sh-dir-what" th:text="#{'op.embed.directive.' + ${d}}"/>
+    <attr sel="#sh-hint" th:text="#{op.scripts.hint}"/>
+    <attr sel="#sh-save" th:text="#{op.scripts.save}"/>
 </thlogic>

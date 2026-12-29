@@ -208,14 +208,20 @@ public record Page(String slug, String path, Map<String, String> localizedPaths,
         return localized != null ? localized : path;
     }
 
-    /** Whether the page is available in {@code locale} (an empty {@link #locales} means site-default only). */
+    /**
+     * Whether the page is available in {@code locale} (an empty {@link #locales} means site-default only). A language
+     * declared alone, {@code es}, covers the regional form the site speaks, {@code es-MX}: its addresses and titles go
+     * by the language, so there is nothing else it could mean, and a page whose file says only {@code es} would
+     * otherwise be offered in no language of that site at all.
+     */
     public boolean hasLocale(Locale locale, Locale siteDefault) {
-        return locales.isEmpty() ? locale.equals(siteDefault) : locales.contains(locale);
+        return locales.isEmpty() ? locale.equals(siteDefault)
+                : locales.contains(locale) || locales.contains(Locale.of(locale.getLanguage()));
     }
 
     /** The page's primary locale: the site default if it is available, else the first declared locale. */
     public Locale primaryLocale(Locale siteDefault) {
-        return (locales.isEmpty() || locales.contains(siteDefault)) ? siteDefault : locales.get(0);
+        return hasLocale(siteDefault, siteDefault) ? siteDefault : locales.get(0);
     }
 
     /** The page's chrome: its own {@link #template()} (the {@link Routable} dispatch-surface accessor). */

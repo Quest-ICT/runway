@@ -111,6 +111,64 @@ class ApiPlatformConfigEndToEndTest {
 
     private final HttpClient client = HttpClient.newHttpClient();
 
+    // ---- script hosts -------------------------------------------------------------------------------------
+
+    @Test
+    void scriptHostsAreAddedAssignedAndWithdrawnWithBothPermissions() throws Exception {
+        String both = token("sh-both", Set.of("CONFIGURE_PLATFORM", "MANAGE_TENANCIES", "MANAGE_SITE_HOSTS"));
+        String entry = "{\"label\":\"Tag\",\"source\":\"https://tag.example.com\",\"alsoDirectives\":[\"connect-src\"]}";
+        String path = "/__api/v1/app/script-hosts/tag";
+        String site = "/__api/v1/app/sites/acme/script-hosts";
+        for (String one : List.of("CONFIGURE_PLATFORM", "MANAGE_TENANCIES")) {
+            String half = token("sh-" + one, Set.of(one));
+            assertThat(put(half, path, entry).statusCode()).as(one).isEqualTo(403);
+            assertThat(put(half, site, "{\"hosts\":[]}").statusCode()).as(one).isEqualTo(403);
+            assertThat(delete(half, path).statusCode()).as(one).isEqualTo(403);
+        }
+        assertThat(put(both, path + "?dryRun=true", entry).statusCode()).isEqualTo(200);
+        assertThat(platform.get().scriptHosts()).isEmpty();
+        assertThat(put(both, path, entry).body()).contains("\"source\":\"https://tag.example.com\"", "\"siteCount\":0");
+        assertThat(put(both, "/__api/v1/app/script-hosts/wild",
+                "{\"label\":\"W\",\"source\":\"https://*.example.com\"}").body()).contains("script-host.invalid");
+        assertThat(put(both, "/__api/v1/app/script-hosts/tag2", entry).body()).contains("script-host.duplicate");
+
+        HttpResponse<String> unknown = put(both, site, "{\"hosts\":[\"tag\",\"nope\"]}");
+        assertThat(unknown.statusCode()).isEqualTo(400);
+        assertThat(unknown.body()).contains("script-host.unknown", "nope");
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> shared = put(both, site + query, "{\"hosts\":[\"tag\"]}");
+            assertThat(shared.statusCode()).isEqualTo(409);
+            assertThat(shared.body()).contains("site.console-url-required");
+        }
+        String hosts = "/__api/v1/app/sites/acme/hosts";
+        assertThat(put(both, hosts, "{\"hosts\":[\"acme.test\"],\"consoleUrl\":\"https://admin.acme.test\"}").statusCode())
+                .isEqualTo(200);
+        assertThat(put(both, site, "{\"hosts\":[\"tag\"]}").body()).contains("\"hosts\":[\"tag\"]");
+        assertThat(get(both, site).body()).contains("\"siteId\":\"acme\"", "\"hosts\":[\"tag\"]");
+        assertThat(get(token("sh-reader", Set.of("READ_SETTINGS")), "/__api/v1/app/script-hosts").body())
+                .contains("\"siteCount\":1", "\"sites\":[]");
+        for (String query : List.of("?dryRun=true", "")) {
+            HttpResponse<String> removed = put(both, hosts + query, "{\"hosts\":[\"acme.test\"],\"consoleUrl\":null}");
+            assertThat(removed.statusCode()).isEqualTo(409);
+            assertThat(removed.body()).contains("site.console-url-required");
+        }
+        assertThat(patch(both, "/__api/v1/app/settings", "{\"nodeName\":\"n1\"}").statusCode()).isEqualTo(200);
+        assertThat(platform.get().siteScriptHosts()).as("another settings change keeps them").containsKey("acme");
+        long saves = activity.tail(200).stream().filter(l -> l.contains("platform.script-host-saved")).count();
+        assertThat(put(both, path, entry).body()).contains("\"siteCount\":1");
+        assertThat(activity.tail(200).stream().filter(l -> l.contains("platform.script-host-saved")).count())
+                .as("the same entry again changes nothing").isEqualTo(saves);
+        assertThat(put(both, path, entry.replace("tag.example", "new.example")).statusCode()).isEqualTo(200);
+        assertThat(activity.tail(5)).anyMatch(l -> l.contains("tag https://new.example.com connect-src "
+                + "was=https://tag.example.com sites=acme"));
+        assertThat(delete(both, path).statusCode()).isEqualTo(200);
+        assertThat(delete(both, path).body()).contains("script-host.not-found");
+        assertThat(get(both, site).body()).contains("\"hosts\":[]");
+        assertThat(put(both, hosts, "{\"hosts\":[\"acme.test\"],\"consoleUrl\":null}").statusCode()).isEqualTo(200);
+        assertThat(activity.tail(40)).anyMatch(l -> l.contains("site.script-hosts-changed") && l.contains("hosts=tag"))
+                .anyMatch(l -> l.contains("platform.script-host-saved")).anyMatch(l -> l.contains("platform.script-host-removed"));
+    }
+
     // ---- kernel settings ---------------------------------------------------------------------------------
 
     @Test

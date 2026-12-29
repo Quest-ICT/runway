@@ -167,7 +167,7 @@ class TenantAuditRecordingTest {
                         .param("paramKey", "auditkey").param("paramValue", "PrivateParamValue"))
                 .andExpect(status().is3xxRedirection());
         ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
-        verify(siteLog).audit(eq("acme"), eq("admin"), eq("site-config.changed"), detail.capture());
+        verify(siteLog).auditNow(eq("acme"), eq("admin"), eq("site-config.changed"), detail.capture());
         assertEquals("name,languages,contact,params", detail.getValue());
 
         clearInvocations(siteLog);
@@ -176,7 +176,7 @@ class TenantAuditRecordingTest {
                         .param("contactEmail", "audit@acme.test")
                         .param("paramKey", "auditkey").param("paramValue", "PrivateParamValue"))
                 .andExpect(status().is3xxRedirection());
-        verify(siteLog, never()).audit(anyString(), anyString(), eq("site-config.changed"), anyString());
+        verify(siteLog, never()).auditNow(anyString(), anyString(), eq("site-config.changed"), anyString());
         assertTrue(allDetails().stream().noneMatch(d -> d.contains("PrivateParamValue")));
     }
 

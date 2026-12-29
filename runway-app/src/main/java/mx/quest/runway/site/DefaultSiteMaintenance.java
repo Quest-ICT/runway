@@ -2,6 +2,7 @@ package mx.quest.runway.site;
 
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
+import mx.quest.runway.event.ClusterReplay;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.platform.PlatformSettings;
 import mx.quest.runway.platform.PlatformSettingsStore;
@@ -39,7 +40,9 @@ public class DefaultSiteMaintenance {
     @EventListener
     @Order(KernelEventOrder.KERNEL_LATE)
     public void onSiteChanged(SiteChangedEvent event) {
-        if (event.kind() != SiteChangedEvent.Kind.DELETED) {
+        // The node that deleted the site changes the file, and that change makes every peer read it again. A peer writing
+        // it too would write its own cached copy over whatever was saved meanwhile.
+        if (event.kind() != SiteChangedEvent.Kind.DELETED || ClusterReplay.active()) {
             return;
         }
         AtomicBoolean wasDefault = new AtomicBoolean();
@@ -53,6 +56,9 @@ public class DefaultSiteMaintenance {
             }
             if (next.siteStorageCeilings().containsKey(event.siteId())) {
                 next = next.withSiteStorageCeiling(event.siteId(), null);
+            }
+            if (next.siteScriptHosts().containsKey(event.siteId())) {
+                next = next.withSiteScriptHosts(event.siteId(), null);
             }
             if (isDefault(next, event.siteId())) {
                 next = next.withDefaultSiteId(null);

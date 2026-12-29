@@ -86,7 +86,8 @@ public class ApiAppUsersController {
     /** A new user. */
     @Schema(name = "AppUserCreateBody", description = "A new platform user.")
     public record CreateBody(
-            @Schema(description = "The login name; free among the platform's users, ignoring case.")
+            @Schema(description = "The login name; free among the platform's users, ignoring case. It cannot start with "
+                    + "`api:`, which is how the audit log writes tokens.")
             String username,
             @Schema(description = "The first password, chosen by the caller; stored only as a hash and never "
                     + "returned.", accessMode = Schema.AccessMode.WRITE_ONLY) String password,

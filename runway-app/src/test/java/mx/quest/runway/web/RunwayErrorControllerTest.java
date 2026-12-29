@@ -70,4 +70,17 @@ class RunwayErrorControllerTest {
 
         assertEquals("SITE-OWN-404", response.getBody(), "delegated to the site's own error page");
     }
+
+    /** Refused before the site was bound, or taken for an API call: the host is still the console's, so no page is. */
+    @Test
+    void onAConsoleAddressNoErrorIsTheSitesOwnPageEvenUnmarked() {
+        SiteResolver siteResolver = mock(SiteResolver.class);
+        ErrorPages errorPages = mock(ErrorPages.class);
+        when(siteResolver.isConsoleHost("admin.acme.test")).thenReturn(true);
+        MockHttpServletRequest request = errorRequest(413, "/contact");
+        request.setServerName("admin.acme.test");
+        ResponseEntity<String> response = new RunwayErrorController(siteResolver, errorPages).handle(request);
+        assertTrue(response.getBody().contains("Back to the console"));
+        verifyNoInteractions(errorPages);
+    }
 }

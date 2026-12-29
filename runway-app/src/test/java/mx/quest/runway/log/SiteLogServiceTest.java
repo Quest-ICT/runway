@@ -210,4 +210,45 @@ class SiteLogServiceTest {
 
         assertFalse(Files.exists(layout.siteDir("gone")));
     }
+
+    @Test
+    void aNodePrunesByTheStoredRetentionAndNotByTheOneItRemembers() throws IOException {
+        SiteLogConfigService otherNode = new SiteLogConfigService(layout, new YamlStore());
+        assertTrue(configs.get("acme").retentionDays() == null); // this node remembers the default, 30 days
+        otherNode.save("acme", new SiteLogConfig(null, 90));
+        LocalDate today = LocalDate.now();
+        Path dir = Files.createDirectories(layout.siteDir("acme").resolve("logs"));
+        Path audit = Files.writeString(dir.resolve("audit-" + today.minusDays(60) + ".log"), "who did it\n");
+
+        new SiteLogService(layout, configs, props).pruneAll(today);
+
+        assertTrue(Files.exists(audit), "kept for 90 days");
+    }
+
+    @Test
+    void whileTheSettingsCannotBeReadNoLogIsDeleted() throws IOException {
+        Files.writeString(layout.siteDir("acme").resolve("log.yml"), "retentionDays: 90\n\tanonymizeIp: true\n");
+        LocalDate today = LocalDate.now();
+        for (String site : List.of("acme", "other")) {
+            Files.writeString(Files.createDirectories(layout.siteDir(site).resolve("logs"))
+                    .resolve("audit-" + today.minusDays(60) + ".log"), "x\n");
+        }
+
+        new SiteLogService(layout, configs, props).pruneAll(today);
+
+        assertTrue(Files.exists(layout.siteDir("acme").resolve("logs/audit-" + today.minusDays(60) + ".log")));
+        assertFalse(Files.exists(layout.siteDir("other").resolve("logs/audit-" + today.minusDays(60) + ".log")),
+                "the other sites are pruned as always");
+    }
+
+    @Test
+    void anotherNodesAnonymizeSwitchIsFollowed() throws IOException {
+        SiteLogConfigService otherNode = new SiteLogConfigService(layout, new YamlStore());
+        configs.save("acme", new SiteLogConfig(false, null));
+        assertFalse(configs.get("acme").anonymize());
+        otherNode.save("acme", new SiteLogConfig(true, null));
+        configs.onSiteChanged(new mx.quest.runway.site.SiteChangedEvent("acme",
+                mx.quest.runway.site.SiteChangedEvent.Kind.UPDATED));
+        assertTrue(configs.get("acme").anonymize());
+    }
 }

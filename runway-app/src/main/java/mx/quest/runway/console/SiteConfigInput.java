@@ -30,7 +30,7 @@ public final class SiteConfigInput {
         private static final long serialVersionUID = 1L;
         private final String messageKey;
 
-        Invalid(String messageKey, String fallback) {
+        public Invalid(String messageKey, String fallback) {
             super(fallback);
             this.messageKey = messageKey;
         }

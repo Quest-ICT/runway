@@ -81,7 +81,9 @@ public class ApiSiteSuperadminsController {
     /** A new superadmin. */
     @Schema(name = "SuperadminCreateBody", description = "A new site superadmin.")
     public record CreateBody(
-            @Schema(description = "The login name; free among superadmins and the site's users.") String username,
+            @Schema(description = "The login name; free among superadmins and the site's users. It cannot start with "
+                    + "`api:`, which is how the audit log writes tokens.")
+            String username,
             @Schema(description = "The password; stored only as a hash and never returned.",
                     accessMode = Schema.AccessMode.WRITE_ONLY) String password,
             @Schema(description = "The name shown in the console; the username when absent.") String displayName,

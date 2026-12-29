@@ -89,15 +89,7 @@ public class SearchEnginesFilter extends OncePerRequestFilter {
         response.setHeader(HEADER, VALUE);
         String path = RequestPaths.normalized(request);
         if ("/robots.txt".equals(path)) {
-            byte[] body = ROBOTS.getBytes(StandardCharsets.UTF_8);
-            response.setStatus(HttpServletResponse.SC_OK);
-            response.setContentType("text/plain;charset=UTF-8");
-            // Short-lived, so a CDN in front stops serving the old file soon after the site is made visible again.
-            response.setHeader("Cache-Control", "max-age=300");
-            response.setContentLength(body.length);
-            if (!"HEAD".equalsIgnoreCase(request.getMethod())) {
-                response.getOutputStream().write(body);
-            }
+            writeDisallowAll(request, response);
             return;
         }
         if (WITHHELD.matcher(path).matches()) {
@@ -112,6 +104,19 @@ public class SearchEnginesFilter extends OncePerRequestFilter {
             return;
         }
         chain.doFilter(request, new PinnedRobotsHeader(response));
+    }
+
+    /** Answers with the robots.txt that disallows everything. */
+    public static void writeDisallowAll(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        byte[] body = ROBOTS.getBytes(StandardCharsets.UTF_8);
+        response.setStatus(HttpServletResponse.SC_OK);
+        response.setContentType("text/plain;charset=UTF-8");
+        // Short-lived, so a CDN in front stops serving the old file soon after the site is made visible again.
+        response.setHeader("Cache-Control", "max-age=300");
+        response.setContentLength(body.length);
+        if (!"HEAD".equalsIgnoreCase(request.getMethod())) {
+            response.getOutputStream().write(body);
+        }
     }
 
     /**

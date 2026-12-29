@@ -645,7 +645,7 @@ public class ProtectionOperations {
             @Schema(description = "Why.") String reason,
             @Schema(description = "`true` for an operator's block (kept across restarts); `false` for an automatic "
                     + "one.") boolean manual,
-            @Schema(description = "When it ends; `null` until unblocked.") Instant until,
+            @Schema(description = "When it ends; `null` until unblocked.", nullable = true) Instant until,
             @Schema(description = "`true` when a manual block could not be written to the stored file yet: it applies "
                     + "on the node that took it, the other nodes do not know it, and a restart would lift it. The "
                     + "server tries again every few seconds; its log says what is wrong.") boolean unsaved) {

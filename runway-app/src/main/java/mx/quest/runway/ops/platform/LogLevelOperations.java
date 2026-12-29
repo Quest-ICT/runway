@@ -103,8 +103,9 @@ public class LogLevelOperations {
             @Schema(description = "The level it logs at now (its own or inherited), such as `INFO`.")
             String effective,
             @Schema(description = "The level chosen here, or `null` for Default. For a dry run, the level that would "
-                    + "be chosen.") String chosen,
-            @Schema(description = "Where the server itself sets it (then it cannot be changed here), or `null`.")
+                    + "be chosen.", nullable = true) String chosen,
+            @Schema(description = "Where the server itself sets it (then it cannot be changed here), or `null`.",
+                    nullable = true)
             String lockedBy,
             @Schema(description = "The level applied in place of `chosen`, when the stored level would silence a log "
                     + "that must keep writing (one kept from an earlier release, or written into the settings file): "

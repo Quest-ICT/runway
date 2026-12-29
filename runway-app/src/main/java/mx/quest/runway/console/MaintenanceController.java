@@ -1,12 +1,15 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.sites.SiteSettingsOperations;
 import mx.quest.runway.site.Site;
-import mx.quest.runway.site.SiteLifecycleService;
 import mx.quest.runway.site.SiteResolver;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,14 +31,14 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
 public class MaintenanceController {
 
     private final SiteResolver siteResolver;
-    private final SiteLifecycleService lifecycle;
+    private final SiteSettingsOperations operations;
     private final MessageSource messages;
 
-    public MaintenanceController(SiteResolver siteResolver, SiteLifecycleService lifecycle,
+    public MaintenanceController(SiteResolver siteResolver, SiteSettingsOperations operations,
                                  @org.springframework.beans.factory.annotation.Qualifier("operatorAwareMessageSource")
                                  MessageSource messages) {
         this.siteResolver = siteResolver;
-        this.lifecycle = lifecycle;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -54,9 +57,10 @@ public class MaintenanceController {
     @PreAuthorize("@authz.may('MAINTENANCE_MODE')")
     public String toggle(@RequestParam(value = "enabled", defaultValue = "false") boolean enabled,
                          @RequestParam(value = "message", required = false) String message,
-                         RedirectAttributes redirect) {
+                         Authentication authentication, RedirectAttributes redirect) {
         Site site = boundTenancy();
-        lifecycle.setMaintenance(site.id(), enabled, message);
+        operations.editMaintenance(ConsoleCallers.person(authentication, site.id()), site.id(), Patch.of(enabled),
+                Patch.of(message), Mode.APPLY);
         String key = enabled ? "op.maint.flash.on" : "op.maint.flash.off";
         redirect.addFlashAttribute("flash", message(key, enabled ? "Maintenance mode is on." : "Site is live again."));
         return "redirect:/__admin/maintenance";

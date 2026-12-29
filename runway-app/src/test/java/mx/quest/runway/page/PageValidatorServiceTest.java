@@ -530,4 +530,44 @@ class PageValidatorServiceTest {
             return List.of("../../secret.yml");
         }
     }
+
+    @Test
+    void whatElseAScriptHostJoinsMovesTheEtag(@TempDir Path tmp) throws IOException {
+        PageValidatorService service = new PageValidatorService(seed(tmp));
+        List<String> source = List.of("https://tag.example");
+        String none = service.compute(SITE, PAGE, EN, null, mx.quest.runway.web.SiteScripts.NONE).etag();
+        String alone = service.compute(SITE, PAGE, EN, null,
+                new mx.quest.runway.web.SiteScripts(source, Map.of())).etag();
+        String joined = service.compute(SITE, PAGE, EN, null,
+                new mx.quest.runway.web.SiteScripts(source, Map.of("connect-src", source, "img-src", source))).etag();
+        assertNotEquals(none, alone);
+        assertNotEquals(alone, joined, "the policy a browser keeps with a 304 would be the old one");
+        for (int i = 0; i < 5; i++) {
+            assertEquals(joined, service.compute(SITE, PAGE, EN, null, new mx.quest.runway.web.SiteScripts(source,
+                    Map.of("img-src", source, "connect-src", source))).etag(), "whatever the order");
+        }
+    }
+
+    /** Without a page nonce a 304 carries no policy, so what the site's embed hosts add to it must move the ETag. */
+    @Test
+    void withoutANonceTheSitesEmbedHostsMoveTheEtag(@TempDir Path tmp) throws IOException {
+        StorageLayout layout = seed(tmp);
+        var yaml = new mx.quest.runway.storage.YamlStore();
+        var platform = new mx.quest.runway.platform.PlatformSettingsStore(layout, yaml);
+        var csp = new mx.quest.runway.site.SiteCspService(layout, yaml, platform, event -> { });
+        var beans = new org.springframework.beans.factory.support.StaticListableBeanFactory(Map.of("csp", csp));
+        PageValidatorService service = new PageValidatorService(layout,
+                beans.getBeanProvider(mx.quest.runway.plugin.RunningPlugins.class),
+                beans.getBeanProvider(mx.quest.runway.head.HeadContributorRegistry.class),
+                beans.getBeanProvider(org.springframework.boot.info.BuildProperties.class),
+                beans.getBeanProvider(mx.quest.runway.web.PublicPageNonce.class),
+                beans.getBeanProvider(LoadedSiteInputs.class),
+                beans.getBeanProvider(mx.quest.runway.site.SiteCspService.class));
+        String before = service.compute(SITE, PAGE, EN).etag();
+        platform.update(now -> now.withEmbedHosts(List.of(new mx.quest.runway.platform.PlatformSettings.EmbedHost("maps",
+                "Maps", "https://maps.example", List.of("frame-src")))));
+        assertEquals(before, service.compute(SITE, PAGE, EN).etag(), "approved, but not switched on here");
+        csp.save("acme", List.of("maps"));
+        assertNotEquals(before, service.compute(SITE, PAGE, EN).etag());
+    }
 }

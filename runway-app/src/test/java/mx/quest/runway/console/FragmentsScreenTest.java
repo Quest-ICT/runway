@@ -230,6 +230,31 @@ class FragmentsScreenTest {
     }
 
     @Test
+    void aSaveOverSomeoneElsesChangeIsRefusedOnceAndKeepsWhatWasTyped() throws Exception {
+        MockHttpSession admin = sessionFor("admin");
+        String opened = fingerprintIn(mvc.perform(get("/__admin/fragments/_head/edit").session(admin)).andReturn()
+                .getResponse().getContentAsString());
+        fragments.save("acme", "_head", "<head><title>Theirs</title></head>", null);
+        String shown = mvc.perform(post("/__admin/fragments/_head").session(admin).with(csrf())
+                        .param("fingerprint", opened).param("html", "<head><title>Mine</title></head>"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertTrue(shown.contains("Not saved: someone else saved this fragment"), shown);
+        assertTrue(shown.contains("Mine"), "what was typed is still in the editor");
+        assertTrue(fragments.readHtml("acme", "_head").orElseThrow().contains("Theirs"), "nothing was overwritten");
+
+        mvc.perform(post("/__admin/fragments/_head").session(admin).with(csrf())
+                        .param("fingerprint", fingerprintIn(shown)).param("html", "<head><title>Mine</title></head>"))
+                .andExpect(redirectedUrl("/__admin/fragments/_head/edit"));
+        assertTrue(fragments.readHtml("acme", "_head").orElseThrow().contains("Mine"));
+    }
+
+    private static String fingerprintIn(String page) {
+        var found = java.util.regex.Pattern.compile("name=\"fingerprint\"[^>]*value=\"([0-9a-f]{64})\"").matcher(page);
+        assertTrue(found.find(), "the editor posts the fingerprint of what it shows");
+        return found.group(1);
+    }
+
+    @Test
     void deletingRemovesTheFragmentFiles() throws Exception {
         assertTrue(fragments.exists("acme", "_head"));
         mvc.perform(post("/__admin/fragments/_head/delete").session(sessionFor("admin")).with(csrf()))

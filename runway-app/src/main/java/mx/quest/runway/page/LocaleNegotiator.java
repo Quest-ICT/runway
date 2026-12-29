@@ -79,6 +79,22 @@ public final class LocaleNegotiator {
         return page.primaryLocale(siteDefault);
     }
 
+    /**
+     * The site's own locale that {@code tag} names, or null when a page offered in it would not be reachable: the tag
+     * as the site has it ({@code es-MX}), or its language alone ({@code es}). Addresses carry only the language, so of
+     * two locales of one language visitors reach the first; the other names nothing here.
+     */
+    public static Locale resolve(String tag, Site site) {
+        if (tag == null || tag.isBlank()) {
+            return null;
+        }
+        Locale named = Locale.forLanguageTag(tag.trim());
+        // The default leads a site's locales, and is one of them even where none are listed.
+        Locale served = named.getLanguage().equals(site.defaultLocale().getLanguage()) ? site.defaultLocale()
+                : supported(named.getLanguage(), site);
+        return named.equals(served) || named.equals(Locale.of(named.getLanguage())) ? served : null;
+    }
+
     /** The site locale whose language matches {@code code}, or null. */
     public static Locale supported(String code, Site site) {
         if (code == null || code.isBlank()) {

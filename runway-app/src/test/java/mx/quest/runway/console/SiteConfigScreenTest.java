@@ -121,6 +121,55 @@ class SiteConfigScreenTest {
         return (MockHttpSession) r.getRequest().getSession(false);
     }
 
+    /**
+     * What a browser posts for the rendered form when {@code edits} are typed into it: every field with a name, in
+     * order, the blank "add a language" and blank parameter rows included; ticked boxes and radios only.
+     */
+    private MvcResult submitRenderedForm(MockHttpSession session, java.util.Map<String, String> edits)
+            throws Exception {
+        String html = mvc.perform(get("/__admin/config").session(session)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        var form = org.jsoup.Jsoup.parse(html).select("form[action=/__admin/config]").first();
+        var request = post("/__admin/config").session(session).with(csrf());
+        for (var field : form.select("input[name], textarea[name], select[name]")) {
+            String type = field.attr("type");
+            if (field.hasAttr("disabled") || field.attr("name").equals("_csrf")
+                    || (type.equals("checkbox") || type.equals("radio")) && !field.hasAttr("checked")) {
+                continue;
+            }
+            String value = field.tagName().equals("textarea") ? field.wholeText() : field.attr("value");
+            request.param(field.attr("name"), edits.getOrDefault(field.id(), value));
+        }
+        return mvc.perform(request).andReturn();
+    }
+
+    @Test
+    void theRenderedFormSavesAsItIsWithOneFieldChanged() throws Exception {
+        MockHttpSession session = sessionFor("admin");
+
+        MvcResult saved = submitRenderedForm(session, java.util.Map.of("cfg-name", "Acme & Sons"));
+
+        assertNull(saved.getFlashMap().get("error"));
+        Site after = siteStore.find("acme").orElseThrow();
+        assertEquals("Acme & Sons", after.name());
+        assertEquals(List.of(Locale.ENGLISH, Locale.forLanguageTag("es")), after.locales());
+    }
+
+    @Test
+    void theRenderedFormAddsTheLanguageTypedInItsBlankField() throws Exception {
+        MvcResult saved = submitRenderedForm(sessionFor("admin"), java.util.Map.of("cfg-addlang", "fr"));
+
+        assertNull(saved.getFlashMap().get("error"));
+        assertEquals(List.of(Locale.ENGLISH, Locale.forLanguageTag("es"), Locale.FRENCH),
+                siteStore.find("acme").orElseThrow().locales());
+
+        // A word that is no language is still refused, and saves nothing.
+        MvcResult refused = submitRenderedForm(sessionFor("admin"), java.util.Map.of("cfg-addlang", "123",
+                "cfg-name", "Not this"));
+        assertTrue(String.valueOf(refused.getFlashMap().get("error")).contains("123"));
+        assertEquals("Acme", siteStore.find("acme").orElseThrow().name());
+    }
+
     @Test
     void theFormRendersWithTheBoundSitesValues() throws Exception {
         mvc.perform(get("/__admin/config").session(sessionFor("admin")))

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.Objects;
 import java.util.stream.Stream;
 import mx.quest.runway.event.HostWriteScope;
@@ -100,9 +101,26 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if no such site exists
      */
     public Site setMaintenance(String id, boolean on, String message) {
-        Site updated = sites.update(id, site -> site.withMaintenance(on, message)).after();
-        publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
-        return updated;
+        return changeMaintenance(id, site -> site.withMaintenance(on, message)).after();
+    }
+
+    /**
+     * {@link #setMaintenance} for a change that names only one of the two: {@code change} gets the record as it is
+     * stored now and returns it changed, so what it does not mean to change is the current value and not one read
+     * earlier. Nobody is told when nothing changed.
+     *
+     * @return the record before and after
+     * @throws IllegalArgumentException if no such site exists
+     */
+    public SiteStore.Change changeMaintenance(String id, UnaryOperator<Site> change) {
+        SiteStore.Change done = sites.update(id, site -> {
+            Site next = change.apply(site);
+            return site.withMaintenance(next.maintenance(), next.maintenanceMessage());
+        });
+        if (done.changed()) {
+            publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
+        }
+        return done;
     }
 
     /**
@@ -144,12 +162,25 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if no such site exists
      */
     public Site updateConfig(String id, Function<Site, Config> change) {
-        Site updated = sites.update(id, site -> {
-            Config config = change.apply(site);
-            return reconfigure(id, site, config.name(), config.defaultLocale(), config.locales());
-        }).after();
+        Site updated = reconfigure(id, change).after();
         publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
         return updated;
+    }
+
+    /** {@link #updateConfig(String, Function)}, saying what it changed, and telling nobody when that is nothing. */
+    public SiteStore.Change changeConfig(String id, Function<Site, Config> change) {
+        SiteStore.Change done = reconfigure(id, change);
+        if (done.changed()) {
+            publish(new SiteChangedEvent(id, SiteChangedEvent.Kind.UPDATED));
+        }
+        return done;
+    }
+
+    private SiteStore.Change reconfigure(String id, Function<Site, Config> change) {
+        return sites.update(id, site -> {
+            Config config = change.apply(site);
+            return reconfigure(id, site, config.name(), config.defaultLocale(), config.locales());
+        });
     }
 
     private Site reconfigure(String id, Site site, String name, Locale defaultLocale, List<Locale> locales) {
@@ -230,7 +261,7 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException if the site is unknown, a host is malformed, or a host belongs to another site
      */
     public Site updateHosts(String id, List<String> hosts) {
-        return rehost(id, hosts, false, null, (before, after) -> { });
+        return updateRouting(id, hosts, site -> site, (before, after) -> { });
     }
 
     /**
@@ -242,22 +273,20 @@ public class SiteLifecycleService {
      * @throws IllegalArgumentException for an unknown site, an invalid or claimed host, or an invalid base URL
      */
     public Site updateHosts(String id, List<String> hosts, String baseUrl) {
-        return rehost(id, hosts, true, SiteBaseUrl.normalize(baseUrl), (before, after) -> { });
+        String base = SiteBaseUrl.normalize(baseUrl);
+        return updateRouting(id, hosts, site -> site.withBaseUrl(base), (before, after) -> { });
     }
 
     /**
-     * Sets a site's hosts and, when {@code setBase}, its base URL, provided {@code check} accepts the change: it gets
-     * the record as stored now and as it would be, under the same hold as the save, and refuses by throwing.
+     * Sets a site's hosts and what {@code addresses} changes on the record (its base URL and its console address, both
+     * already in their stored form), provided {@code check} accepts the change: it gets the record as stored now and as
+     * it would be, under the same hold as the save, and refuses by throwing.
      *
-     * @throws IllegalArgumentException for an unknown site, an invalid or claimed host, or an invalid base URL
+     * @throws IllegalArgumentException for an unknown site, a host that is invalid or another site's, or a console
+     *                                  address that is another site's or on one of this site's public hosts
      */
-    public Site updateHosts(String id, List<String> hosts, boolean setBase, String baseUrl,
-                            BiConsumer<Site, Site> check) {
-        return rehost(id, hosts, setBase, setBase ? SiteBaseUrl.normalize(baseUrl) : null, check);
-    }
-
-    /** Saves new hosts and, when {@code setBase}, the already-checked {@code base}; else the stored base is kept. */
-    private Site rehost(String id, List<String> hosts, boolean setBase, String base, BiConsumer<Site, Site> check) {
+    public Site updateRouting(String id, List<String> hosts, UnaryOperator<Site> addresses,
+                              BiConsumer<Site, Site> check) {
         List<String> normalized = SiteHosts.normalize(hosts);
         Site updated;
         // The claim check and the save under one CLAIMS hold (taken before the site's own lock, as every path takes
@@ -265,8 +294,9 @@ public class SiteLifecycleService {
         synchronized (SiteHosts.CLAIMS) {
             updated = sites.update(id, site -> {
                 // Reject any host already owned by a DIFFERENT site — ambiguous host→site routing must be impossible.
-                SiteHosts.requireUnclaimed(sites, id, normalized);
-                Site rehosted = setBase ? site.withHosts(normalized).withBaseUrl(base) : site.withHosts(normalized);
+                Site rehosted = addresses.apply(site.withHosts(normalized));
+                SiteHosts.requireUnclaimed(sites, id, SiteHosts.names(rehosted));
+                SiteConsoleUrl.requireApart(rehosted);
                 check.accept(site, rehosted);
                 return rehosted;
             }).after();

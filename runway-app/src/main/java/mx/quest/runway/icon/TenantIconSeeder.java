@@ -60,7 +60,7 @@ public class TenantIconSeeder {
             return; // no default available — degrade to the pre-feature behaviour (a 404) rather than fail
         }
         try {
-            generator.generateFrom(siteId, svg);
+            icons.seed(siteId, generator.render(svg));
             log.debug("seeded the platform default favicon for site '{}'", siteId);
         } catch (Exception e) {
             log.warn("could not seed the default favicon for site '{}' — it will 404 until one is uploaded: {}",

@@ -24,6 +24,10 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * (login-page styling) always pass through, so the site manager can reach the console and toggle maintenance
  * back off. The application realm is exempt too (an operator is never locked out). Requests with no site bound
  * (unconfigured host) pass straight through.
+ *
+ * <p>So is every request on the site's own console address ({@link SiteContextFilter#CONSOLE_HOST_ATTRIBUTE}). What
+ * gets this far there is the console's: its actions, and the site's files and icons for the page preview, which matters
+ * most while the site is being reworked. Nobody else is shown them as a page ({@code SiteConsoleHostFilter}).
  */
 public class MaintenanceSiteFilter extends OncePerRequestFilter {
 
@@ -37,7 +41,8 @@ public class MaintenanceSiteFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         Site site = resolver.current().orElse(null);
-        if (site != null && site.maintenance() && !site.suspended() && !isExempt(RequestPaths.normalized(request))) {
+        if (site != null && site.maintenance() && !site.suspended() && !isExempt(RequestPaths.normalized(request))
+                && request.getAttribute(SiteContextFilter.CONSOLE_HOST_ATTRIBUTE) == null) {
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             response.setHeader("Retry-After", "3600");
             response.setContentType("text/html;charset=UTF-8");

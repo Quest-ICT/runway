@@ -7,7 +7,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
 import mx.quest.runway.content.RoutableContent;
 import mx.quest.runway.head.HeadContributorRegistry;
 import mx.quest.runway.plugin.LoadedPlugin;
@@ -18,6 +21,7 @@ import mx.quest.runway.spi.RunwaySpi;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.web.PublicPageNonce;
+import mx.quest.runway.web.SiteScripts;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.info.BuildProperties;
@@ -196,10 +200,28 @@ public class PageValidatorService {
      * The public-page CSP state: the nonce's ({@link PublicPageNonce#etagFold()}), and whether the site has the strict
      * policy. Switching that on or off changes the header, and which scripts the edge stamps, for the same files: a
      * browser must not revalidate a copy it got under the other policy.
+     *
+     * <p>With a nonce in force a {@code 304} carries the page's policy; without one it does not, so what the site's embed
+     * hosts add to the policy is folded as well, or a browser would keep the policy it has.
      */
     private String cspFold(String siteId) {
         String nonce = publicNonce == null ? "off" : publicNonce.etagFold();
-        return siteCsp != null && siteCsp.strict(siteId) ? nonce + ":strict" : nonce;
+        if (siteCsp == null) {
+            return nonce;
+        }
+        String state = siteCsp.strict(siteId) ? nonce + ":strict" : nonce;
+        Map<String, List<String>> additions = "off".equals(nonce) ? siteCsp.additions(siteId) : Map.of();
+        return additions.isEmpty() ? state : state + ":" + new TreeMap<>(additions);
+    }
+
+    /**
+     * Which of the operator's script hosts apply decides which scripts are stamped, and what else they join is in the
+     * page's policy; without any, nothing is folded.
+     */
+    private static void foldScripts(MessageDigest digest, SiteScripts scripts) {
+        if (!scripts.isEmpty()) {
+            token(digest, "csp-site-scripts", scripts.sourceList() + " " + new TreeMap<>(scripts.additions()));
+        }
     }
 
     /**
@@ -236,6 +258,11 @@ public class PageValidatorService {
      * @return the strong ETag, with no modification time (never {@code null})
      */
     public PageValidator compute(Site site, Page page, Locale locale, String queryString) {
+        return compute(site, page, locale, queryString, SiteScripts.NONE);
+    }
+
+    /** {@link #compute(Site, Page, Locale, String)} for a request to which {@code scripts} apply. */
+    public PageValidator compute(Site site, Page page, Locale locale, String queryString, SiteScripts scripts) {
         MessageDigest digest = sha256();
 
         Path templates = layout.siteDir(site.id()).resolve(TEMPLATES); // siteDir validates the id
@@ -266,6 +293,7 @@ public class PageValidatorService {
         token(digest, "build", buildFingerprint);
         // The public-page CSP nonce is stamped into the body, so its switch and its secret shape the output too.
         token(digest, "csp", cspFold(site.id()));
+        foldScripts(digest, scripts);
         // Fold the query so a widget's request-dependent output can't be served from a different query's cache.
         // Blank/absent query = the stable no-query ETag (the normal cacheable page — no dependence introduced).
         token(digest, "query", queryString == null ? "" : queryString);
@@ -292,6 +320,12 @@ public class PageValidatorService {
      * </ul>
      */
     public PageValidator computeVirtual(Site site, RoutableContent content, Locale locale, String queryString) {
+        return computeVirtual(site, content, locale, queryString, SiteScripts.NONE);
+    }
+
+    /** {@link #computeVirtual(Site, RoutableContent, Locale, String)} for a request to which {@code scripts} apply. */
+    public PageValidator computeVirtual(Site site, RoutableContent content, Locale locale, String queryString,
+                                        SiteScripts scripts) {
         MessageDigest digest = sha256();
 
         Path templates = layout.siteDir(site.id()).resolve(TEMPLATES); // siteDir validates the id
@@ -335,6 +369,7 @@ public class PageValidatorService {
         token(digest, "build", buildFingerprint);
         // The public-page CSP nonce is stamped into the body, so its switch and its secret shape the output too.
         token(digest, "csp", cspFold(site.id()));
+        foldScripts(digest, scripts);
         token(digest, "query", queryString == null ? "" : queryString);
 
         return new PageValidator('"' + hex(digest.digest(), 16) + '"', 0L);

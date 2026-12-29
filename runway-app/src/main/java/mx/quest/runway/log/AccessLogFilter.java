@@ -10,6 +10,8 @@ import mx.quest.runway.web.ClientIp;
 import mx.quest.runway.web.FinalStatus;
 import mx.quest.runway.web.LogSafe;
 import mx.quest.runway.web.RequestPaths;
+import mx.quest.runway.web.SiteConsoleHostFilter;
+import mx.quest.runway.web.TenantConsolePaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -76,10 +78,23 @@ public class AccessLogFilter extends OncePerRequestFilter {
                 log.info("{} {} {} -> {} ({}ms)", ip, request.getMethod(),
                         request.getRequestURI(), status, millis);
             }
-            if (request.getAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE) instanceof String siteId) {
+            if (request.getAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE) instanceof String siteId
+                    && !isConsoleTraffic(request)) {
                 siteLog.access(siteId, ip, request.getMethod(), request.getRequestURI(), status);
             }
         }
+    }
+
+    /**
+     * A request for one of the site's public addresses on a name where only consoles answer: its own console address, or
+     * a name kept free of its pages. The site's log has no host, so a working page refused there (a link followed in the
+     * page preview, a crawler trying the second name) would read as a broken link of the site. Sign-in attempts stay in
+     * the site's log, and everything stays in the platform's.
+     */
+    private static boolean isConsoleTraffic(HttpServletRequest request) {
+        return (request.getAttribute(SiteContextFilter.CONSOLE_HOST_ATTRIBUTE) != null
+                || request.getAttribute(SiteConsoleHostFilter.NO_PAGES_ATTRIBUTE) != null)
+                && !TenantConsolePaths.isConsolePage(RequestPaths.normalized(request));
     }
 
     /**

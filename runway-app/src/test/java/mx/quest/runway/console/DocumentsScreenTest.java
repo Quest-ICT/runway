@@ -9,6 +9,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.flash;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -81,6 +82,8 @@ class DocumentsScreenTest {
     private SiteResolver siteResolver;
     @Autowired
     private DocumentService documents;
+    @Autowired
+    private StorageLayout layout;
     private MockMvc mvc;
 
     @BeforeEach
@@ -135,6 +138,10 @@ class DocumentsScreenTest {
         mvc.perform(post("/__admin/documents/delete").session(admin).with(csrf()).param("path", "gone.txt"))
                 .andExpect(status().is3xxRedirection());
         assertFalse(documents.list("acme").stream().anyMatch(d -> d.path().equals("gone.txt")));
+        for (String action : new String[] {"delete", "toggle"}) {
+            mvc.perform(post("/__admin/documents/" + action).session(admin).with(csrf()).param("path", "gone.txt"))
+                    .andExpect(flash().attribute("error", "That document is no longer there."));
+        }
     }
 
     @Test
@@ -144,6 +151,37 @@ class DocumentsScreenTest {
         mvc.perform(get("/static/doc/my_report.pdf"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Disposition", Matchers.containsString("attachment")));
+    }
+
+    /** Whatever the list shows can be withheld and deleted from the row it is shown in. */
+    @Test
+    void aDocumentWithAnyNameIsWithheldAndDeleted() throws Exception {
+        MockHttpSession admin = sessionFor("admin");
+        Path doc = Files.createDirectories(layout.siteDir("acme").resolve("static/doc/2024"));
+        Files.writeString(doc.resolve("a b.pdf"), "PDF");
+        documents.add("acme", "Informe..2026.pdf", "PDF".getBytes());
+        mvc.perform(get("/__admin/documents").session(admin))
+                .andExpect(content().string(Matchers.containsString("href=\"/static/doc/2024/a%20b.pdf\"")));
+        for (String name : List.of("2024/a b.pdf", "Informe..2026.pdf")) {
+            mvc.perform(post("/__admin/documents/toggle").session(admin).with(csrf()).param("path", name)
+                    .param("disable", "true")).andExpect(flash().attributeExists("flash"));
+            assertTrue(documents.isDisabled("acme", name), name);
+            mvc.perform(post("/__admin/documents/delete").session(admin).with(csrf()).param("path", name))
+                    .andExpect(flash().attributeExists("flash"));
+            assertFalse(documents.list("acme").stream().anyMatch(d -> d.path().equals(name)), name);
+        }
+    }
+
+    @Test
+    void aPlaceRunwayDoesNotWriteToIsAnErrorOnTheScreen() throws Exception {
+        Path elsewhere = Files.createTempDirectory("runway-docs-elsewhere");
+        Path target = Files.createDirectories(layout.siteDir("acme").resolve("static/doc")).resolve("linked.pdf");
+        Files.createSymbolicLink(target, elsewhere.resolve("linked.pdf"));
+        mvc.perform(multipart("/__admin/documents/upload").file(new MockMultipartFile("file", "linked.pdf",
+                        "application/pdf", "PDF".getBytes())).session(sessionFor("admin")).with(csrf()))
+                .andExpect(status().is3xxRedirection()).andExpect(flash().attributeExists("error"));
+        assertFalse(Files.exists(elsewhere.resolve("linked.pdf")));
+        Files.delete(target);
     }
 
     @Test

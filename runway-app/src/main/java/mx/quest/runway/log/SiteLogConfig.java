@@ -20,9 +20,23 @@ public record SiteLogConfig(Boolean anonymizeIp, Integer retentionDays) {
         return anonymizeIp == null || anonymizeIp;
     }
 
+    /** Days to keep before the platform's cap: the site's own number, or the default when it has none. */
+    private int days() {
+        return retentionDays == null ? DEFAULT_RETENTION : retentionDays;
+    }
+
+    /** Whether {@code other} means the same, an absent value being its default. */
+    public boolean sameAs(SiteLogConfig other) {
+        return anonymize() == other.anonymize() && days() == other.days();
+    }
+
+    /** Both settings in words, for a report: {@code kept 30 days, addresses anonymized}. */
+    public String describe() {
+        return "kept " + days() + (days() == 1 ? " day" : " days") + ", addresses " + (anonymize() ? "anonymized" : "in full");
+    }
+
     /** The effective retention in days, defaulted and clamped to {@code [1, cap]}. */
     public int effectiveRetentionDays(int cap) {
-        int days = (retentionDays == null) ? DEFAULT_RETENTION : retentionDays;
-        return Math.max(1, Math.min(days, Math.max(1, cap)));
+        return Math.max(1, Math.min(days(), Math.max(1, cap)));
     }
 }

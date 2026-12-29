@@ -587,10 +587,13 @@ doesn't exist).
 page), while the site's own pages and `/__admin` on the same host name work. Often started after you gave a site
 a new host name or changed the default site.
 
-**Cause.** The console answers only on the default site's host names and on host names that serve
-no site, or, when `runway.console.hosts` is set, only on the names listed (Administration §8.6). The host name you
-used serves another site, or is not in the list. The log says which: one `INFO` line per refused host name,
-*"Operator console refused on host '…' (it serves the site '…' …)"*:
+**Cause.** One of three (Administration §8.6). The log says which, in one `INFO` line per refused host name:
+
+- *"… (it serves the site '…', not the default site)"*: with no `runway.console.hosts`, the console answers only on the
+  default site's host names and on host names that serve no site.
+- *"… it is not listed in runway.console.hosts"*: once that key is set, only the names in it work.
+- *"… (it serves the site '…', which has script hosts)"*: the console never answers on a public host of a site that was
+  given script hosts (**Sites → Scripts**), the default site included. It started when the first one was assigned.
 
 ```bash
 journalctl -u runway | grep 'Operator console refused'
@@ -598,7 +601,9 @@ journalctl -u runway | grep 'Operator console refused'
 
 **Fix.** Sign in on a host name that works: the server's IP address (`http://<server-ip>:8080/app/login` from
 inside your network), `localhost` through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <server>`, then
-`http://localhost:8080/app/login`), or the default site's host name. To use a particular name, list it in
+`http://localhost:8080/app/login`), or the default site's host name. For the **third cause** neither the default site's
+public host name nor listing the name helps: sign in on the default site's console address, if it has one, on the
+server's address, or on a name that serves no site with script hosts. To use a particular name, list it in
 `external/application.yml` and restart:
 
 ```yaml

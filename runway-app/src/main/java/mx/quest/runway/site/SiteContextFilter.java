@@ -6,8 +6,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Optional;
+import java.util.function.BiFunction;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.RequestPaths;
+import mx.quest.runway.web.SiteScripts;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
@@ -21,18 +23,34 @@ import org.springframework.web.filter.OncePerRequestFilter;
 public class SiteContextFilter extends OncePerRequestFilter {
 
     private final SiteResolver resolver;
+    private final BiFunction<Site, String, SiteScripts> scripts;
 
     /** The request attribute holding the id of the site that answered the request. */
     public static final String SITE_ID_ATTRIBUTE = "runway.siteId";
 
+    /** Set on a request that came in on a site's console address ({@link SiteResolver#isConsoleHost}). */
+    public static final String CONSOLE_HOST_ATTRIBUTE = "runway.consoleHost";
+
+    /** Binds the site only: no script hosts. */
     public SiteContextFilter(SiteResolver resolver) {
+        this(resolver, (site, serverName) -> SiteScripts.NONE);
+    }
+
+    /** @param scripts the third-party scripts that apply to a site on a host name ({@link SiteScriptHosts#on}) */
+    public SiteContextFilter(SiteResolver resolver, BiFunction<Site, String, SiteScripts> scripts) {
         this.resolver = resolver;
+        this.scripts = scripts;
     }
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         Optional<Site> site;
+        // Before the API is told apart: the mark says which host this is, whatever the path turns out to be, and an
+        // error page asks it.
+        if (resolver.isConsoleHost(request.getServerName())) {
+            request.setAttribute(CONSOLE_HOST_ATTRIBUTE, Boolean.TRUE);
+        }
         if (RequestPaths.eitherMatches(request, ApiPaths::isApi)) {
             // The admin API names its site in the path (/__api/v1/sites/{id}/…) and never takes it from the Host:
             // a platform call binds no site, so the default site cannot leak into platform code, and a site call
@@ -41,6 +59,10 @@ public class SiteContextFilter extends OncePerRequestFilter {
             site = ApiPaths.siteId(RequestPaths.normalized(request)).flatMap(resolver::byId);
         } else {
             site = resolver.resolve(request.getServerName());
+            SiteScripts applying = site.map(s -> scripts.apply(s, request.getServerName())).orElse(SiteScripts.NONE);
+            if (!applying.isEmpty()) {
+                request.setAttribute(SiteScripts.ATTRIBUTE, applying);
+            }
         }
         site.ifPresent(found -> {
             resolver.bind(found);

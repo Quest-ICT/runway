@@ -1,5 +1,6 @@
 package mx.quest.runway.page;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
@@ -8,9 +9,11 @@ import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
 import mx.quest.runway.event.HostWriteScope;
+import mx.quest.runway.log.AuditActor;
 import mx.quest.runway.storage.AtomicFiles;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.Yaml;
 import mx.quest.runway.storage.YamlStore;
 import mx.quest.runway.web.TemplateCacheService;
 import org.springframework.context.ApplicationEventPublisher;
@@ -68,9 +71,18 @@ public class PageWriteService {
     private final mx.quest.runway.log.SiteLogService siteLog; // nullable — audits content changes when present
     /** The page's pending editorial work ({@code templates/.pending/<slug>/}) — removed with the page, never renamed. */
     private final PendingRevisionStore pending;
-    /** Per-page monitors (striped) so two concurrent mutations of the same page can't interleave their
-     *  {@code .html}/{@code .th.xml}/{@code .meta.yml} writes and leave one file from each. */
+    /**
+     * Per-page monitors (striped) so two concurrent mutations of the same page can't interleave their
+     * {@code .html}/{@code .th.xml}/{@code .meta.yml} writes and leave one file from each.
+     *
+     * <p>Two pages of any two sites can share a stripe, so a thread that holds one must never wait for another in an
+     * order of its own: two such threads would wait for each other for good. Hence two rules. A preview's scratch
+     * page takes none ({@link #exclusively}), because it is rendered while its real page's stripe is held; and an
+     * operation over two pages takes both through {@link #withPageLocks}, always in the same order.
+     */
     private final Object[] pageLocks = createLocks(64);
+    /** One monitor per site (striped) for {@link #routed}. */
+    private final Object[] routeLocks = createLocks(64);
 
     /**
      * Bare form for unit tests (no audit sink). A {@code null} publisher makes {@link #evict} fall back to
@@ -97,6 +109,17 @@ public class PageWriteService {
         this.pending = new PendingRevisionStore(layout, store);
     }
 
+    /**
+     * Runs {@code action}, which checks that a page's address is free and then writes the page, while no other page of
+     * the site does the same: two pages published at once on one address would each find it free. Always taken inside
+     * the page's own monitor, never around one, and never while a page is rendered.
+     */
+    private <T> T routed(String siteId, java.util.function.Supplier<T> action) {
+        synchronized (routeLocks[Math.floorMod(siteId.hashCode(), routeLocks.length)]) {
+            return action.get();
+        }
+    }
+
     /** The store of pending editorial work (review state and pending revisions) for the pages this service writes. */
     public PendingRevisionStore pending() {
         return pending;
@@ -118,6 +141,43 @@ public class PageWriteService {
                 return action.get();
             }
         }
+    }
+
+    /**
+     * {@link #withPageLock} over two pages of a site: what moves a page from one id to another holds both, so nothing
+     * is written to either between its checks and its writes. The monitors are taken in the order of their stripes,
+     * whichever page is named first, so two of these can never wait for each other.
+     *
+     * @return whatever {@code action} returns
+     */
+    public <T> T withPageLocks(String siteId, String slug, String other, java.util.function.Supplier<T> action) {
+        int one = stripe(siteId, slug);
+        int two = stripe(siteId, other);
+        try (HostWriteScope scope = HostWriteScope.enter()) {
+            synchronized (pageLocks[Math.min(one, two)]) {
+                synchronized (pageLocks[Math.max(one, two)]) { // the same monitor again when both share a stripe
+                    return action.get();
+                }
+            }
+        }
+    }
+
+    /**
+     * Runs {@code action} under the page's monitor, or under none for a preview's scratch page: its id is unique to
+     * the one call that writes, renders and deletes it, so there is nothing to serialize, and that call may already
+     * hold the monitor of the page it previews.
+     */
+    private <T> T exclusively(String siteId, String slug, java.util.function.Supplier<T> action) {
+        if (!isScratch(slug)) {
+            return withPageLock(siteId, slug, action);
+        }
+        try (HostWriteScope scope = HostWriteScope.enter()) {
+            return action.get();
+        }
+    }
+
+    private static boolean isScratch(String slug) {
+        return slug != null && slug.startsWith(PageAuthoringValidator.SCRATCH_SLUG_PREFIX);
     }
 
     /**
@@ -163,13 +223,29 @@ public class PageWriteService {
      *                                unsafe or reserved, or it collides with a sibling's route)
      */
     public void save(String siteId, Page page, String html, String thxml) {
+        save(siteId, page, html, thxml, AuditActor.current());
+    }
+
+    /** {@link #save(String, Page, String, String)}, audited as {@code actor}. */
+    public void save(String siteId, Page page, String html, String thxml, AuditActor actor) {
         String slug = requireSlug(page);
         Objects.requireNonNull(html, "html");
+        withPageLock(siteId, slug, () -> routed(siteId, () -> {
+            check(siteId, page, thxml);
+            doWrite(siteId, slug, templatesDir(siteId), page, html, thxml);
+            return null;
+        }));
+        audit(siteId, slug, "page.saved", actor);
+    }
+
+    /**
+     * The checks a {@link #save} makes before it writes, and nothing else.
+     *
+     * @throws PageAuthoringException as {@link #save} would
+     */
+    public void check(String siteId, Page page, String thxml) {
         validator.validate(siteId, page);
-        Path templates = templatesDir(siteId);
-        requireMasterIfLogic(templates, page, thxml);
-        doWrite(siteId, slug, templates, page, html, thxml);
-        audit(siteId, slug, "page.saved");
+        requireMasterIfLogic(templatesDir(siteId), page, thxml);
     }
 
     /**
@@ -178,11 +254,30 @@ public class PageWriteService {
      * @throws PageAuthoringException if a page with this slug already exists, or validation fails
      */
     public void create(String siteId, Page page, String html, String thxml) {
-        String slug = requireSlug(page);
-        if (Files.exists(resolve(templatesDir(siteId), slug + META))) {
-            throw new PageAuthoringException("already-exists", "a page already exists: " + slug);
+        create(siteId, page, html, thxml, AuditActor.current());
+    }
+
+    /** {@link #create(String, Page, String, String)}, audited as {@code actor}. */
+    public void create(String siteId, Page page, String html, String thxml, AuditActor actor) {
+        withPageLock(siteId, requireSlug(page), () -> {
+            checkCreate(siteId, page, thxml);
+            save(siteId, page, html, thxml, actor);
+            return null;
+        });
+    }
+
+    /**
+     * The checks a {@link #create} makes before it writes, and nothing else.
+     *
+     * @throws PageAuthoringException as {@link #create} would
+     */
+    public void checkCreate(String siteId, Page page, String thxml) {
+        // The page's own rules first: an unsafe id must read as unsafe-slug, not reach the file system.
+        requireNewId(page.slug());
+        check(siteId, page, thxml);
+        if (Files.exists(resolve(templatesDir(siteId), requireSlug(page) + META))) {
+            throw new PageAuthoringException("already-exists", "a page already exists: " + page.slug());
         }
-        save(siteId, page, html, thxml);
     }
 
     /** Whether the page has pending editorial work: it is in review, or has a pending revision. */
@@ -196,61 +291,94 @@ public class PageWriteService {
      * @return {@code true} if a meta file was present and removed
      */
     public boolean delete(String siteId, String slug) {
+        return delete(siteId, slug, AuditActor.current());
+    }
+
+    /** {@link #delete(String, String)}, audited as {@code actor}. */
+    public boolean delete(String siteId, String slug, AuditActor actor) {
         if (!PathSafety.isSafeId(siteId) || !PathSafety.isSafeId(slug)) {
             return false;
         }
-        Path templates = templatesDir(siteId);
-        boolean removed;
-        // The write scope wraps the monitor (HostWriteScope): plugin callbacks run after it is released.
+        // Audited inside the scope: plugin callbacks, which run when it ends, find the line written.
         try (HostWriteScope scope = HostWriteScope.enter()) {
-            synchronized (lockFor(siteId, slug)) { // serialize with a concurrent save of the same page
-                try {
-                    removed = store.delete(resolve(templates, slug + META)); // meta first — page stops routing
-                    Files.deleteIfExists(resolve(templates, slug + HTML));
-                    Files.deleteIfExists(resolve(templates, slug + THXML));
-                    if (!slug.startsWith(PageAuthoringValidator.SCRATCH_SLUG_PREFIX)) {
-                        pending.discard(siteId, slug); // a deleted page's review and pending revision go with it
-                    }
-                } catch (IOException e) {
-                    throw new UncheckedIOException("deleting page " + siteId + "/" + slug, e);
-                }
-                evict(siteId, slug);
-            }
+            boolean removed = remove(siteId, slug);
             if (removed) {
-                audit(siteId, slug, "page.deleted");
+                audit(siteId, slug, "page.deleted", actor);
             }
+            return removed;
         }
-        return removed;
+    }
+
+    /** Deletes the page's files and its pending work, and evicts it; writes no audit line. */
+    private boolean remove(String siteId, String slug) {
+        Path templates = templatesDir(siteId);
+        return exclusively(siteId, slug, () -> { // serialized with a concurrent save of the same page
+            boolean removed;
+            Path meta = resolve(templates, slug + META); // meta first — page stops routing
+            try {
+                // The store keeps a lock per file it has written; a scratch page's files are never its business.
+                removed = isScratch(slug) ? Files.deleteIfExists(meta) : store.delete(meta);
+                Files.deleteIfExists(resolve(templates, slug + HTML));
+                Files.deleteIfExists(resolve(templates, slug + THXML));
+                if (!isScratch(slug)) {
+                    pending.discard(siteId, slug); // a deleted page's review and pending revision go with it
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("deleting page " + siteId + "/" + slug, e);
+            }
+            evict(siteId, slug);
+            return removed;
+        });
     }
 
     /**
-     * Records a content change to the site's audit log — actor from the current security context, scratch
-     * preview pages skipped. No-op when there is no audit sink (unit tests) or the change was a preview.
+     * Records a content change to the site's audit log — scratch
+     * preview pages skipped. No-op when there is no audit sink (unit tests) or the change was a preview. Written at
+     * once ({@code auditNow}): the line is on disk before the caller learns that the page changed, so a flood of
+     * other traffic cannot push it out of the log's queue.
      */
-    private void audit(String siteId, String slug, String action) {
-        if (siteLog == null || slug.startsWith(PageAuthoringValidator.SCRATCH_SLUG_PREFIX)) {
+    private void audit(String siteId, String slug, String action, AuditActor actor) {
+        if (siteLog == null || isScratch(slug)) {
             return;
         }
-        var authentication = org.springframework.security.core.context.SecurityContextHolder.getContext()
-                .getAuthentication();
-        String actor = authentication != null ? authentication.getName() : "system";
-        siteLog.audit(siteId, actor, action, slug);
+        siteLog.auditNow(siteId, actor.name(), action, actor.detail(slug));
     }
 
     /**
-     * Renames a page ({@code create}-new + {@code delete}-old): copies the body/logic to {@code toSlug},
-     * re-pointing the default path when it was the derived {@code /<fromSlug>} (a custom path is kept), then
-     * removes the old files. Two-phase and meta-last within each phase.
+     * Renames a page: writes it under {@code toSlug}, re-pointing the default path when it was the derived
+     * {@code /<fromSlug>} (a custom path is kept), and removes the old files. Everything {@link #checkRename} refuses
+     * is refused before anything is touched, and both ids stay locked from the first check to the last write: an
+     * edit of the page waits and then finds it gone, and nothing can be created under the new id meanwhile.
      *
-     * @throws PageAuthoringException if the source is missing, the target exists, or {@code toSlug} is unsafe
+     * @throws PageAuthoringException as {@link #checkRename}
      */
     public void rename(String siteId, String fromSlug, String toSlug) {
+        rename(siteId, fromSlug, toSlug, AuditActor.current());
+    }
+
+    /** The rules for an id a page is given now; an older page whose id is longer than they allow stays editable. */
+    private static void requireNewId(String slug) {
+        if (!PathSafety.isStorableId(slug)) {
+            throw new PageAuthoringException("unsafe-slug", "unsafe page id: " + slug);
+        }
+        if (isScratch(slug)) {
+            throw new PageAuthoringException("reserved-slug", "the id prefix '"
+                    + PageAuthoringValidator.SCRATCH_SLUG_PREFIX + "' is reserved for previews");
+        }
+    }
+
+    /**
+     * The checks a {@link #rename} makes before it writes, and nothing else.
+     *
+     * @return the page as the rename would leave it
+     * @throws PageAuthoringException if the source is missing, {@code toSlug} is unsafe or taken, the page has pending
+     *                                editorial work, its new address is another published page's, or its master is
+     *                                missing
+     */
+    public Page checkRename(String siteId, String fromSlug, String toSlug) {
         Page from = pages.find(siteId, fromSlug)
                 .orElseThrow(() -> new PageAuthoringException("no-such-page", "no page to rename: " + fromSlug));
-        if (toSlug == null || !PathSafety.isSafeId(toSlug)
-                || toSlug.startsWith(PageAuthoringValidator.SCRATCH_SLUG_PREFIX)) {
-            throw new PageAuthoringException("unsafe-slug", "unsafe or reserved target id: " + toSlug);
-        }
+        requireNewId(toSlug);
         if (Files.exists(resolve(templatesDir(siteId), toSlug + META))) {
             throw new PageAuthoringException("already-exists", "a page already exists: " + toSlug);
         }
@@ -261,27 +389,41 @@ public class PageWriteService {
             throw new PageAuthoringException("review-pending",
                     "the page has pending editorial work; resolve it before renaming: " + fromSlug);
         }
-        String html = readBody(siteId, fromSlug)
-                .orElseThrow(() -> new PageAuthoringException("no-such-page", "page body missing: " + fromSlug));
-        String thxml = readLogic(siteId, fromSlug).orElse(null);
-        String path = ("/" + fromSlug).equals(from.path()) ? "/" + toSlug : from.path();
         // A rename is a change of ADDRESS, not of authorship — everything else travels with the page. Done
         // through the record's own transformation rather than rebuilt field by field here, because a rebuild
         // at this distance is how authorship was silently dropped once already.
-        Page renamed = from.renamedTo(toSlug, path);
-        // Remove the old page FIRST: a rename preserves the page's route, so the renamed copy would collide
-        // with the still-present original on that shared path. If writing the renamed page then fails,
-        // restore the original so a failed rename never loses content. One write scope over both steps: plugin
-        // listeners see the rename's two changes after it completed, never the page-less moment in between.
-        try (HostWriteScope scope = HostWriteScope.enter()) {
-            delete(siteId, fromSlug);
+        Page renamed = from.renamedTo(toSlug, ("/" + fromSlug).equals(from.path()) ? "/" + toSlug : from.path());
+        // The page still answers at its old address, so it is left out of the pages the new one is compared with.
+        validator.validate(siteId, renamed, fromSlug);
+        requireMasterIfLogic(templatesDir(siteId), renamed, readLogic(siteId, fromSlug).orElse(null));
+        return renamed;
+    }
+
+    /** {@link #rename(String, String, String)}, audited as {@code actor}. */
+    public void rename(String siteId, String fromSlug, String toSlug, AuditActor actor) {
+        withPageLocks(siteId, fromSlug, toSlug, () -> routed(siteId, () -> {
+            Page renamed = checkRename(siteId, fromSlug, toSlug);
+            Page from = pages.find(siteId, fromSlug)
+                    .orElseThrow(() -> new PageAuthoringException("no-such-page", "no page to rename: " + fromSlug));
+            String html = readBody(siteId, fromSlug)
+                    .orElseThrow(() -> new PageAuthoringException("no-such-page", "page body missing: " + fromSlug));
+            String thxml = readLogic(siteId, fromSlug).orElse(null);
+            Path templates = templatesDir(siteId);
+            // The old page goes FIRST: a rename keeps the page's route, so for a moment two published pages would
+            // answer at one address, which is an error for whoever asks for it. If the new files then cannot be
+            // written, the original is put back, so a failed rename loses nothing. The lock's write scope spans both
+            // steps: plugin listeners see the two changes after both are done, never the page-less moment between.
+            remove(siteId, fromSlug);
             try {
-                save(siteId, renamed, html, thxml);
+                doWrite(siteId, toSlug, templates, renamed, html, thxml);
             } catch (RuntimeException e) {
-                doWrite(siteId, fromSlug, templatesDir(siteId), from, html, thxml);
+                doWrite(siteId, fromSlug, templates, from, html, thxml);
                 throw e;
             }
-        }
+            audit(siteId, fromSlug, "page.deleted", actor);
+            audit(siteId, toSlug, "page.saved", actor);
+            return null;
+        }));
     }
 
     /**
@@ -289,18 +431,24 @@ public class PageWriteService {
      * renders exactly what the author typed (a missing master, an unsaved draft, and all). The slug MUST be
      * under the reserved {@link PageAuthoringValidator#SCRATCH_SLUG_PREFIX}, so this can never write a real
      * routable page; callers make it unique per request and {@link #delete} it in a {@code finally}. Traversal
-     * safety and cache eviction still apply.
+     * safety and cache eviction still apply. It takes no page monitor and is not forced to disk: the file lives as
+     * long as one render, and after a crash {@link PreviewScratchSweeper} removes it.
      *
      * @throws PageAuthoringException if the slug is not under the reserved scratch prefix
+     * @throws ScratchUnavailableException if the files cannot be written, which says nothing about the page
      */
     public void writeScratch(String siteId, Page page, String html, String thxml) {
         String slug = requireSlug(page);
         Objects.requireNonNull(html, "html");
-        if (!slug.startsWith(PageAuthoringValidator.SCRATCH_SLUG_PREFIX)) {
+        if (!isScratch(slug)) {
             throw new PageAuthoringException("reserved-slug",
                     "a scratch page must use the reserved '" + PageAuthoringValidator.SCRATCH_SLUG_PREFIX + "' prefix");
         }
-        doWrite(siteId, slug, templatesDir(siteId), page, html, thxml);
+        try {
+            doWrite(siteId, slug, templatesDir(siteId), page, html, thxml);
+        } catch (UncheckedIOException e) {
+            throw new ScratchUnavailableException("writing a preview of a page of " + siteId, e.getCause());
+        }
     }
 
     /**
@@ -317,7 +465,12 @@ public class PageWriteService {
      * @throws PageAuthoringException if the page is missing, or publishing would collide with a sibling route
      */
     public void setDraft(String siteId, String slug, boolean draft) {
-        boolean flipped = withPageLock(siteId, slug, () -> {
+        setDraft(siteId, slug, draft, AuditActor.current());
+    }
+
+    /** {@link #setDraft(String, String, boolean)}, audited as {@code actor}. */
+    public void setDraft(String siteId, String slug, boolean draft, AuditActor actor) {
+        boolean flipped = withPageLock(siteId, slug, () -> routed(siteId, () -> {
             Page page = pages.find(siteId, slug)
                     .orElseThrow(() -> new PageAuthoringException("no-such-page", "no such page: " + slug));
             if (page.draft() == draft) {
@@ -335,9 +488,9 @@ public class PageWriteService {
             }
             evict(siteId, slug);
             return true;
-        });
+        }));
         if (flipped) {
-            audit(siteId, slug, draft ? "page.unpublished" : "page.published");
+            audit(siteId, slug, draft ? "page.unpublished" : "page.published", actor);
         }
     }
 
@@ -356,25 +509,41 @@ public class PageWriteService {
     private void doWrite(String siteId, String slug, Path templates, Page page, String html, String thxml) {
         // Serialize per page: two authors saving the same slug at once would otherwise interleave the three
         // atomic renames and commit e.g. writer A's body with writer B's meta. meta stays LAST — the routable
-        // anchor PageStore reads, so a page never becomes routable before its body/logic are in place. The write
-        // scope wraps the monitor (HostWriteScope): plugin callbacks run after it is released.
-        try (HostWriteScope scope = HostWriteScope.enter()) {
-            synchronized (lockFor(siteId, slug)) {
-                try {
-                    Files.createDirectories(templates);
-                    AtomicFiles.write(resolve(templates, slug + HTML), html.getBytes(StandardCharsets.UTF_8));
-                    Path logic = resolve(templates, slug + THXML);
-                    if (thxml != null && !thxml.isBlank()) {
-                        AtomicFiles.write(logic, thxml.getBytes(StandardCharsets.UTF_8));
-                    } else {
-                        Files.deleteIfExists(logic);
-                    }
-                    store.write(resolve(templates, slug + META), page.withoutSlug()); // meta LAST — the anchor
-                } catch (IOException e) {
-                    throw new UncheckedIOException("writing page " + siteId + "/" + slug, e);
+        // anchor PageStore reads, so a page never becomes routable before its body/logic are in place.
+        exclusively(siteId, slug, () -> {
+            boolean scratch = isScratch(slug);
+            try {
+                Files.createDirectories(templates);
+                put(resolve(templates, slug + HTML), html, scratch);
+                Path logic = resolve(templates, slug + THXML);
+                if (thxml != null && !thxml.isBlank()) {
+                    put(logic, thxml, scratch);
+                } else {
+                    Files.deleteIfExists(logic);
                 }
-                evict(siteId, slug);
+                Path meta = resolve(templates, slug + META); // meta LAST — the anchor
+                if (scratch) {
+                    ByteArrayOutputStream yaml = new ByteArrayOutputStream();
+                    Yaml.write(yaml, page.withoutSlug());
+                    Files.write(meta, yaml.toByteArray());
+                } else {
+                    store.write(meta, page.withoutSlug());
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("writing page " + siteId + "/" + slug, e);
             }
+            evict(siteId, slug);
+            return null;
+        });
+    }
+
+    /** Writes a source: for good, or without waiting for the disk when it only lives as long as a render. */
+    private static void put(Path file, String text, boolean scratch) throws IOException {
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        if (scratch) {
+            Files.write(file, bytes);
+        } else {
+            AtomicFiles.write(file, bytes);
         }
     }
 
@@ -388,7 +557,15 @@ public class PageWriteService {
 
     /** The stripe monitor guarding mutations of {@code (siteId, slug)} — same key ⇒ same monitor. */
     private Object lockFor(String siteId, String slug) {
-        return pageLocks[Math.floorMod(PathSafety.compoundKey(siteId, slug).hashCode(), pageLocks.length)];
+        return pageLocks[stripe(siteId, slug)];
+    }
+
+    /**
+     * The index of that monitor. Any text has one, an id no page can have included: whether the id is valid and names
+     * a page is for the action under the lock to say.
+     */
+    private int stripe(String siteId, String slug) {
+        return Math.floorMod(Objects.hash(siteId, slug), pageLocks.length);
     }
 
     /** A page that carries decoupled logic pulls its master's chrome seams, so the master must exist. */
@@ -430,7 +607,7 @@ public class PageWriteService {
      * falls back to the inline calls the write path used before — same effect, no event.
      */
     private void evict(String siteId, String slug) {
-        if (events == null || slug.startsWith(PageAuthoringValidator.SCRATCH_SLUG_PREFIX)) {
+        if (events == null || isScratch(slug)) {
             pages.evict(siteId, slug);
             templateCache.evictPage(siteId, slug);
             return;

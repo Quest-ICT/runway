@@ -98,6 +98,13 @@
     <attr sel="#cfg-embed//.cfg-embed-label" th:text="${h.label()}"/>
     <attr sel="#cfg-embed//.cfg-embed-source" th:text="${h.source()}"/>
     <attr sel="#cfg-embed//.cfg-embed-dirs" th:text="${#strings.listJoin(h.directives(), ', ')}"/>
+    <!-- The operator's script hosts for this site: shown, never changed here. -->
+    <attr sel="#cfg-scripts" th:unless="${scriptHosts.isEmpty()}"/>
+    <attr sel="#cfg-l-scripts" th:text="#{op.config.scripts}"/>
+    <attr sel="#cfg-script" th:each="s : ${scriptHosts}" th:id="${null}"/>
+    <attr sel="#cfg-script//.cfg-script-label" th:text="${s.label()}"/>
+    <attr sel="#cfg-script//.cfg-script-source" th:text="${s.source()}"/>
+    <attr sel="#cfg-scripts-hint" th:text="#{op.config.scripts.hint}"/>
     <attr sel="#cfg-embeds-save" th:unless="${embedHosts.isEmpty()}" th:text="#{op.config.embeds.save}"/>
 
     <!-- Strict security policy: this site's public pages load only what the site serves, plus the hosts above. -->

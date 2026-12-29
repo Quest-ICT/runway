@@ -26,6 +26,7 @@ class FilterOrderTest {
                 FilterOrder.CORE_ROUTE_FORM_CAPTURE,
                 FilterOrder.CORE_FORM_CONTENT,
                 FilterOrder.CORE_SUSPENDED_SITE,
+                FilterOrder.CORE_SITE_CONSOLE_HOST,
                 FilterOrder.CORE_SEARCH_ENGINES,
                 FilterOrder.CORE_QUARANTINED_SITE,
                 FilterOrder.CORE_ESSENTIAL_FLOOR,

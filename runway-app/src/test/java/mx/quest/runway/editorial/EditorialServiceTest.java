@@ -124,7 +124,7 @@ class EditorialServiceTest {
         List<Finding> blocking = service.publish(enforced, "draft", false);
         assertEquals(ERRORS, blocking);
         assertTrue(pages.find(SITE, "draft").orElseThrow().draft(), "still a draft");
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.quality.blocked"), eq("draft publish: title.missing"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.quality.blocked"), eq("draft publish: title.missing"));
     }
 
     @Test
@@ -169,7 +169,7 @@ class EditorialServiceTest {
         assertEquals(NOW, review.submittedAt());
         assertEquals("published-pending", service.status(SITE, pages.find(SITE, "live").orElseThrow()).key());
         verify(gate, never()).blocking(any(), any(), any(), any());
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.revision.submitted"), eq("live"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.revision.submitted"), eq("live"));
     }
 
     @Test
@@ -206,7 +206,7 @@ class EditorialServiceTest {
         service.save(reviewed, page("live", "/live", false, "A2"), "<p>MERGED</p>", null, true, key);
         assertEquals("<p>MERGED</p>", liveBody());
         assertFalse(pending.exists(SITE, "live"));
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.revision.published"), eq("live"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.revision.published"), eq("live"));
     }
 
     @Test
@@ -234,7 +234,7 @@ class EditorialServiceTest {
         assertEquals("in-review", service.status(SITE, pages.find(SITE, "draft").orElseThrow()).key());
         assertEquals(List.of("draft"), service.queue(reviewed).stream().map(i -> i.page().slug()).toList());
         assertFalse(service.queue(reviewed).get(0).revision());
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.review.submitted"), eq("draft"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.review.submitted"), eq("draft"));
 
         service.publish(reviewed, "draft", true);
         assertTrue(service.queue(reviewed).isEmpty(), "a direct publish by an approver ends the review");
@@ -264,7 +264,7 @@ class EditorialServiceTest {
         assertEquals("Proposed", now.title().get("en"));
         assertTrue(now.published(), "it stays published");
         assertFalse(pending.exists(SITE, "live"));
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.review.approved"), eq("live"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.review.approved"), eq("live"));
     }
 
     @Test
@@ -295,7 +295,7 @@ class EditorialServiceTest {
         assertEquals(ERRORS, blocking);
         assertEquals("<p>LIVE</p>", liveBody());
         assertTrue(pending.review(SITE, "live").orElseThrow().isSubmitted(), "still waiting");
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.quality.blocked"), startsWith("live approve:"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.quality.blocked"), startsWith("live approve:"));
     }
 
     @Test
@@ -330,7 +330,7 @@ class EditorialServiceTest {
         service.submit(reviewed, "draft");
         String note = "n".repeat(EditorialService.AUDIT_NOTE_CHARS + 50);
         service.sendBack(reviewed, "draft", note);
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.review.returned"),
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.review.returned"),
                 eq("draft: " + "n".repeat(EditorialService.AUDIT_NOTE_CHARS) + "…"));
         assertEquals("returned", service.status(SITE, pages.find(SITE, "draft").orElseThrow()).key());
         service.submit(reviewed, "draft");
@@ -352,16 +352,16 @@ class EditorialServiceTest {
         service.withdraw(reviewed, "live");
         assertFalse(pending.exists(SITE, "live"));
         assertEquals("<p>LIVE</p>", liveBody());
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.revision.discarded"), eq("live"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.revision.discarded"), eq("live"));
 
         service.submit(reviewed, "draft");
         service.withdraw(reviewed, "draft");
         assertFalse(pending.exists(SITE, "draft"));
         assertEquals("<p>DRAFT</p>", writer.readBody(SITE, "draft").orElseThrow(), "the draft stays");
-        verify(siteLog).audit(eq(SITE), anyString(), eq("page.review.withdrawn"), eq("draft"));
+        verify(siteLog).auditNow(eq(SITE), anyString(), eq("page.review.withdrawn"), eq("draft"));
 
         service.withdraw(reviewed, "live"); // nothing pending: no-op, no journal line
-        verify(siteLog, never()).audit(eq(SITE), anyString(), eq("page.review.withdrawn"), eq("live"));
+        verify(siteLog, never()).auditNow(eq(SITE), anyString(), eq("page.review.withdrawn"), eq("live"));
     }
 
     @Test

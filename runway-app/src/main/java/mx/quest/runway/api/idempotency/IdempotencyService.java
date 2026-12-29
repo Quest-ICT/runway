@@ -41,7 +41,8 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * {@code Idempotency-Key} for the admin API's {@code POST}s.
+ * {@code Idempotency-Key} for the admin API's {@code POST}s. A {@code POST} that creates or changes something runs through
+ * here; the few that do not are listed for clients in {@code docs/API-STABILITY.md}.
  *
  * <ul>
  *   <li><b>Scope:</b> (token id, method, path, key). Two tokens never share a key's record.</li>
@@ -161,8 +162,8 @@ public class IdempotencyService {
                         JSON.writeValueAsString(refused.toProblem(path)), null));
             }
             throw refused;
-        } catch (RuntimeException fault) {
-            release(file);
+        } catch (RuntimeException | Error fault) {
+            release(file); // an Error too (no memory left): a reservation nobody ends would refuse every retry
             throw fault;
         }
         tally.add(tokenId);

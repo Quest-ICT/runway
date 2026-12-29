@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import mx.quest.runway.storage.IncomingFile;
 import mx.quest.runway.storage.SiteFileStore;
 import mx.quest.runway.storage.UploadNames;
 import org.springframework.stereotype.Service;
@@ -116,53 +117,114 @@ public class StaticFilesService {
     }
 
     /**
-     * Stores an uploaded file in {@code folder} under its URL-safe name and returns that name.
+     * Stores an uploaded file in {@code folder} under its URL-safe name. Every check comes before a byte is read.
      *
-     * @param replace whether a file of the same name may be overwritten
-     * @throws Refused for a Documents path, a disallowed type, a file too large, an unusable name, an existing
-     *                 file when {@code replace} is false, or ({@code overCeiling}) a file that would take the site's
-     *                 files over their storage ceiling ({@link SiteStorageCeilings})
+     * @param replace whether a file of the same name may be overwritten; {@code false} holds for two uploads at once
+     *                as well: one of them is refused
+     * @return the path it was stored at, relative to {@code static/}
+     * @throws Refused for a Documents path, a disallowed type, a file too large, an unusable name, a folder too deep,
+     *                 an existing file when {@code replace} is false, or ({@code overCeiling}) a file that would take
+     *                 the site's files over their storage ceiling ({@link SiteStorageCeilings})
      */
-    public String upload(String siteId, String folder, String filename, byte[] bytes, boolean replace)
+    public String upload(String siteId, String folder, String filename, IncomingFile file, boolean replace)
             throws IOException {
-        String dir = writableFolder(siteId, folder);
-        String name;
+        String rel = checkedTarget(siteId, folder, filename, file.size(), replace);
         try {
-            name = UploadNames.safeLeaf(filename);
-        } catch (IllegalArgumentException unusable) {
-            throw new Refused("badName", "that file name cannot be used: " + filename);
+            ceilings.write(siteId, file.size(), () -> files.size(siteId, under(rel)), () -> {
+                requireFree(siteId, rel, replace); // again, now that no other upload can come in between
+                files.write(siteId, under(rel), file, maxFileBytes);
+            });
+        } catch (SiteStorageCeilings.OverCeiling over) {
+            throw overCeiling(rel);
         }
+        return rel;
+    }
+
+    /**
+     * Every check {@link #upload} makes, storing nothing.
+     *
+     * @return the path it would be stored at, relative to {@code static/}
+     * @throws Refused as {@link #upload} would
+     */
+    public String checkUpload(String siteId, String folder, String filename, long size, boolean replace) {
+        String rel = checkedTarget(siteId, folder, filename, size, replace);
+        try {
+            ceilings.requireRoom(siteId, size, files.size(siteId, under(rel)));
+        } catch (SiteStorageCeilings.OverCeiling over) {
+            throw overCeiling(rel);
+        }
+        return rel;
+    }
+
+    private static Refused overCeiling(String rel) {
+        return new Refused("overCeiling", rel + " would take the site's files over their storage limit");
+    }
+
+    private void requireFree(String siteId, String rel, boolean replace) {
+        if (!replace && files.exists(siteId, under(rel))) {
+            throw new Refused("exists", "a file with that name exists: " + rel);
+        }
+    }
+
+    /**
+     * The name an upload called {@code filename} is stored under.
+     *
+     * @throws Refused for a name that cannot be used
+     */
+    private static String storedName(String filename) {
+        try {
+            return UploadNames.safeLeaf(filename);
+        } catch (IllegalArgumentException unusable) {
+            throw new Refused("badName", unusable.getMessage());
+        }
+    }
+
+    /** The path under {@code static/} an upload goes to, once the folder, name, type and size pass. */
+    private String checkedTarget(String siteId, String folder, String filename, long size, boolean replace) {
+        String dir = writableFolder(siteId, folder);
+        String name = storedName(filename);
         if (name.startsWith(".")) {
             throw new Refused("badName", "a file name cannot start with a dot: " + name);
         }
         if (!ALLOWED_EXTENSIONS.contains(extension(name))) {
             throw new Refused("badType", "files of this type cannot be uploaded here: " + name);
         }
-        if (bytes.length > maxFileBytes) {
+        if (size > maxFileBytes) {
             throw new Refused("tooLarge", name + " is larger than " + mx.quest.runway.bandwidth.Bytes.human(maxFileBytes));
         }
         String rel = join(dir, name);
+        requireNoLink(siteId, rel);
         if (files.isDirectory(siteId, under(rel))) {
             throw new Refused("isFolder", "a folder already has that name: " + name);
         }
-        if (!replace && files.exists(siteId, under(rel))) {
-            throw new Refused("exists", "a file with that name exists: " + name);
-        }
+        requireFree(siteId, rel, replace);
+        return rel;
+    }
+
+    /** Refuses a path the store would not write to: one that goes through a symbolic link inside the site. */
+    private void requireNoLink(String siteId, String rel) {
         try {
-            ceilings.write(siteId, bytes.length, () -> files.size(siteId, under(rel)),
-                    () -> files.write(siteId, under(rel), bytes, maxFileBytes));
-        } catch (SiteStorageCeilings.OverCeiling over) {
-            throw new Refused("overCeiling", name + " would take the site's files over their storage limit");
+            files.requireWritable(siteId, under(rel));
+        } catch (IllegalArgumentException link) {
+            throw new Refused("notWritable", link.getMessage());
         }
-        return name;
     }
 
     /**
-     * Creates the folder {@code name} inside {@code folder}.
+     * A folder {@link #createFolder} was asked for.
+     *
+     * @param path    its path, relative to {@code static/}
+     * @param created {@code false} when it was there already
+     */
+    public record Folder(String path, boolean created) {
+    }
+
+    /**
+     * Creates the folder {@code name} inside {@code folder}; one that exists is left as it is.
      *
      * @throws Refused for a malformed name, a Documents path, too deep a folder, or an existing file of that name
      */
-    public void createFolder(String siteId, String folder, String name) throws IOException {
+    public Folder createFolder(String siteId, String folder, String name) throws IOException {
         String dir = writableFolder(siteId, folder);
         String clean = name == null ? "" : name.strip();
         if (!FOLDER_NAME.matcher(clean).matches() || clean.startsWith(".")) {
@@ -172,13 +234,22 @@ public class StaticFilesService {
         if (dir.isEmpty() && clean.equalsIgnoreCase(DOCUMENTS)) {
             throw new Refused("documents", "the doc folder is managed on the Documents screen");
         }
-        if (rel.split("/").length > MAX_DEPTH) {
-            throw new Refused("tooDeep", "folders nest at most " + MAX_DEPTH + " deep");
+        requireNoLink(siteId, rel);
+        if (files.isDirectory(siteId, under(rel))) {
+            return new Folder(rel, false);
         }
+        requireDepth(rel);
         if (files.exists(siteId, under(rel))) {
             throw new Refused("exists", "a file already has that name: " + clean);
         }
         files.createDirectory(siteId, under(rel));
+        return new Folder(rel, true);
+    }
+
+    private static void requireDepth(String folder) {
+        if (folder.split("/").length > MAX_DEPTH) {
+            throw new Refused("tooDeep", "folders nest at most " + MAX_DEPTH + " deep");
+        }
     }
 
     /**
@@ -271,17 +342,17 @@ public class StaticFilesService {
     }
 
     /**
-     * The folder an upload or a new folder goes into. A plain folder name ({@link #folder}) may be new; any other
-     * name must be an existing folder ({@link #existingPath}), so nothing outside the folder-name rule is created.
+     * The folder an upload or a new folder goes into. A folder that exists is taken by its exact name, whatever that is
+     * ({@link #existingPath}). Any other must be a plain folder name ({@link #folder}, which drops spaces around it)
+     * and no deeper than {@link #MAX_DEPTH}, so nothing outside the folder rules is created. Callers report the path
+     * that comes from here, not the one they were given.
      */
     private String writableFolder(String siteId, String folder) {
-        String dir;
-        try {
+        String dir = existingPath(folder);
+        if (!dir.isEmpty() && !files.isDirectory(siteId, under(dir))) {
             dir = folder(folder);
-        } catch (Refused notPlain) {
-            dir = existingPath(folder);
-            if (!files.isDirectory(siteId, under(dir))) {
-                throw notPlain;
+            if (!dir.isEmpty() && !files.isDirectory(siteId, under(dir))) {
+                requireDepth(dir);
             }
         }
         requireNotDocuments(dir);

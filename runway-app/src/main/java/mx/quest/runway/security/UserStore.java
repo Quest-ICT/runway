@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
@@ -16,6 +17,9 @@ import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.storage.StoreCache;
 import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.web.LogSafe;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -39,7 +43,11 @@ import org.springframework.stereotype.Component;
 @Component
 public class UserStore {
 
+    private static final Logger log = LoggerFactory.getLogger(UserStore.class);
+
     private final YamlStore yaml;
+    /** The accounts with a reserved name already logged, so that each is said once. */
+    private final Set<String> reported = ConcurrentHashMap.newKeySet();
     private final StoreCache<String, UserFile> cache = new StoreCache<>(256);
     private final ConcurrentMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
@@ -172,8 +180,15 @@ public class UserStore {
         cache.invalidate(key(file));
     }
 
-    /** Refuses {@code user} when it introduces a login name another principal of {@code current} holds. */
+    /**
+     * Refuses {@code user} when it introduces a login name another principal of {@code current} holds, or one that reads
+     * as an API token's ({@link User#reservedUsername}).
+     */
     private static void requireFreeName(List<User> current, User previous, User user) {
+        if (claimsNewName(Optional.ofNullable(previous), user) && User.reservedUsername(user.username())) {
+            throw new IllegalArgumentException("usernames starting with '" + User.RESERVED_USERNAME_PREFIX
+                    + "' are reserved for API tokens");
+        }
         if (claimsNewName(Optional.ofNullable(previous), user) && current.stream()
                 .anyMatch(other -> !other.principalId().equals(user.principalId())
                         && other.username().equalsIgnoreCase(user.username()))) {
@@ -238,7 +253,15 @@ public class UserStore {
 
     private UserFile read(Path file) {
         try {
-            return yaml.read(file, UserFile.class).orElseGet(UserFile::empty);
+            UserFile content = yaml.read(file, UserFile.class).orElseGet(UserFile::empty);
+            for (User user : content.users()) {
+                if (User.reservedUsername(user.username()) && reported.add(key(file) + '|' + user.principalId())) {
+                    log.warn("the account '{}' in {} has a name reserved for API tokens: it keeps working, but in the "
+                            + "audit log it reads as a token. Give the person an account with another name",
+                            LogSafe.value(user.username(), 80), file);
+                }
+            }
+            return content;
         } catch (IOException e) {
             throw new UncheckedIOException("reading user store " + file, e);
         }

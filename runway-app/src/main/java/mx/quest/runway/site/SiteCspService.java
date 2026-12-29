@@ -129,12 +129,13 @@ public class SiteCspService {
         if (ids.isEmpty()) {
             return List.of();
         }
-        return platform.get().embedHosts().stream().filter(host -> ids.contains(host.id())).toList();
+        return platform.hosts().embeds().stream().filter(host -> ids.contains(host.id())).toList();
     }
 
     /**
      * What the site's choices add to each directive: directive → sources, in the operator's order. Empty when the
-     * site has switched nothing on (then its pages get the platform policy unchanged).
+     * site has switched nothing on (then its pages get the platform policy unchanged). Never {@code script-src}: which
+     * hosts a site takes scripts from is the operator's to assign, whatever an embed host in a hand-edited file says.
      */
     public Map<String, List<String>> additions(String siteId) {
         Map<String, List<String>> out = new LinkedHashMap<>();
@@ -152,7 +153,7 @@ public class SiteCspService {
      */
     public void save(String siteId, List<String> hostIds) {
         Set<String> approved = new LinkedHashSet<>();
-        platform.get().embedHosts().forEach(host -> approved.add(host.id()));
+        platform.hosts().embeds().forEach(host -> approved.add(host.id()));
         List<String> keep = (hostIds == null ? List.<String>of() : hostIds).stream()
                 .filter(approved::contains).distinct().toList();
         change(siteId, current -> new SiteCsp(keep, current.strict()));
@@ -175,7 +176,9 @@ public class SiteCspService {
                     log.warn("{} of site '{}' could not be read; it is kept as {}", FILE, siteId,
                             yaml.setAside(file(siteId)).getFileName());
                 }
-                yaml.write(file(siteId), change.apply(stored(siteId)));
+                SiteCsp next = change.apply(stored(siteId));
+                yaml.write(file(siteId), next);
+                lastGood.put(siteId, next); // known without reading it back, should the file break before that
             } catch (IOException e) {
                 throw new UncheckedIOException("could not save " + FILE + " for site " + siteId, e);
             } finally {

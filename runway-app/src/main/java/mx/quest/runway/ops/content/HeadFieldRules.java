@@ -1,20 +1,21 @@
-package mx.quest.runway.console;
+package mx.quest.runway.ops.content;
 
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
+import mx.quest.runway.console.SiteConfigInput;
 
 /**
  * The accepted values of the site fields that end up in every page's head or in the Web App Manifest: a value a
  * browser or a social network does not understand is ignored by it silently, so the console refuses it with the
  * reason instead. Blank always means "not set" (the platform's automatic choice).
  */
-final class HeadFieldRules {
+public final class HeadFieldRules {
 
     /** The Twitter/X card types that exist. */
-    static final List<String> TWITTER_CARDS = List.of("summary", "summary_large_image");
+    public static final List<String> TWITTER_CARDS = List.of("summary", "summary_large_image");
     /** The manifest {@code display} modes browsers know, most to least app-like. */
-    static final List<String> DISPLAY_MODES = List.of("fullscreen", "standalone", "minimal-ui", "browser");
+    public static final List<String> DISPLAY_MODES = List.of("fullscreen", "standalone", "minimal-ui", "browser");
 
     /** A CSS hex colour: {@code #rgb}, {@code #rgba}, {@code #rrggbb} or {@code #rrggbbaa}. */
     private static final Pattern HEX_COLOUR = Pattern.compile("#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})");
@@ -24,17 +25,17 @@ final class HeadFieldRules {
     private HeadFieldRules() {
     }
 
-    static String twitterCard(String value) {
+    public static String twitterCard(String value) {
         return oneOf(value, TWITTER_CARDS, "op.rules.twitterCard",
                 "The Twitter card must be summary or summary_large_image, or empty for automatic.");
     }
 
-    static String display(String value) {
+    public static String display(String value) {
         return oneOf(value, DISPLAY_MODES, "op.rules.display",
                 "Display must be fullscreen, standalone, minimal-ui or browser, or empty.");
     }
 
-    static String ogType(String value) {
+    public static String ogType(String value) {
         String v = blankToNull(value);
         if (v != null && (v.length() > 40 || !OG_TYPE.matcher(v.toLowerCase(Locale.ROOT)).matches())) {
             throw new SiteConfigInput.Invalid("op.rules.ogType",
@@ -43,7 +44,7 @@ final class HeadFieldRules {
         return v == null ? null : v.toLowerCase(Locale.ROOT);
     }
 
-    static String colour(String value) {
+    public static String colour(String value) {
         String v = blankToNull(value);
         if (v != null && !HEX_COLOUR.matcher(v).matches()) {
             throw new SiteConfigInput.Invalid("op.rules.colour", "A colour must be written as #rrggbb, such as #0d6efd.");
@@ -51,7 +52,7 @@ final class HeadFieldRules {
         return v == null ? null : v.toLowerCase(Locale.ROOT);
     }
 
-    static String language(String value) {
+    public static String language(String value) {
         String v = blankToNull(value);
         if (v != null) {
             Locale locale = Locale.forLanguageTag(v);

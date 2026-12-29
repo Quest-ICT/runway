@@ -118,6 +118,17 @@ class WizardServiceTest {
     }
 
     @Test
+    void aNameThatReadsAsAnApiTokensIsRefusedBeforeAnythingIsCreated(@TempDir Path tmp) {
+        Fixture f = fixture(tmp);
+        assertThrows(IllegalArgumentException.class, () -> f.wizard()
+                .completeSetup("api:root", "Sup3r-Secret-9", "Root", "r@x", "site-admin", "Site-Secret-9"));
+        assertThrows(IllegalArgumentException.class, () -> f.wizard()
+                .completeSetup("root", "Sup3r-Secret-9", "Root", "r@x", "API:site", "Site-Secret-9"));
+        assertTrue(f.siteStore().findAll().isEmpty());
+        assertFalse(f.restarter().restarted);
+    }
+
+    @Test
     void completeSetupRefusesWhenASiteAlreadyExistsAndCommitsNothing(@TempDir Path tmp) {
         Fixture f = fixture(tmp);
         // An inconsistent WIZARD state: a site already exists (e.g. application.yml lost while sites/ survived).

@@ -56,10 +56,9 @@ public final class AppRealmPaths {
 
     /**
      * Whether the decoded {@code path} belongs to the <b>operator console</b>: the whole realm except
-     * {@code /actuator/**}, which monitoring reaches by address with a token. An operator's session cookie, if a
-     * browser sent it there, would also authorize it on any host; browsers scope that cookie to the host it was set
-     * on, so a tenant page cannot make the browser send it. This is the
-     * set the console-host restriction ({@link ConsoleHostFilter}) guards.
+     * {@code /actuator/**}, which monitoring reaches by address, on any host. An operator's session opens it only on a
+     * host where the console answers; elsewhere the session does not count, only a token does. This is the set the
+     * console-host restriction ({@link ConsoleHostFilter}) guards.
      */
     public static boolean isOperatorConsole(String path) {
         return path != null && (inNamespace(path, CONSOLE_PREFIX) || CONSOLE_ROUTES.contains(path));

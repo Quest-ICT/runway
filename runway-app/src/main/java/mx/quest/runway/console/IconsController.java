@@ -1,21 +1,27 @@
 package mx.quest.runway.console;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import mx.quest.runway.icon.IconGenerationService;
-import mx.quest.runway.icon.IconRasterizer.IconRenderException;
 import mx.quest.runway.icon.SiteIcon;
 import mx.quest.runway.icon.SiteIconService;
-import mx.quest.runway.icon.SiteManifest;
 import mx.quest.runway.icon.SiteManifestService;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.content.IconOperations.ManifestEdit;
+import mx.quest.runway.ops.content.IconOperations;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.storage.IncomingFile;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,16 +46,16 @@ public class IconsController {
     private final SiteResolver siteResolver;
     private final SiteIconService icons;
     private final SiteManifestService manifests;
-    private final IconGenerationService generation;
+    private final IconOperations operations;
     private final MessageSource messages;
 
     public IconsController(SiteResolver siteResolver, SiteIconService icons, SiteManifestService manifests,
-                           IconGenerationService generation,
+                           IconOperations operations,
                            @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.siteResolver = siteResolver;
         this.icons = icons;
         this.manifests = manifests;
-        this.generation = generation;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -85,68 +91,41 @@ public class IconsController {
     @PostMapping("/__admin/icons/{slot}/upload")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
     public String upload(@PathVariable String slot, @RequestParam("file") MultipartFile file,
-                         RedirectAttributes redirect) {
-        SiteIcon icon = SiteIcon.fromKey(slot).orElse(null);
-        if (icon == null) {
-            redirect.addFlashAttribute("error", message("op.icons.unknownSlot", "Unknown icon."));
-            return "redirect:/__admin/icons";
-        }
-        if (file == null || file.isEmpty()) {
-            redirect.addFlashAttribute("error", message("op.icons.noFile", "Choose a file."));
-            return "redirect:/__admin/icons";
-        }
-        if (file.getSize() > icons.maxBytes()) {
-            redirect.addFlashAttribute("error", message("op.icons.tooLarge", "The icon is too large."));
-            return "redirect:/__admin/icons";
-        }
-        try {
-            icons.store(currentSiteId(), icon, file.getBytes());
-            redirect.addFlashAttribute("flash", message("op.icons.uploaded", "Icon updated."));
-        } catch (IOException | IllegalArgumentException e) {
-            redirect.addFlashAttribute("error", message("op.icons.failed", "Could not save the icon."));
-        }
-        return "redirect:/__admin/icons";
+                         Authentication authentication, RedirectAttributes redirect) {
+        String siteId = currentSiteId();
+        return run(redirect, "redirect:/__admin/icons", () -> {
+            operations.store(ConsoleCallers.person(authentication, siteId), siteId, slot, bytes(file), Mode.APPLY);
+            return message("op.icons.uploaded", "Icon updated.");
+        });
     }
 
     @PostMapping("/__admin/icons/generate")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String generate(@RequestParam("svg") MultipartFile svg, RedirectAttributes redirect) {
-        if (svg == null || svg.isEmpty()) {
-            redirect.addFlashAttribute("error", message("op.icons.noFile", "Choose an SVG file."));
-            return "redirect:/__admin/icons";
-        }
-        if (svg.getSize() > icons.maxBytes()) {
-            redirect.addFlashAttribute("error", message("op.icons.tooLarge", "The SVG is too large."));
-            return "redirect:/__admin/icons";
-        }
-        try {
-            Set<SiteIcon> written = generation.generateFrom(currentSiteId(), svg.getBytes());
-            redirect.addFlashAttribute("flash", messages.getMessage("op.icons.generated",
-                    new Object[]{written.size()}, "Generated " + written.size() + " icons from the SVG.",
-                    LocaleContextHolder.getLocale()));
-        } catch (IconRenderException e) {
-            // Content-based rejection: the file isn't a usable SVG (parse/render failed) — nothing was written.
-            redirect.addFlashAttribute("error",
-                    message("op.icons.badSvg", "That file could not be read as an SVG image."));
-        } catch (IOException | IllegalArgumentException e) {
-            redirect.addFlashAttribute("error", message("op.icons.failed", "Could not save the icons."));
-        }
-        return "redirect:/__admin/icons";
+    public String generate(@RequestParam("svg") MultipartFile svg, Authentication authentication,
+                           RedirectAttributes redirect) {
+        String siteId = currentSiteId();
+        return run(redirect, "redirect:/__admin/icons", () -> {
+            int made = operations.generate(ConsoleCallers.person(authentication, siteId), siteId, incoming(svg),
+                    Mode.APPLY).size();
+            return messages.getMessage("op.icons.generated", new Object[] {made},
+                    "Generated " + made + " icons from the SVG.", LocaleContextHolder.getLocale());
+        });
     }
 
     @PostMapping("/__admin/icons/{slot}/delete")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String delete(@PathVariable String slot, RedirectAttributes redirect) {
-        SiteIcon icon = SiteIcon.fromKey(slot).orElse(null);
-        if (icon != null) {
+    public String delete(@PathVariable String slot, Authentication authentication, RedirectAttributes redirect) {
+        String siteId = currentSiteId();
+        return run(redirect, "redirect:/__admin/icons", () -> {
             try {
-                icons.remove(currentSiteId(), icon);
-                redirect.addFlashAttribute("flash", message("op.icons.removed", "Icon removed."));
-            } catch (IOException e) {
-                redirect.addFlashAttribute("error", message("op.icons.failed", "Could not remove the icon."));
+                operations.delete(ConsoleCallers.person(authentication, siteId), siteId, slot, Mode.APPLY);
+            } catch (OperationException refused) {
+                if (!"icon.not-found".equals(refused.code())) {
+                    throw refused; // an icon already gone is what the click asked for
+                }
             }
-        }
-        return "redirect:/__admin/icons";
+            return message("op.icons.removed", "Icon removed.");
+        });
     }
 
     @PostMapping("/__admin/manifest")
@@ -158,18 +137,45 @@ public class IconsController {
                                @RequestParam(required = false) String backgroundColor,
                                @RequestParam(required = false) String display,
                                @RequestParam(required = false) String lang,
-                               RedirectAttributes redirect) {
+                               Authentication authentication, RedirectAttributes redirect) {
+        String siteId = currentSiteId();
+        return run(redirect, "redirect:/__admin/manifest", () -> {
+            operations.editManifest(ConsoleCallers.person(authentication, siteId), siteId,
+                    new ManifestEdit(Patch.of(name), Patch.of(shortName), Patch.of(description), Patch.of(themeColor),
+                            Patch.of(backgroundColor), Patch.of(display), Patch.of(lang)), Mode.APPLY);
+            return message("op.icons.manifestSaved", "Manifest saved.");
+        });
+    }
+
+    private interface Action {
+        String run() throws IOException;
+    }
+
+    /** Runs {@code action} and shows its answer; a refusal or a failure becomes the error flash. */
+    private String run(RedirectAttributes redirect, String back, Action action) {
         try {
-            manifests.save(currentSiteId(), new SiteManifest(blankToNull(name), blankToNull(shortName),
-                    blankToNull(description), HeadFieldRules.colour(themeColor), HeadFieldRules.colour(backgroundColor),
-                    HeadFieldRules.display(display), HeadFieldRules.language(lang)));
-            redirect.addFlashAttribute("flash", message("op.icons.manifestSaved", "Manifest saved."));
-        } catch (SiteConfigInput.Invalid invalid) {
-            redirect.addFlashAttribute("error", message(invalid.messageKey(), invalid.getMessage()));
-        } catch (IOException e) {
-            redirect.addFlashAttribute("error", message("op.icons.failed", "Could not save the manifest."));
+            redirect.addFlashAttribute("flash", action.run());
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (IOException | UncheckedIOException e) {
+            redirect.addFlashAttribute("error", message("op.icons.failed", "Could not save the icon."));
         }
-        return "redirect:/__admin/manifest";
+        return back;
+    }
+
+    /** The uploaded file, unread; an empty one for no file. */
+    private static IncomingFile incoming(MultipartFile file) {
+        return file == null ? IncomingFile.of(new byte[0]) : IncomingFile.of(file.getSize(), file::getInputStream);
+    }
+
+    /** The uploaded bytes; none for no file, and no more than one over the limit, which is refused all the same. */
+    private byte[] bytes(MultipartFile file) throws IOException {
+        if (file == null || file.isEmpty()) {
+            return new byte[0];
+        }
+        try (java.io.InputStream in = file.getInputStream()) {
+            return in.readNBytes(Math.toIntExact(Math.min(Integer.MAX_VALUE - 8L, icons.maxBytes() + 1)));
+        }
     }
 
     private String currentSiteId() {
@@ -180,9 +186,5 @@ public class IconsController {
 
     private String message(String key, String fallback) {
         return messages.getMessage(key, null, fallback, LocaleContextHolder.getLocale());
-    }
-
-    private static String blankToNull(String value) {
-        return (value == null || value.isBlank()) ? null : value.strip();
     }
 }

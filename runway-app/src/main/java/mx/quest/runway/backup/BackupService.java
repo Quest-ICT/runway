@@ -11,10 +11,14 @@ import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -29,12 +33,15 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 import mx.quest.runway.event.HostWriteScope;
 import mx.quest.runway.event.KernelEventOrder;
+import mx.quest.runway.log.SiteLogConfig;
+import mx.quest.runway.page.PageAuthoringValidator;
 import mx.quest.runway.plugin.ContributionGuard;
 import mx.quest.runway.plugin.LoadedPlugin;
 import mx.quest.runway.plugin.PluginSettingDef;
@@ -44,8 +51,11 @@ import mx.quest.runway.plugin.SettingType;
 import mx.quest.runway.site.SearchEngines;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteChangedEvent;
-import mx.quest.runway.site.SiteStatus;
+import mx.quest.runway.site.SiteBaseUrl;
+import mx.quest.runway.site.SiteConsoleUrl;
 import mx.quest.runway.site.SiteHosts;
+import mx.quest.runway.site.SiteScriptHosts;
+import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.BackupParticipant;
 import mx.quest.runway.spi.RunwaySpi;
@@ -118,6 +128,8 @@ public class BackupService {
     private final long maxEntryBytes;
     /** The installed plugins, for their declared secret keys; {@code null} in the bare test form. */
     private final RunningPlugins runningPlugins;
+    /** Which sites run third-party scripts the operator assigned, and what that asks of their addresses. */
+    private final SiteScriptHosts scriptHosts;
     /** Optional off-host mirror target ({@code runway.backups.offsite-dir}); {@code null} when disabled. */
     private final Path offsiteDir;
     private final ConcurrentMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
@@ -135,17 +147,28 @@ public class BackupService {
     @org.springframework.beans.factory.annotation.Autowired
     public BackupService(StorageLayout layout, SiteStore sites, BackupParticipantRegistry participants,
                          ApplicationEventPublisher events, BackupProperties properties,
-                         org.springframework.beans.factory.ObjectProvider<RunningPlugins> runningPlugins) {
-        this(layout, sites, participants, events, properties, runningPlugins.getIfAvailable());
+                         org.springframework.beans.factory.ObjectProvider<RunningPlugins> runningPlugins,
+                         org.springframework.beans.factory.ObjectProvider<SiteScriptHosts> scriptHosts) {
+        this(layout, sites, participants, events, properties, runningPlugins.getIfAvailable(),
+                scriptHosts.getIfAvailable());
+    }
+
+    /** Without script hosts: no site has any. */
+    public BackupService(StorageLayout layout, SiteStore sites, BackupParticipantRegistry participants,
+                         ApplicationEventPublisher events, BackupProperties properties,
+                         RunningPlugins runningPlugins) {
+        this(layout, sites, participants, events, properties, runningPlugins, null);
     }
 
     /**
      * Full form. {@code runningPlugins} supplies each plugin's declared secret keys for a transfer export; with
-     * none, a transfer still blanks anything stored encrypted (the {@code ENC(...)} safety net).
+     * none, a transfer still blanks anything stored encrypted (the {@code ENC(...)} safety net). {@code scriptHosts}
+     * holds a restore to the rules Edit hosts has for a site with script hosts; {@code null}: no site has any.
      */
     public BackupService(StorageLayout layout, SiteStore sites, BackupParticipantRegistry participants,
                          ApplicationEventPublisher events, BackupProperties properties,
-                         RunningPlugins runningPlugins) {
+                         RunningPlugins runningPlugins, SiteScriptHosts scriptHosts) {
+        this.scriptHosts = scriptHosts;
         this.runningPlugins = runningPlugins;
         this.layout = layout;
         this.sites = sites;
@@ -345,6 +368,9 @@ public class BackupService {
                     Site live = needsLive ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId))
                             : readableRecord(siteId);
                     applyUsers(options.users(), staging, layout.siteDir(siteId));
+                    if (existed) {
+                        keepLogSettings(staging, layout.siteDir(siteId), warnings);
+                    }
                     return settled(siteId, archived, live, options, warnings);
                 });
         Settled record = staged.record();
@@ -367,7 +393,7 @@ public class BackupService {
                 record.searchEngines().mode());
         return report(siteId, staged.manifest(), staged.stats(), false, lower(options.users()),
                 reportedAccounts(layout.siteDir(siteId).resolve(USERS_FILE), warnings), lower(options.routing()),
-                record.site().hosts(), record.site().baseUrl(), record.released(), record.searchEngines(), outcomes,
+                record.site().hosts(), record.site().baseUrl(), record.site().consoleUrl(), record.released(), record.searchEngines(), outcomes,
                 warnings);
     }
 
@@ -377,9 +403,7 @@ public class BackupService {
      * served, nor left by a failure, with the archive's routing, state or search-engines setting where the site's own
      * was to stay.
      *
-     * <p>The archive's hosts date from when it was taken. Another site may have been given one of them since, and two
-     * sites must never answer on one host, so the ones still free are kept and the others left out, with a warning
-     * naming them; the operator adds one again with Edit hosts once it is free.
+     * <p>What the archive's routing becomes is {@link #archivedRouting}'s to say.
      *
      * @param live the site's record now; may be {@code null} only when {@code options} keep nothing of it
      */
@@ -387,20 +411,18 @@ public class BackupService {
         Site result = archived;
         List<String> released = List.of();
         if (options.routing() == RestoreOptions.Routing.KEEP) {
-            result = result.withHosts(live.hosts()).withBaseUrl(live.baseUrl());
+            result = result.withHosts(live.hosts()).withBaseUrl(live.baseUrl()).withConsoleUrl(live.consoleUrl());
             if (!result.equals(archived)) {
                 log.info("restored site '{}' keeps its hosts and base URL (the backup's were {} and {})", siteId,
                         archived.hosts(), archived.baseUrl());
             }
         } else {
-            released = SiteHosts.claimedElsewhere(sites, siteId, archived.hosts());
+            Routed routed = archivedRouting(siteId, archived, live, options, warnings);
+            result = routed.site();
+            released = routed.released();
             if (!released.isEmpty()) {
-                List<String> taken = released;
-                result = result.withHosts(archived.hosts().stream().filter(host -> !taken.contains(host)).toList());
-                log.warn("restored site '{}' without host(s) {}: another site answers on them now", siteId, taken);
-                warnings.add(releasedWarning(taken));
+                log.warn("restored site '{}' without host(s) {}: another site answers on them now", siteId, released);
             }
-            options.routingCheck().accept(live, result);
         }
         if (options.keepLiveState()) {
             result = result.withStatus(live.status()).withMaintenance(live.maintenance(), live.maintenanceMessage());
@@ -426,8 +448,142 @@ public class BackupService {
         return outcome;
     }
 
-    private static String releasedWarning(List<String> taken) {
-        return "restored without host(s) " + taken + ": another site answers on them now";
+    /**
+     * @param site     the archive's record with the hosts and addresses the site will have
+     * @param released the archive's hosts left out because another site answers on them
+     */
+    private record Routed(Site site, List<String> released) {
+    }
+
+    /**
+     * The routing of a site restored with the archive's, for the restore and its dry run alike. An archive is its
+     * uploader's to write and dates from when it was taken, so its addresses are held to what Edit hosts would accept,
+     * each difference said in {@code warnings}:
+     * <ul>
+     *   <li>a host is read as the resolver reads it ({@link SiteHosts#key}); one that is no host name is left out, and
+     *       so is a base URL that is none;</li>
+     *   <li>another site may have been given one of the hosts since, and two sites must never answer on one, so the
+     *       ones still free are kept and the others left out; the operator adds one again with Edit hosts once it is
+     *       free;</li>
+     *   <li>a site with script hosts keeps the console address it has, rather than none, and takes no name that the
+     *       platform console could then not answer on ({@link #apartFromScripts}).</li>
+     * </ul>
+     * What is left is put to {@link RestoreOptions#routingCheck}.
+     */
+    private Routed archivedRouting(String siteId, Site archived, Site live, RestoreOptions options,
+                                   List<String> warnings) {
+        List<String> hosts = new ArrayList<>();
+        List<String> invalid = new ArrayList<>();
+        for (String host : archived.hosts()) {
+            try {
+                SiteHosts.normalize(List.of(SiteHosts.key(host))).stream().filter(h -> !hosts.contains(h))
+                        .forEach(hosts::add);
+            } catch (IllegalArgumentException notAHost) {
+                // A name the site answers on now stays, however it came there: a restore must not take the site off it.
+                String key = SiteHosts.key(host);
+                if (live != null && live.hosts().stream().map(SiteHosts::key).anyMatch(key::equals)) {
+                    if (!hosts.contains(key)) {
+                        hosts.add(key);
+                    }
+                } else {
+                    invalid.add(LogSafe.value(host, 80));
+                }
+            }
+        }
+        if (!invalid.isEmpty()) {
+            warnings.add("restored without " + invalid + " from the backup's hosts: not a host name");
+        }
+        List<String> released = SiteHosts.claimedElsewhere(sites, siteId, hosts);
+        if (!released.isEmpty()) {
+            hosts.removeAll(released);
+            warnings.add("restored without host(s) " + released + ": another site answers on them now");
+        }
+        Site result = archived.withHosts(hosts).withBaseUrl(archivedBaseUrl(archived.baseUrl(), live, warnings));
+        if (scriptHosts != null && scriptHosts.assignedTo(siteId)) {
+            result = apartFromScripts(siteId, result, live, warnings);
+        }
+        result = result.withConsoleUrl(consoleAddress(siteId, result, live, warnings));
+        options.routingCheck().accept(live, result);
+        return new Routed(result, released);
+    }
+
+    /** An archive's base URL in its stored form; {@code null} with a warning when it is not one the site has already. */
+    private static String archivedBaseUrl(String archived, Site live, List<String> warnings) {
+        try {
+            return SiteBaseUrl.normalize(archived);
+        } catch (IllegalArgumentException invalid) {
+            if (live != null && archived.equals(live.baseUrl())) {
+                return archived;
+            }
+            warnings.add("the backup's base URL (" + LogSafe.value(archived, 120) + ") is not one, so the site has none "
+                    + "and its links use its first host");
+            return null;
+        }
+    }
+
+    /**
+     * The archive's routing for a site with script hosts, less what would undo what the site was given to have them:
+     * <ul>
+     *   <li>when neither console address could be used, the site keeps its own and its pages stay off that name, since
+     *       a console on the public hosts would share its origin with the third party's scripts;</li>
+     *   <li>when no name of {@code runway.console.hosts} would be left for the platform console, the ones the site does
+     *       not have now stay out of its hosts.</li>
+     * </ul>
+     */
+    private Site apartFromScripts(String siteId, Site restored, Site live, List<String> warnings) {
+        Site result = restored;
+        if (consoleAddress(siteId, result, live, new ArrayList<>()) == null && live != null) {
+            String console = SiteConsoleUrl.host(live).map(SiteHosts::key).orElse(null);
+            if (console != null && SiteHosts.claimedElsewhere(sites, siteId, List.of(console)).isEmpty()) {
+                result = result.withHosts(result.hosts().stream().filter(host -> !host.equals(console)).toList());
+                if (console.equals(SiteHosts.key(SiteConsoleUrl.baseHost(result)))) {
+                    result = result.withBaseUrl(null);
+                }
+                warnings.add("the site keeps its console address " + live.consoleUrl() + ", which its script hosts "
+                        + "need; the backup has the site's pages on that name, so that part of it was left out");
+            }
+        }
+        if (!scriptHosts.leavesThePlatformConsole(result)) {
+            List<String> now = live == null ? List.of() : live.hosts().stream().map(SiteHosts::key).toList();
+            List<String> kept = scriptHosts.platformConsoleNames(result).stream().filter(h -> !now.contains(h)).toList();
+            if (!kept.isEmpty()) {
+                result = result.withHosts(result.hosts().stream().filter(host -> !kept.contains(host)).toList());
+                warnings.add("restored without host(s) " + kept + ": the platform console needs a name of "
+                        + "runway.console.hosts that serves no site with script hosts");
+            }
+        }
+        return result;
+    }
+
+    /**
+     * The console address of a site restored with the archive's routing: the archive's when it can be used, else the
+     * one the site has now, so a restore never quietly puts the console back on the public hosts. {@code null}, with a
+     * warning when there was one, if neither can be: another site has the host, or the site's pages are on it.
+     *
+     * @param restored the record with the archive's hosts and base URL as they will be, and its console address
+     * @param live     the site's record now, or {@code null}
+     */
+    private String consoleAddress(String siteId, Site restored, Site live, List<String> warnings) {
+        String current = live == null ? null : live.consoleUrl();
+        for (String candidate : java.util.Arrays.asList(restored.consoleUrl(), current)) {
+            if (candidate == null) {
+                continue;
+            }
+            try {
+                Site with = restored.withConsoleUrl(SiteConsoleUrl.normalize(candidate));
+                SiteConsoleUrl.requireApart(with);
+                if (SiteHosts.claimedElsewhere(sites, siteId, SiteConsoleUrl.host(with).stream().toList()).isEmpty()) {
+                    return with.consoleUrl();
+                }
+            } catch (IllegalArgumentException unusable) {
+                // the next candidate, or none
+            }
+        }
+        if (restored.consoleUrl() != null || current != null) {
+            warnings.add("the site has no console address of its own now: the backup's or the site's cannot be used with "
+                    + "these hosts, so the console answers on the public hosts; set one with Edit hosts");
+        }
+        return null;
     }
 
     /**
@@ -455,29 +611,31 @@ public class BackupService {
             }
         }
         List<String> warnings = notInstalled(scan);
+        warnIfLogSettingsDiffer(logSettings(layout.siteDir(siteId).resolve(LOG_SETTINGS)), logSettings(scan.logYaml()),
+                warnings);
         List<RestoreReport.Account> users = switch (options.users()) {
             case REPLACE -> archivedAccounts(scan, false, warnings);
-            case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList());
+            case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList(),
+                    warnings);
             case KEEP -> reportedAccounts(layout.siteDir(siteId).resolve(USERS_FILE), warnings);
             case NONE -> List.of();
         };
         List<String> hosts;
         String baseUrl;
+        String consoleUrl;
         List<String> released = List.of();
         if (options.routing() == RestoreOptions.Routing.ARCHIVE) {
-            List<String> archived = scan.site().hosts();
-            released = SiteHosts.claimedElsewhere(sites, siteId, archived);
-            List<String> taken = released;
-            hosts = archived.stream().filter(h -> !taken.contains(h)).toList();
-            baseUrl = scan.site().baseUrl();
-            if (!released.isEmpty()) {
-                warnings.add(releasedWarning(released));
-            }
-            options.routingCheck().accept(readableRecord(siteId), siteRecord(scan.siteYaml()).withHosts(hosts));
+            Routed routed = archivedRouting(siteId, siteRecord(scan.siteYaml()), readableRecord(siteId), options,
+                    warnings);
+            hosts = routed.site().hosts();
+            baseUrl = routed.site().baseUrl();
+            consoleUrl = routed.site().consoleUrl();
+            released = routed.released();
         } else {
             Site live = sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId));
             hosts = live.hosts();
             baseUrl = live.baseUrl();
+            consoleUrl = live.consoleUrl();
         }
         SearchEngines archived = scan.site().searchEngines();
         boolean keep = options.searchEngines() == RestoreOptions.SearchEnginesChoice.KEEP;
@@ -486,7 +644,7 @@ public class BackupService {
         RestoreReport.SearchEnginesOutcome engines = outcome(options, archived, now,
                 keep ? now.searchEngines() : archived, warnings);
         return report(siteId, scan.manifest(), scan.stats(), true, lower(options.users()), users,
-                lower(options.routing()), hosts, baseUrl, released, engines, offered(scan), warnings);
+                lower(options.routing()), hosts, baseUrl, consoleUrl, released, engines, offered(scan), warnings);
     }
 
     /**
@@ -532,31 +690,33 @@ public class BackupService {
         List<String> warnings = notInstalled(scan);
         List<RestoreReport.Account> accounts = switch (users) {
             case REPLACE -> archivedAccounts(scan, false, warnings);
-            case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList());
+            case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList(),
+                    warnings);
             case NONE, KEEP -> List.of();
         };
         SearchEngines archived = scan.site().searchEngines();
         return report(newId, scan.manifest(), scan.stats(), true, lower(users), accounts, "new",
-                normalized, newSiteBaseUrl(scan.site().baseUrl(), takeBaseUrl, warnings), List.of(),
+                normalized, newSiteBaseUrl(scan.site().baseUrl(), takeBaseUrl, warnings), null, List.of(),
                 new RestoreReport.SearchEnginesOutcome(searchEngines.key(), archived.key(),
                         newSiteSearchEngines(searchEngines, archived).key()), offered(scan), warnings);
     }
 
     /** What a dry run reads from an archive. */
-    private record Scan(BackupManifest manifest, ArchivedSite site, byte[] siteYaml, byte[] usersYaml,
+    private record Scan(BackupManifest manifest, ArchivedSite site, byte[] siteYaml, byte[] usersYaml, byte[] logYaml,
                         java.util.Set<String> pluginKeys,
                         ArchiveStats stats) {
     }
 
     /**
      * Reads an archive once, in memory and under the per-entry cap, as {@link #stageAndSwap} does: the same format
-     * gate, the same confinement check on site paths, the same validity rule. Only the manifest, {@code site.yml} and
-     * {@code users.yml} are kept; every other entry is counted and drained.
+     * gate, the same confinement check on site paths, the same validity rule. Only the manifest, {@code site.yml},
+     * {@code users.yml} and {@code log.yml} are kept; every other entry is counted and drained.
      */
     private Scan scan(InputStream in) throws IOException {
         BackupManifest manifest = null;
         byte[] siteYaml = null;
         byte[] usersYaml = null;
+        byte[] logYaml = null;
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         int siteFiles = 0;
         int entries = 0;
@@ -579,13 +739,13 @@ public class BackupService {
                 } else if (name.startsWith(SITE_PREFIX)) {
                     String rel = name.substring(SITE_PREFIX.length());
                     PathSafety.resolveConfined(confinement, rel);   // the real restore refuses an escaping path
-                    if (rel.equals("site.yml") || rel.equals(USERS_FILE)) {
+                    if (rel.equals("site.yml") || rel.equals(USERS_FILE) || rel.equals(LOG_SETTINGS)) {
                         byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
                         size = bytes.length;
-                        if (rel.equals("site.yml")) {
-                            siteYaml = bytes;
-                        } else {
-                            usersYaml = bytes;
+                        switch (rel) {
+                            case "site.yml" -> siteYaml = bytes;
+                            case USERS_FILE -> usersYaml = bytes;
+                            default -> logYaml = bytes;
                         }
                     } else {
                         size = Zips.copyBounded(zip, OutputStream.nullOutputStream(), maxEntryBytes);
@@ -610,7 +770,7 @@ public class BackupService {
             throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
         }
         siteRecord(siteYaml); // the real restore refuses what is not a site record
-        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, keys,
+        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, logYaml, keys,
                 new ArchiveStats(entries, total, largest));
     }
 
@@ -618,7 +778,7 @@ public class BackupService {
     private static List<RestoreReport.Account> archivedAccounts(Scan scan, boolean disabled, List<String> warnings) {
         try {
             return accounts(parseUsers(scan.usersYaml()).stream().map(u -> disabled ? u.withEnabled(false) : u)
-                    .toList());
+                    .toList(), warnings);
         } catch (IOException unreadable) {
             warnings.add("the backup's users.yml could not be read, so its accounts are not listed");
             return List.of();
@@ -695,6 +855,52 @@ public class BackupService {
                 }
             }
             default -> throw new IllegalStateException("unknown users mode " + mode);
+        }
+    }
+
+    /** The site's log settings ({@link SiteLogConfig}): how long its access and audit logs are kept. */
+    private static final String LOG_SETTINGS = "log.yml";
+
+    /**
+     * Puts the live site's log settings in the staged copy, whatever the archive brings and whatever the options say.
+     * The site's logs stay with it through a restore, and these settings say how much of them the next daily clean-up
+     * deletes: taking the archive's would let a backup from another server, or one written for it, cut the audit log
+     * short. Read under the site's lock, right before the swap. A site made from a backup has no logs to lose and takes
+     * the archive's.
+     */
+    private static void keepLogSettings(Path staging, Path liveDir, List<String> warnings) throws IOException {
+        Path own = liveDir.resolve(LOG_SETTINGS);
+        Path archived = staging.resolve(LOG_SETTINGS);
+        warnIfLogSettingsDiffer(logSettings(own), logSettings(archived), warnings);
+        deleteRecursively(archived);
+        if (Files.isRegularFile(own, LinkOption.NOFOLLOW_LINKS)) {
+            Files.copy(own, archived);
+        }
+    }
+
+    private static void warnIfLogSettingsDiffer(SiteLogConfig own, SiteLogConfig archived, List<String> warnings) {
+        if (!own.sameAs(archived)) {
+            warnings.add("the site keeps its own log settings (" + own.describe() + "); the backup's ("
+                    + archived.describe() + ") were not taken");
+        }
+    }
+
+    private static SiteLogConfig logSettings(Path file) {
+        try {
+            return logSettings(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ? Files.readAllBytes(file) : null);
+        } catch (IOException unreadable) {
+            return SiteLogConfig.DEFAULT;
+        }
+    }
+
+    /** The settings in a {@code log.yml}; the defaults when it is absent or cannot be read, as the site then has. */
+    private static SiteLogConfig logSettings(byte[] yaml) {
+        try {
+            SiteLogConfig read = yaml == null || yaml.length == 0 ? null
+                    : Yaml.read(new ByteArrayInputStream(yaml), SiteLogConfig.class);
+            return read == null ? SiteLogConfig.DEFAULT : read;
+        } catch (RuntimeException unreadable) {
+            return SiteLogConfig.DEFAULT;
         }
     }
 
@@ -790,15 +996,21 @@ public class BackupService {
     /** The accounts in {@code file} for a report; an unreadable file is a warning, never a failed restore. */
     private static List<RestoreReport.Account> reportedAccounts(Path file, List<String> warnings) {
         try {
-            return accounts(readUsers(file));
+            return accounts(readUsers(file), warnings);
         } catch (IOException | RuntimeException unreadable) {
             warnings.add("the site's users.yml could not be read, so its accounts are not listed");
             return List.of();
         }
     }
 
-    /** Accounts as a report shows them: username, tier and whether enabled; never a hash or an address. */
-    private static List<RestoreReport.Account> accounts(List<User> users) {
+    /**
+     * Accounts as a report shows them: username, tier and whether enabled; never a hash or an address. One whose name
+     * reads as an API token's is a warning: a restore brings a site's accounts back as they were, but no new account may
+     * have such a name.
+     */
+    private static List<RestoreReport.Account> accounts(List<User> users, List<String> warnings) {
+        users.stream().map(User::username).filter(User::reservedUsername).forEach(name -> warnings.add("the account '"
+                + LogSafe.value(name, 80) + "' has a name reserved for API tokens: in the audit log it reads as one"));
         return users.stream().map(u -> new RestoreReport.Account(u.username(), tier(u), u.enabled())).toList();
     }
 
@@ -818,12 +1030,13 @@ public class BackupService {
 
     private static RestoreReport report(String siteId, BackupManifest manifest, ArchiveStats stats, boolean dryRun,
                                         String usersMode, List<RestoreReport.Account> accounts, String routingMode,
-                                        List<String> hosts, String baseUrl, List<String> released,
+                                        List<String> hosts, String baseUrl, String consoleUrl, List<String> released,
                                         RestoreReport.SearchEnginesOutcome searchEngines,
                                         List<RestoreReport.ParticipantOutcome> participants, List<String> warnings) {
         return new RestoreReport(siteId, manifest.siteId(), manifest.purpose(), manifest.formatVersion(), dryRun,
                 new RestoreReport.UsersOutcome(usersMode, accounts),
-                new RestoreReport.RoutingOutcome(routingMode, hosts == null ? List.of() : hosts, baseUrl, released),
+                new RestoreReport.RoutingOutcome(routingMode, hosts == null ? List.of() : hosts, baseUrl, released,
+                        consoleUrl),
                 searchEngines, participants, stats.entries(), stats.totalBytes(), stats.largestBytes(), warnings);
     }
 
@@ -928,7 +1141,7 @@ public class BackupService {
 
     private static String newSiteBaseUrl(String archived, boolean take, List<String> warnings) {
         if (take || archived == null) {
-            return archived;
+            return archivedBaseUrl(archived, null, warnings);
         }
         warnings.add("the new site has no base URL: the backup's (" + LogSafe.value(archived, 120) + ") was left out, "
                 + "because setting one needs MANAGE_TENANCIES");
@@ -984,7 +1197,7 @@ public class BackupService {
                         lower(users), created.searchEngines().key());
                 return report(newId, staged.manifest(), staged.stats(), false, lower(users),
                         reportedAccounts(layout.siteDir(newId).resolve(USERS_FILE), warnings), "new", created.hosts(),
-                        created.baseUrl(), List.of(), staged.record().searchEngines(), outcomes, warnings);
+                        created.baseUrl(), null, List.of(), staged.record().searchEngines(), outcomes, warnings);
             } catch (RuntimeException failed) {
                 // Announcing the new site failed: undo it, so no phantom blocks a retry.
                 sites.evict(newId);
@@ -1195,15 +1408,46 @@ public class BackupService {
 
     // --- stored backups (deployment-root backups/<siteId>/) ---------------------------------------
 
-    /** Creates a backup file under the deployment-root {@code backups/<siteId>/} and returns its name. */
+    /** Ends the name of a backup still being written, so that no list, retention or restore takes it for one. */
+    private static final String UNFINISHED = ".part";
+
+    /** Removes what a backup that never finished (a full disk, a stopped server) left in {@code dir}. */
+    private static void clearUnfinished(Path dir) throws IOException {
+        List<Path> dead;
+        try (Stream<Path> entries = Files.list(dir)) {
+            dead = entries.filter(p -> p.getFileName().toString().endsWith(".zip" + UNFINISHED)).toList();
+        }
+        for (Path file : dead) {
+            Files.deleteIfExists(file);
+        }
+    }
+
+    /**
+     * Creates a backup file under the deployment-root {@code backups/<siteId>/} and returns its name. It gets that name
+     * only once complete: a failure leaves nothing behind that looks like a backup.
+     */
     public String create(String siteId) throws IOException {
         requireSafe(siteId);
         Path dir = backupDir(siteId);
         Files.createDirectories(dir);
         String name = "backup-" + STAMP.format(Instant.now()) + ".zip";
         Path file = dir.resolve(name);
-        try (OutputStream out = Files.newOutputStream(file)) {
-            backup(siteId, out);
+        ReentrantLock lock = lockFor(siteId);
+        lock.lock(); // so an unfinished file found here is a dead one, never another thread's
+        try {
+            clearUnfinished(dir);
+            Path unfinished = dir.resolve(name + UNFINISHED);
+            try {
+                try (OutputStream out = Files.newOutputStream(unfinished)) {
+                    backup(siteId, out);
+                }
+                move(unfinished, file);
+            } catch (IOException | RuntimeException failed) {
+                Files.deleteIfExists(unfinished);
+                throw failed;
+            }
+        } finally {
+            lock.unlock();
         }
         log.info("created backup '{}' for site '{}'", name, siteId);
         prune(siteId);
@@ -1221,14 +1465,46 @@ public class BackupService {
         if (offsiteDir == null) {
             return;
         }
+        ReentrantLock lock = lockFor(siteId); // one copy of a site at a time, so none removes another's unfinished file
+        lock.lock();
         try {
             Path dir = PathSafety.resolveWithin(offsiteDir, siteId); // siteId already validated safe
             Files.createDirectories(dir);
-            Files.copy(localFile, dir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+            try {
+                clearUnfinished(dir);
+            } catch (IOException kept) {
+                log.debug("unfinished off-host copies of site '{}' stay: {}", siteId, kept.toString());
+            }
+            copyWhole(localFile, dir.resolve(name));
             log.info("mirrored backup '{}' for site '{}' to off-host {}", name, siteId, dir);
             pruneOffsiteDir(dir, siteId);
         } catch (IOException | RuntimeException e) {
             log.warn("off-host backup mirror failed for site '{}' (local backup succeeded): {}", siteId, e.toString());
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Copies {@code from} so that {@code to} appears only when it is whole. A share may let files be created and never
+     * renamed or deleted, a usual guard against ransomware: there the copy goes straight to its name.
+     */
+    static void copyWhole(Path from, Path to) throws IOException {
+        Path unfinished = to.resolveSibling(to.getFileName() + UNFINISHED);
+        try {
+            Files.copy(from, unfinished, StandardCopyOption.REPLACE_EXISTING);
+            move(unfinished, to);
+        } catch (IOException | RuntimeException failed) {
+            boolean whole = Files.exists(unfinished) && Files.size(unfinished) == Files.size(from);
+            try {
+                Files.deleteIfExists(unfinished);
+            } catch (IOException stays) {
+                failed.addSuppressed(stays);
+            }
+            if (!whole) {
+                throw failed;
+            }
+            Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -1394,19 +1670,18 @@ public class BackupService {
     /** Archives every regular file under {@code root}, never following a symlink out of the tenant folder. */
     private void zipTree(ZipOutputStream zip, Path root, BackupPurpose purpose,
                          Map<String, PluginSiteData> declarations) throws IOException {
-        try (Stream<Path> walk = Files.walk(root)) { // Files.walk does not follow directory symlinks by default
-            for (Path file : walk.sorted().toList()) {
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                    continue; // skip directories, symlinks (even to regular files), and special files
-                }
-                String rel = root.relativize(file).toString().replace('\\', '/');
-                if (isTransient(rel)) {
-                    continue; // logs and usage stats are transient — they never travel in a content backup
-                }
-                if (!purpose.carriesSecrets() && (isWithheldFromTransfer(rel) || pendingWorkOmission(rel) != null
-                        || personalDataOmission(rel, declarations) != null || unreadableSettings(rel, file))) {
-                    continue;
-                }
+        for (Path file : files(root)) {
+            String rel = root.relativize(file).toString().replace('\\', '/');
+            if (isTransient(rel)) {
+                continue; // logs and usage stats are transient — they never travel in a content backup
+            }
+            if (!purpose.carriesSecrets() && (isWithheldFromTransfer(rel) || pendingWorkOmission(rel) != null
+                    || personalDataOmission(rel, declarations) != null || unreadableSettings(rel, file))) {
+                continue;
+            }
+            // Opened before the archive gets an entry for it: a page or picture deleted since the walk is simply not in
+            // the backup, instead of ending it with half an entry written.
+            try (InputStream content = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] sanitised = purpose.carriesSecrets() ? null : sanitiseForTransfer(rel, file);
                 ZipEntry entry = new ZipEntry(SITE_PREFIX + rel);
                 // Carry the file's modification time in the archive. A page's <lastmod> in the sitemap derives
@@ -1419,12 +1694,57 @@ public class BackupService {
                 if (sanitised != null) {
                     zip.write(sanitised);
                 } else {
-                    Files.copy(file, zip);
+                    content.transferTo(zip);
                 }
                 zip.closeEntry();
+            } catch (NoSuchFileException gone) {
+                log.debug("'{}' was deleted while its site was backed up", rel);
             }
         }
     }
+
+    /**
+     * The regular files under {@code root}, sorted: no directory, no symlink (even to a regular file) and nothing
+     * followed out of the tenant folder. The site keeps working while it is read, so a file or folder that goes away
+     * meanwhile is passed over; any other failure still fails the backup. Scratch pages and the temporary files of a
+     * save in progress ({@link #isScratch}) are no part of the site.
+     */
+    private static List<Path> files(Path root) throws IOException {
+        List<Path> found = new ArrayList<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                if (attributes.isRegularFile() && !isScratch(root.relativize(file).toString().replace('\\', '/'))) {
+                    found.add(file);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                if (failure instanceof NoSuchFileException && !file.equals(root)) {
+                    return FileVisitResult.CONTINUE;
+                }
+                throw failure;
+            }
+
+            @Override
+            public FileVisitResult postVisitDirectory(Path dir, IOException failure) throws IOException {
+                return failure == null ? FileVisitResult.CONTINUE : visitFileFailed(dir, failure);
+            }
+        });
+        found.sort(null);
+        return found;
+    }
+
+    /** A page rendered for a preview or a check and then deleted, or a file being saved ({@code AtomicFiles}). */
+    private static boolean isScratch(String rel) {
+        return rel.startsWith("templates/" + PageAuthoringValidator.SCRATCH_SLUG_PREFIX)
+                || BEING_SAVED.matcher(rel.substring(rel.lastIndexOf('/') + 1)).matches();
+    }
+
+    /** {@code .<file name>.<number>.tmp}, as {@code AtomicFiles} names a file before the rename that saves it. */
+    private static final Pattern BEING_SAVED = Pattern.compile("\\..+\\.\\d+\\.tmp");
 
     /** Transient per-site data (access/audit logs, bandwidth stats) excluded from the content backup. */
     private static boolean isTransient(String rel) {
@@ -1789,21 +2109,17 @@ public class BackupService {
             return List.of();
         }
         java.util.TreeSet<String> omitted = new java.util.TreeSet<>();
-        try (Stream<Path> walk = Files.walk(siteDir)) {
-            for (Path file : walk.toList()) {
-                if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                    String rel = siteDir.relativize(file).toString().replace('\\', '/');
-                    String label = pendingWorkOmission(rel);
-                    if (label == null) {
-                        label = personalDataOmission(rel, declarations);
-                    }
-                    if (label == null && unreadableSettings(rel, file)) {
-                        label = rel;
-                    }
-                    if (label != null) {
-                        omitted.add(label);
-                    }
-                }
+        for (Path file : files(siteDir)) {
+            String rel = siteDir.relativize(file).toString().replace('\\', '/');
+            String label = pendingWorkOmission(rel);
+            if (label == null) {
+                label = personalDataOmission(rel, declarations);
+            }
+            if (label == null && unreadableSettings(rel, file)) {
+                label = rel;
+            }
+            if (label != null) {
+                omitted.add(label);
             }
         }
         return List.copyOf(omitted);
@@ -1926,6 +2242,7 @@ public class BackupService {
         if (record.containsKey("baseUrl")) {
             record.put("baseUrl", "https://" + placeholder);
         }
+        record.remove("consoleUrl"); // the new home gives the console an address of its own, or none
         return writeYaml(record);
     }
 

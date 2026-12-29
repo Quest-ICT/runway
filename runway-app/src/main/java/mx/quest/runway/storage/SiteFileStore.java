@@ -2,8 +2,14 @@ package mx.quest.runway.storage;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,7 +53,7 @@ import org.springframework.stereotype.Component;
  * <h2>Size</h2>
  * Each write carries the caller's own {@code maxBytes} ceiling (icons are tiny, documents large), checked
  * as a defence-in-depth net — callers that receive an upload should still reject an over-size file up front
- * from its declared length rather than buffering it only to have this throw.
+ * from its declared length, and hand it over as an {@link IncomingFile}, which is copied rather than buffered.
  */
 @Component
 public final class SiteFileStore {
@@ -72,6 +78,30 @@ public final class SiteFileStore {
                     "file is " + bytes.length + " bytes, over the " + maxBytes + "-byte limit");
         }
         AtomicFiles.write(resolve(siteId, relPath), bytes);
+    }
+
+    /**
+     * Atomically writes {@code file} to {@code sites/<id>/<relPath>}, creating parent folders as needed, without holding
+     * it in memory. Nothing is read when it is refused.
+     *
+     * @throws IllegalArgumentException if {@code siteId}/{@code relPath} is unsafe, or the file is over {@code maxBytes}
+     * @throws IOException              if the write fails, or the file is not of the size it was announced with
+     */
+    public void write(String siteId, String relPath, IncomingFile file, long maxBytes) throws IOException {
+        if (file.size() > maxBytes) {
+            throw new IllegalArgumentException(
+                    "file is " + file.size() + " bytes, over the " + maxBytes + "-byte limit");
+        }
+        AtomicFiles.write(resolve(siteId, relPath), file::copyTo);
+    }
+
+    /**
+     * The check every write makes of its path, for a caller that must know the answer before it writes.
+     *
+     * @throws IllegalArgumentException if {@code siteId}/{@code relPath} is unsafe, or goes through a symbolic link
+     */
+    public void requireWritable(String siteId, String relPath) {
+        resolve(siteId, relPath);
     }
 
     /** Atomically writes {@code text} (UTF-8) to {@code sites/<id>/<relPath>}. */
@@ -145,19 +175,60 @@ public final class SiteFileStore {
 
     /**
      * Lists the regular files under {@code sites/<id>/<subtree>}, as paths relative to that subtree, sorted.
-     * Symbolic links and directories are omitted. An absent or non-directory subtree (or an unsafe one)
-     * yields an empty list rather than an error.
+     * Symbolic links and directories are omitted, and so are files still being written
+     * ({@link AtomicFiles#isTemporary}). A file that goes away while the folders are read is left out: others write
+     * and delete here at the same time. An absent or non-directory subtree (or an unsafe one) yields an empty list
+     * rather than an error.
+     *
+     * @throws IOException if a folder cannot be read
      */
     public List<String> list(String siteId, String subtree) throws IOException {
         Path root = resolveQuietly(siteId, subtree);
         if (root == null || !Files.isDirectory(root)) {
             return List.of();
         }
-        try (Stream<Path> walk = Files.walk(root)) {
-            return walk.filter(SiteFileStore::isServableFile)
-                    .map(path -> root.relativize(path).toString())
-                    .sorted()
-                    .toList();
+        // Not Files.walk: it fails as a whole when one entry disappears between being read and being looked at.
+        List<String> found = new ArrayList<>();
+        Files.walkFileTree(root, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                if (attributes.isRegularFile() && !AtomicFiles.isTemporary(file.getFileName().toString())) {
+                    found.add(root.relativize(file).toString());
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException failure) throws IOException {
+                if (failure instanceof NoSuchFileException) {
+                    return FileVisitResult.CONTINUE;
+                }
+                throw failure;
+            }
+        });
+        found.sort(null);
+        return found;
+    }
+
+    /**
+     * The one file or folder at {@code sites/<id>/<relPath>}, as {@link #listDirectory} would list it; empty when the
+     * path is unsafe, absent, or a symbolic link.
+     */
+    public Optional<Entry> entry(String siteId, String relPath) {
+        Path path = resolveQuietly(siteId, relPath);
+        if (path == null) {
+            return Optional.empty();
+        }
+        try {
+            BasicFileAttributes attributes = Files.readAttributes(path, BasicFileAttributes.class,
+                    LinkOption.NOFOLLOW_LINKS);
+            if (!attributes.isDirectory() && !attributes.isRegularFile()) {
+                return Optional.empty();
+            }
+            return Optional.of(new Entry(path.getFileName().toString(), attributes.isDirectory(),
+                    attributes.isDirectory() ? 0 : attributes.size(), attributes.lastModifiedTime().toMillis()));
+        } catch (IOException gone) {
+            return Optional.empty();
         }
     }
 
@@ -182,7 +253,7 @@ public final class SiteFileStore {
         if (dir == null || !Files.isDirectory(dir) || Files.isSymbolicLink(dir)) {
             return List.of();
         }
-        List<Entry> out = new java.util.ArrayList<>();
+        List<Entry> out = new ArrayList<>();
         try (Stream<Path> children = Files.list(dir)) {
             for (Path child : children.toList()) {
                 if (Files.isSymbolicLink(child)) {
@@ -271,7 +342,7 @@ public final class SiteFileStore {
                 throw new IllegalArgumentException("path goes through a symbolic link inside the site folder: "
                         + base.relativize(current));
             }
-            if (!Files.exists(current, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (!Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
                 return; // nothing below this exists yet, so nothing below it can be a link
             }
         }

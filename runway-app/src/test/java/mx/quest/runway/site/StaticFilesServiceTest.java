@@ -1,6 +1,5 @@
 package mx.quest.runway.site;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -10,6 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import mx.quest.runway.storage.IncomingFile;
+import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.SiteFileStore;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
@@ -36,16 +37,16 @@ class StaticFilesServiceTest {
                 new mx.quest.runway.platform.PlatformSettingsStore(layout, new mx.quest.runway.storage.YamlStore()), layout, 0));
     }
 
-    private static byte[] bytes(String text) {
-        return text.getBytes(StandardCharsets.UTF_8);
+    private static IncomingFile bytes(String text) {
+        return IncomingFile.of(text.getBytes(StandardCharsets.UTF_8));
     }
 
     @Test
     void uploadsIntoFoldersWithSafeNamesAndListsFoldersFirst() throws Exception {
         service.createFolder("acme", "", "css");
-        assertEquals("My_Site.css", service.upload("acme", "css", "My Site.css", bytes("a{}"), false));
+        assertEquals("css/My_Site.css", service.upload("acme", "css", "My Site.css", bytes("a{}"), false));
         service.upload("acme", "", "logo.svg", bytes("<svg/>"), false);
-        assertArrayEquals(bytes("a{}"), Files.readAllBytes(staticDir.resolve("css/My_Site.css")));
+        assertEquals("a{}", Files.readString(staticDir.resolve("css/My_Site.css")));
         List<String> names = service.list("acme", "").stream().map(e -> e.name()).toList();
         assertEquals(List.of("css", "logo.svg"), names, "folders first, then files");
     }
@@ -57,7 +58,7 @@ class StaticFilesServiceTest {
                 () -> service.upload("acme", "", "app.js", bytes("v2"), false));
         assertEquals("exists", refused.code());
         service.upload("acme", "", "app.js", bytes("v2"), true);
-        assertArrayEquals(bytes("v2"), Files.readAllBytes(staticDir.resolve("app.js")));
+        assertEquals("v2", Files.readString(staticDir.resolve("app.js")));
     }
 
     @Test
@@ -66,7 +67,9 @@ class StaticFilesServiceTest {
             assertThrows(StaticFilesService.Refused.class,
                     () -> service.upload("acme", "", name, bytes("x"), false), name);
         }
-        byte[] big = new byte[(int) StaticFilesService.DEFAULT_MAX_FILE_BYTES + 1];
+        IncomingFile big = IncomingFile.of(StaticFilesService.DEFAULT_MAX_FILE_BYTES + 1, () -> {
+            throw new AssertionError("a refused file is not read");
+        });
         assertEquals("tooLarge", assertThrows(StaticFilesService.Refused.class,
                 () -> service.upload("acme", "", "big.png", big, false)).code());
     }
@@ -124,7 +127,7 @@ class StaticFilesServiceTest {
 
         assertTrue(service.folderExists("acme", longFolder));
         assertEquals(List.of("señal.svg"), service.list("acme", longFolder).stream().map(e -> e.name()).toList());
-        assertEquals("ok.css", service.upload("acme", longFolder, "ok.css", bytes("b{}"), false),
+        assertEquals(longFolder + "/ok.css", service.upload("acme", longFolder, "ok.css", bytes("b{}"), false),
                 "an existing folder of any name takes uploads");
         assertTrue(service.delete("acme", longFolder + "/señal.svg"));
         assertTrue(service.delete("acme", longFolder + "/ok.css"));
@@ -235,5 +238,85 @@ class StaticFilesServiceTest {
         String full = path + "/last";
         assertEquals("tooDeep", assertThrows(StaticFilesService.Refused.class,
                 () -> service.createFolder("acme", full, "more")).code());
+    }
+
+    /** What a caller is told is the path that was used, not the one it sent. */
+    @Test
+    void spacesAroundANewFoldersNameAreDroppedAndTheAnswerSaysSo() throws Exception {
+        assertEquals("css/site.css", service.checkUpload("acme", " css", "site.css", 3, false));
+        assertEquals("css/site.css", service.upload("acme", "css ", "site.css", bytes("a{}"), false));
+        assertEquals("top.css", service.upload("acme", " ", "top.css", bytes("a{}"), false));
+        assertEquals(new StaticFilesService.Folder("css/img", true), service.createFolder("acme", " css ", "img"));
+        assertEquals(new StaticFilesService.Folder("css/img", false), service.createFolder("acme", "css", "img"));
+        assertTrue(Files.exists(staticDir.resolve("css/site.css")));
+
+        Files.createDirectories(staticDir.resolve("css "));
+        assertEquals("css /site.css", service.upload("acme", "css ", "site.css", bytes("b{}"), false),
+                "a folder that really has the space is the one named");
+    }
+
+    @Test
+    void anUploadCreatesNoFolderDeeperThanTheScreenDoes() throws Exception {
+        String eight = "a/b/c/d/e/f/g/h";
+        assertEquals("tooDeep", assertThrows(StaticFilesService.Refused.class,
+                () -> service.checkUpload("acme", eight + "/i", "x.css", 1, false)).code());
+        assertEquals("tooDeep", assertThrows(StaticFilesService.Refused.class,
+                () -> service.upload("acme", eight + "/i", "x.css", bytes("x"), false)).code());
+        assertFalse(Files.exists(staticDir.resolve("a")));
+        service.upload("acme", eight, "x.css", bytes("x"), false);
+        Files.createDirectories(staticDir.resolve(eight + "/i"));
+        service.upload("acme", eight + "/i", "x.css", bytes("x"), false); // a folder that exists takes files
+    }
+
+    @Test
+    void theLongestNameIsStoredAndALongerOneIsRefusedInADryRunToo() throws Exception {
+        String longest = "a".repeat(PathSafety.MAX_NAME_LENGTH - 4) + ".css";
+        assertEquals(longest, service.upload("acme", "", longest, bytes("x"), false));
+        assertEquals("badName", assertThrows(StaticFilesService.Refused.class,
+                () -> service.checkUpload("acme", "", "a" + longest, 1, false)).code());
+    }
+
+    @Test
+    void aFileThatIsNotOfTheSizeItWasCheckedWithLeavesTheOldOne() throws Exception {
+        service.upload("acme", "", "app.js", bytes("old"), false);
+        for (long size : new long[] {2, 9}) {
+            assertThrows(java.io.IOException.class, () -> service.upload("acme", "", "app.js", IncomingFile.of(size,
+                    () -> new java.io.ByteArrayInputStream("fresh".getBytes(StandardCharsets.UTF_8))), true));
+        }
+        assertEquals("old", Files.readString(staticDir.resolve("app.js")));
+        assertEquals(1, service.list("acme", "").size(), "nothing is left of what was not stored");
+    }
+
+    /** Both uploads find the name free; the second must see the first one's file before it writes. */
+    @Test
+    void twoUploadsOfOneNameAtOnceDoNotOverwriteEachOther() throws Exception {
+        java.util.concurrent.CountDownLatch reading = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+        IncomingFile slow = IncomingFile.of(5, () -> {
+            reading.countDown();
+            try {
+                go.await();
+            } catch (InterruptedException e) {
+                throw new java.io.IOException(e);
+            }
+            return new java.io.ByteArrayInputStream("first".getBytes(StandardCharsets.UTF_8));
+        });
+        java.util.concurrent.FutureTask<String> first = new java.util.concurrent.FutureTask<>(
+                () -> service.upload("acme", "", "logo.svg", slow, false));
+        java.util.concurrent.FutureTask<String> second = new java.util.concurrent.FutureTask<>(
+                () -> service.upload("acme", "", "logo.svg", bytes("second"), false));
+        Thread one = new Thread(first);
+        one.start();
+        reading.await();
+        Thread two = new Thread(second);
+        two.start();
+        while (two.getState() != Thread.State.BLOCKED && two.getState() != Thread.State.TERMINATED) {
+            Thread.onSpinWait();
+        }
+        go.countDown();
+        assertEquals("logo.svg", first.get());
+        Throwable refused = assertThrows(java.util.concurrent.ExecutionException.class, second::get).getCause();
+        assertEquals("exists", ((StaticFilesService.Refused) refused).code());
+        assertEquals("first", Files.readString(staticDir.resolve("logo.svg")));
     }
 }

@@ -13,15 +13,14 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
 
 ## Platform
 
-- **The admin API covers part of the console in `1.5.0`.** Programs can manage the server's state and restart, the
-  platform settings, server settings, embed hosts, log levels, sites, site superadmins, site templates, backups,
-  platform users, roles and permissions, plugins and their settings, and each site's users, roles, permissions,
-  plugin settings, widget instances and search-engines setting; read the activity log and bandwidth; and, while the
-  protection module runs, manage protection for the platform and for each site. Page and site-asset work (pages,
-  fragments, review, files, documents, icons, SEO, messages, site settings, maintenance, logs, insights, among
-  others) is planned for `1.6.0`; plugins' own actions (blog, database, search, contact) for a later release with a
-  new plugin interface. Until then those actions need a person in the console. `docs/api/console-coverage.yml` lists
-  every kernel console route and where it stands.
+- **The admin API does not reach plugins' own actions.** Since `1.6.0` it covers every action of the kernel's console,
+  the platform's and each site's, except those kept for people on purpose (marked `human` in
+  `docs/api/console-coverage.yml`: issuing API tokens, a person's own account, and the like); the protection module
+  brings its own calls. What the other plugins do on their own screens (blog, database, search, contact) needs a person
+  in the console until a later release with a new plugin interface; their settings are covered.
+- **The admin API stores binary files one at a time.** An image or a document takes four calls (open an upload, send it,
+  complete it, store it) and there is no call for several files, so with the shipped rate limit the first sync of a
+  large site takes hours. Administration §17, *Rate limits*, has the figures and what to do.
 - **Admin API housekeeping is per call, not per token.** Upload sessions are capped in size per kind, and a session
   opens only when the disk has room for it, but there is no total quota per token: several large uploads opened at
   once can each pass that check. Unused uploads are removed after 24 hours (at the next upload, or at start-up).
@@ -41,8 +40,9 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
   saves at the very moment the restored files are put in place can land in the restored site as it was before. The moment
   is the swap at the end, not the time the backup takes to unpack. Restore when nobody is editing the site, and check
   **Users** after a restore meant to change who can sign in.
-- **Clustering is single-writer.** Multi-node works and is opt-in (`runway.cluster.enabled=true`): HTTP
-  sessions live in a Hazelcast `IMap` and cache-invalidation events are relayed over a Hazelcast topic, so
+- **Clustering is single-writer.** Multi-node works and is opt-in (`runway.cluster.enabled=true`), on one data folder
+  that every node mounts (Administration §2): HTTP sessions live in a Hazelcast `IMap` and cache-invalidation events
+  are relayed over a Hazelcast topic, so
   instances behind a load balancer share sessions and evict in step. The default is **off** (no Hazelcast
   member, the container's own `HttpSession`). Not built (**after 1.0**): **read-only edge/replica nodes**
   and a **distributed write lock**. The filesystem/YAML stores serialize writes per site within one JVM only,
@@ -56,9 +56,6 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
   cache of the node that answered the request. On a cluster, a site **reload** evicts that site's templates
   on every node (its change event is relayed); a cluster-wide clear-all needs a relay message type that does
   not exist yet (**after 1.0**).
-- **Each node needs the same public-page nonce key.** `external/csp-nonce.key` is created per node; copy it
-  to every node so a `304` from one node matches a page cached from another (Administration §8.4). With
-  different keys each node has its own ETags: correct, just fewer `304`s.
 - **Linux-only installer.** The self-extracting `.bin` targets Linux with systemd. A Windows installer is
   **after 1.0**.
 - **Backups go to folders, not to object storage.** Per-site backups, retention, the opt-in schedule and the
@@ -77,7 +74,8 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
   from any host. Template escaping is the defence against injection itself. What the nonce closes is the
   host-allowlist bypass for parser-inserted scripts, and it blocks scripts written at runtime
   (`document.write`).
-- **Some responses keep the host-allowlist policy.** Responses without a page version (error pages, plugin
+- **Some responses keep the host-allowlist policy.** The pages of a site with the strict policy always do, with that
+  site's own list. Responses without a page version (error pages, plugin
   endpoints, the maintenance page), a page larger than the 8 MiB rewrite buffer, and a page whose markup
   already contains its own nonce (copied in through an input the page version does not fold — e.g. into an
   `<iframe srcdoc>`) or a foreign preload hint the edge cannot remove (below) carry `'self'` plus the host
@@ -108,15 +106,24 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
   too (measured in Chrome 155). Injected markup can therefore make a visitor's browser open a connection to (never
   run code from) a host of its choosing; this is unchanged by the public nonce, and template escaping is the
   defence.
-- **A site's own scripts can act as that site's signed-in console users.** A site's public pages and its console
-  (`/__admin`) share one origin, and CSP cannot separate two documents on one origin: a script on a public page can
-  call the console with the session of a site user signed in in the same browser. And whoever can put a `.js` file
+- **A site's own scripts can act as that site's signed-in console users, unless its console has an address of its
+  own.** By default a site's public pages and its console (`/__admin`) share one origin, and CSP cannot separate two
+  documents on one origin: a script on a public page can call the console with the session of a site user signed in in
+  the same browser. Since `1.6.0` the operator can give the site's console a host name of its own, which separates them
+  (Administration §10, *A separate address for the site's console*); it is off until set, because the name needs DNS and
+  a certificate. And whoever can put a `.js` file
   on a site (*Configure site*, or template editing) can run any script on its public pages, because under
   `'strict-dynamic'` a same-origin script may load others from any host. The operator console is kept off site host
-  names for this reason (Administration §8.6); separating a site's console onto a host name of its own is a design
-  for after 1.0.
+  names for this reason (Administration §8.6). Since 1.6.0 the operator can give a site's console a host name of its own,
+  which separates the two (Administration §10).
+- **A script on a public page can keep a manager out of a console under the same domain.** With the site on
+  `www.example.com` and its console on `admin.example.com`, the script can set cookies for `example.com`, and the browser
+  sends them to the console: a second session cookie, or too many of them, and the console answers with an error or forgets
+  the sign-in. It gains no access. A console name under another registered domain is out of its reach (Administration
+  §10).
 - **A site's strict security policy and a captcha on a public form exclude each other.** The strict policy allows no
-  third-party script, and the captcha is one. The sign-in page is not affected.
+  third-party script except from the script hosts the operator assigned to the site, and it does not include the
+  captcha's hosts (Administration §8.4). The sign-in page is not affected.
 - **CSP is report-only out of the box.** `runway.csp.mode: enforce` is the operator's switch after reviewing
   the violation log (Administration §8.4).
 

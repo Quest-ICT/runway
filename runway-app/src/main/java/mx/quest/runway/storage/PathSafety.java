@@ -33,6 +33,21 @@ public final class PathSafety {
      */
     private static final Pattern SAFE_ID = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*");
 
+    /**
+     * The longest name given to something new that is stored as a file of its own: a page, a fragment, an uploaded file
+     * or document. A file system takes 255 bytes, and a file is written first under a longer, temporary name
+     * ({@link AtomicFiles}), after the longest ending the kernel adds ({@code .meta.yml}); what is left always fits.
+     */
+    public static final int MAX_NAME_LENGTH = 220;
+
+    /**
+     * Whether {@code id} can name something new: {@linkplain #isSafeId safe}, and at most {@link #MAX_NAME_LENGTH}
+     * characters. Reads keep to {@link #isSafeId}, so whatever is stored already can be reached.
+     */
+    public static boolean isStorableId(String id) {
+        return isSafeId(id) && id.length() <= MAX_NAME_LENGTH;
+    }
+
     /** Whether {@code id} is a safe identifier (non-null, not {@code .}/{@code ..}, matches the grammar). */
     public static boolean isSafeId(String id) {
         return id != null && !id.equals(".") && !id.equals("..") && SAFE_ID.matcher(id).matches();

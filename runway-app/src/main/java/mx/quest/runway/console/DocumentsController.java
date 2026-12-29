@@ -1,10 +1,16 @@
 package mx.quest.runway.console;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import mx.quest.runway.document.DocumentService;
-import mx.quest.runway.document.DocumentService.DocumentEntry;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.content.DocumentOperations;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.site.SiteViews;
+import mx.quest.runway.storage.IncomingFile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -12,6 +18,7 @@ import org.springframework.context.MessageSource;
 import org.springframework.context.i18n.LocaleContextHolder;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -20,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.support.RedirectAttributes;
+import org.springframework.web.util.UriUtils;
 
 /**
  * The tenant console's documents screen ({@code /__admin/documents}): a site manager uploads, lists, deletes,
@@ -34,22 +42,31 @@ public class DocumentsController {
 
     private final SiteResolver siteResolver;
     private final DocumentService documents;
+    private final DocumentOperations operations;
     private final MessageSource messages;
 
-    public DocumentsController(SiteResolver siteResolver, DocumentService documents,
+    public DocumentsController(SiteResolver siteResolver, DocumentService documents, DocumentOperations operations,
                                @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.siteResolver = siteResolver;
         this.documents = documents;
+        this.operations = operations;
         this.messages = messages;
+    }
+
+    /** One row of the list. The link names the site's public address: visitors get documents there, not here. */
+    public record Row(String path, String displaySize, long sizeBytes, boolean disabled, String publicUrl) {
     }
 
     @GetMapping("/__admin/documents")
     @PreAuthorize("@authz.may('MANAGE_DOCUMENTS')")
     public String list(Model model) {
         String siteId = currentSiteId();
-        List<DocumentEntry> docs;
+        String origin = siteResolver.current().map(SiteViews::publicPrefix).orElse("");
+        List<Row> docs;
         try {
-            docs = documents.list(siteId);
+            docs = documents.list(siteId).stream().map(d -> new Row(d.path(), d.displaySize(), d.sizeBytes(),
+                    d.disabled(), origin + "/static/doc/" + UriUtils.encodePath(d.path(), StandardCharsets.UTF_8)))
+                    .toList();
         } catch (IOException e) {
             log.warn("could not list documents for {}", siteId, e);
             docs = List.of();
@@ -64,24 +81,21 @@ public class DocumentsController {
 
     @PostMapping("/__admin/documents/upload")
     @PreAuthorize("@authz.may('MANAGE_DOCUMENTS')")
-    public String upload(@RequestParam("file") MultipartFile file, RedirectAttributes redirect) {
+    public String upload(@RequestParam("file") MultipartFile file, Authentication authentication,
+                         RedirectAttributes redirect) {
         if (file == null || file.isEmpty()) {
             redirect.addFlashAttribute("error", message("op.documents.noFile", "Choose a file."));
             return "redirect:/__admin/documents";
         }
-        if (file.getSize() > documents.maxDocBytes()) {
-            redirect.addFlashAttribute("error", message("op.documents.tooLarge", "The document is too large."));
-            return "redirect:/__admin/documents";
-        }
         try {
-            documents.add(currentSiteId(), file.getOriginalFilename(), file.getBytes());
+            String siteId = currentSiteId();
+            // The screen has always replaced a document of the same name.
+            operations.upload(ConsoleCallers.person(authentication, siteId), siteId, file.getOriginalFilename(),
+                    IncomingFile.of(file.getSize(), file::getInputStream), true, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.documents.uploaded", "Document uploaded."));
-        } catch (mx.quest.runway.site.SiteStorageCeilings.OverCeiling over) {
-            redirect.addFlashAttribute("error", message("op.documents.overCeiling",
-                    "Not uploaded: the site's files would go over their storage limit."));
-        } catch (IllegalArgumentException e) {
-            redirect.addFlashAttribute("error", message("op.documents.badName", "That file name cannot be used."));
-        } catch (IOException e) {
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (UncheckedIOException e) {
             redirect.addFlashAttribute("error", message("op.documents.failed", "Could not save the document."));
         }
         return "redirect:/__admin/documents";
@@ -89,11 +103,14 @@ public class DocumentsController {
 
     @PostMapping("/__admin/documents/delete")
     @PreAuthorize("@authz.may('MANAGE_DOCUMENTS')")
-    public String delete(@RequestParam String path, RedirectAttributes redirect) {
+    public String delete(@RequestParam String path, Authentication authentication, RedirectAttributes redirect) {
         try {
-            documents.delete(currentSiteId(), path);
+            String siteId = currentSiteId();
+            operations.delete(ConsoleCallers.person(authentication, siteId), siteId, path, Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.documents.deleted", "Document deleted."));
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (UncheckedIOException e) {
             redirect.addFlashAttribute("error", message("op.documents.failed", "Could not delete the document."));
         }
         return "redirect:/__admin/documents";
@@ -102,13 +119,16 @@ public class DocumentsController {
     @PostMapping("/__admin/documents/toggle")
     @PreAuthorize("@authz.may('MANAGE_DOCUMENTS')")
     public String toggle(@RequestParam String path, @RequestParam(defaultValue = "false") boolean disable,
-                         RedirectAttributes redirect) {
+                         Authentication authentication, RedirectAttributes redirect) {
         try {
-            documents.setDisabled(currentSiteId(), path, disable);
+            String siteId = currentSiteId();
+            operations.setDisabled(ConsoleCallers.person(authentication, siteId), siteId, path, disable, Mode.APPLY);
             redirect.addFlashAttribute("flash", disable
                     ? message("op.documents.disabledMsg", "Document disabled.")
                     : message("op.documents.enabledMsg", "Document enabled."));
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (UncheckedIOException e) {
             redirect.addFlashAttribute("error", message("op.documents.failed", "Could not update the document."));
         }
         return "redirect:/__admin/documents";

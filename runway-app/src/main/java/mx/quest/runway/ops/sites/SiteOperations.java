@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.bandwidth.BandwidthService;
 import mx.quest.runway.bandwidth.SiteBandwidthQuotas;
@@ -23,6 +24,7 @@ import mx.quest.runway.ops.OperationException;
 import mx.quest.runway.ops.OperationException.Kind;
 import mx.quest.runway.ops.OperationGuard;
 import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.platform.ScriptHostOperations;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.TenantProvisioning;
@@ -31,8 +33,10 @@ import mx.quest.runway.site.SearchEngines;
 import mx.quest.runway.site.SeedTemplateStore;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteBaseUrl;
+import mx.quest.runway.site.SiteConsoleUrl;
 import mx.quest.runway.site.SiteHosts;
 import mx.quest.runway.site.SiteLifecycleService;
+import mx.quest.runway.site.SiteScriptHosts;
 import mx.quest.runway.site.SiteStorageCeilings;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.SiteLoginProtectionControl;
@@ -71,11 +75,15 @@ public class SiteOperations {
     private final SiteStorageCeilings ceilings;
     private final AppActivityLog activity;
 
+    private final SiteScriptHosts scriptRules;
+
     public SiteOperations(OperationGuard guard, SiteStore sites, SiteLifecycleService lifecycle,
                           TenantProvisioning provisioning, TenantMasterStore masters, PasswordEncoder passwords,
                           PlatformSettingsStore platform, SeedTemplateStore templates,
                           SiteLoginProtectionControl protection, DemoSiteInstaller demos, SiteBandwidthQuotas quotas,
-                          BandwidthService bandwidth, SiteStorageCeilings ceilings, AppActivityLog activity) {
+                          BandwidthService bandwidth, SiteStorageCeilings ceilings, AppActivityLog activity,
+                          SiteScriptHosts scriptRules) {
+        this.scriptRules = scriptRules;
         this.guard = guard;
         this.sites = sites;
         this.lifecycle = lifecycle;
@@ -128,7 +136,7 @@ public class SiteOperations {
         if (!mode.applies()) {
             return new SiteView(id, config.name(), hosts, null, config.defaultLocale().toLanguageTag(),
                     config.locales().stream().map(Locale::toLanguageTag).toList(), "ACTIVE", false, List.of(username),
-                    false, null, null, false, SearchEngines.VISIBLE.key());
+                    false, null, null, false, SearchEngines.VISIBLE.key(), null);
         }
         try {
             lifecycle.create(id, config.name(), hosts, config.defaultLocale(), config.locales(), template);
@@ -297,6 +305,17 @@ public class SiteOperations {
      * reset tokens of the site's superadmins and users.
      */
     public SiteView setHosts(Caller caller, String siteId, List<String> hosts, Patch<String> baseUrl, Mode mode) {
+        return setHosts(caller, siteId, hosts, baseUrl, Patch.keep(), mode);
+    }
+
+    /**
+     * {@link #setHosts(Caller, String, List, Patch, Mode)}, and when {@code consoleUrl} is set, the address the site's
+     * own console answers on, apart from its public hosts (blank or {@code null}: on the public hosts). The reset links
+     * go there, so changing it needs {@code MANAGE_TENANCIES} too. An address on one of the site's own public hosts is
+     * refused ({@code site.invalid-console-url}); one another site has, like a host ({@code site.host-taken}).
+     */
+    public SiteView setHosts(Caller caller, String siteId, List<String> hosts, Patch<String> baseUrl,
+                             Patch<String> consoleUrl, Mode mode) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.MANAGE_SITE_HOSTS);
         Site site = existing(siteId);
@@ -313,23 +332,67 @@ public class SiteOperations {
                         Map.of());
             }
         }
-        BiConsumer<Site, Site> originCheck = (before, after) -> LinkOrigin.require(guard, caller, before, after, false);
+        String console = null;
+        if (consoleUrl.set()) {
+            try {
+                console = SiteConsoleUrl.normalize(consoleUrl.value());
+            } catch (IllegalArgumentException invalid) {
+                throw invalidConsoleUrl(invalid).withConsoleMessage("op.sites.console.invalid");
+            }
+        }
+        String newBase = base;
+        String newConsole = console;
+        UnaryOperator<Site> addresses = record -> {
+            Site based = baseUrl.set() ? record.withBaseUrl(newBase) : record;
+            return consoleUrl.set() ? based.withConsoleUrl(newConsole) : based;
+        };
+        Site would = addresses.apply(site.withHosts(normalized));
+        try {
+            SiteConsoleUrl.requireApart(would);
+        } catch (IllegalArgumentException shared) {
+            throw invalidConsoleUrl(shared).withConsoleMessage("op.sites.console.shared",
+                    SiteConsoleUrl.host(would).orElse(""));
+        }
+        requireRoomForScripts(would);
+        SiteConsoleUrl.host(would).ifPresent(host -> {
+            try {
+                requireFree(site.id(), List.of(host), "consoleUrl");
+            } catch (OperationException taken) {
+                throw taken.withConsoleMessage("op.sites.console.taken", host);
+            }
+        });
+        // Asked again with the record under the save's own hold: script hosts may have been assigned meanwhile.
+        BiConsumer<Site, Site> originCheck = (before, after) -> {
+            LinkOrigin.require(guard, caller, before, after, false);
+            requireRoomForScripts(after);
+        };
         if (!mode.applies()) {
-            Site would = baseUrl.set() ? site.withHosts(normalized).withBaseUrl(base) : site.withHosts(normalized);
             originCheck.accept(site, would);
             return view(would, platform.get().defaultSite().orElse(null));
         }
         try {
-            lifecycle.updateHosts(site.id(), normalized, baseUrl.set(), baseUrl.set() ? baseUrl.value() : null,
-                    originCheck);
+            lifecycle.updateRouting(site.id(), normalized, addresses, originCheck);
         } catch (IllegalArgumentException raced) {
             throw new OperationException(Kind.CONFLICT, "site.host-taken", raced.getMessage(), "hosts", Map.of());
         }
         SiteView updated = reread(site.id());
         activity.record(caller.auditActor(), "site.hosts-updated", caller.withAuditDetail(site.id() + " hosts="
                 + String.join(",", updated.hosts()) + " baseUrl=" + (updated.baseUrl() == null ? "-"
-                : updated.baseUrl())));
+                : updated.baseUrl()) + " consoleUrl=" + (updated.consoleUrl() == null ? "-" : updated.consoleUrl())));
         return updated;
+    }
+
+    /** Refuses addresses a site with script hosts may not have ({@link ScriptHostOperations#requireRoom}). */
+    private void requireRoomForScripts(Site after) {
+        if (scriptRules.assignedTo(after.id())) {
+            ScriptHostOperations.requirePublicHost(after);
+            ScriptHostOperations.requireRoom(scriptRules, after);
+        }
+    }
+
+    private static OperationException invalidConsoleUrl(IllegalArgumentException why) {
+        return new OperationException(Kind.INVALID, "site.invalid-console-url", why.getMessage(), "consoleUrl",
+                Map.of());
     }
 
     // ---- lifecycle -----------------------------------------------------------------------------------------
@@ -502,7 +565,7 @@ public class SiteOperations {
             return new SiteView(demo.id(), demo.name(), normalized, null, demo.defaultLocaleOrEnglish().toLanguageTag(),
                     demo.localeList().stream().map(Locale::toLanguageTag).toList(), "ACTIVE", false,
                     List.of(username), false, null, null, makeDefault || demo.defaultSite(),
-                    SearchEngines.VISIBLE.key());
+                    SearchEngines.VISIBLE.key(), null);
         }
         DemoSiteInstaller.Outcome outcome = demos.install(demo.id(), normalized, username, password, makeDefault);
         if (outcome == DemoSiteInstaller.Outcome.ALREADY_EXISTS) {
@@ -532,12 +595,14 @@ public class SiteOperations {
      * @param storageCeiling its storage ceiling, or {@code null} in a dry run
      * @param defaultSite   it is the default site
      * @param searchEngines {@code visible} or {@code hidden}
+     * @param consoleUrl    the address of its own console, or {@code null} when it answers on the public hosts
      */
     public record SiteView(
             @Schema(description = "The site id.") String id,
             @Schema(description = "Its display name.") String name,
             @Schema(description = "The hosts it answers on.") List<String> hosts,
-            @Schema(description = "The origin of its absolute links, or `null` when derived from the first host.")
+            @Schema(description = "The origin of its absolute links, or `null` when derived from the first host.",
+                    nullable = true)
                     String baseUrl,
             @Schema(description = "Its default language tag.") String defaultLocale,
             @Schema(description = "Its available language tags, the default first.") List<String> locales,
@@ -546,21 +611,24 @@ public class SiteOperations {
             @Schema(description = "Its manager switched maintenance mode on.") boolean maintenance,
             @Schema(description = "The usernames of its superadmins.") List<String> superadmins,
             @Schema(description = "Its login CAPTCHA is switched on.") boolean captcha,
-            @Schema(description = "Its monthly bandwidth cap, or `null` in a dry run.") Limit bandwidthQuota,
-            @Schema(description = "Its storage ceiling, or `null` in a dry run.") Limit storageCeiling,
+            @Schema(description = "Its monthly bandwidth cap, or `null` in a dry run.",
+                    nullable = true) Limit bandwidthQuota,
+            @Schema(description = "Its storage ceiling, or `null` in a dry run.", nullable = true) Limit storageCeiling,
             @Schema(description = "It is the default site.") boolean defaultSite,
             @Schema(description = "`visible` (search engines may index it) or `hidden` (every response asks them not "
                     + "to, robots.txt disallows everything, and the sitemap, llms.txt and IndexNow key answer 404).")
-                    String searchEngines) {
+                    String searchEngines,
+            @Schema(description = "The address its own console answers on, apart from its public hosts, or `null` when "
+                    + "the console is on the public hosts.", nullable = true) String consoleUrl) {
 
         static SiteView unreadable(String id) {
             return new SiteView(id, id, List.of(), null, "", List.of(), "UNREADABLE", false, List.of(), false, null, null,
-                    false, "");
+                    false, "", null);
         }
 
         SiteView withCaptcha(boolean on) {
             return new SiteView(id, name, hosts, baseUrl, defaultLocale, locales, status, maintenance, superadmins,
-                    on, bandwidthQuota, storageCeiling, defaultSite, searchEngines);
+                    on, bandwidthQuota, storageCeiling, defaultSite, searchEngines, consoleUrl);
         }
     }
 
@@ -592,7 +660,7 @@ public class SiteOperations {
                 site.locales().stream().map(Locale::toLanguageTag).toList(), site.status().name(),
                 site.maintenance(), admins, protection.captchaEnabled(site.id()),
                 new Limit(quota.bytes(), quota.source().name()), new Limit(ceiling.bytes(), ceiling.source().name()),
-                site.id().equals(defaultSite), site.searchEngines().key());
+                site.id().equals(defaultSite), site.searchEngines().key(), site.consoleUrl());
     }
 
     private void requireReader(Caller caller) {
@@ -655,13 +723,16 @@ public class SiteOperations {
         } catch (IllegalArgumentException invalid) {
             throw new OperationException(Kind.INVALID, "site.invalid-host", invalid.getMessage(), "hosts", Map.of());
         }
-        List<String> taken = SiteHosts.claimedElsewhere(sites, siteId, normalized);
+        requireFree(siteId, normalized, "hosts");
+        return normalized;
+    }
+
+    private void requireFree(String siteId, List<String> hosts, String field) {
+        List<String> taken = SiteHosts.claimedElsewhere(sites, siteId, hosts);
         if (!taken.isEmpty()) {
             throw new OperationException(Kind.CONFLICT, "site.host-taken", "Another site already answers on "
-                    + String.join(", ", taken) + ". A host belongs to one site only.", "hosts",
-                    Map.of("hosts", taken));
+                    + String.join(", ", taken) + ". A host belongs to one site only.", field, Map.of("hosts", taken));
         }
-        return normalized;
     }
 
     private String template(String templateId) {
@@ -681,6 +752,11 @@ public class SiteOperations {
         if (username.isEmpty()) {
             throw new OperationException(Kind.INVALID, "user.invalid-username", "The superadmin needs a username.",
                     "superadmin.username", Map.of());
+        }
+        if (User.reservedUsername(username)) {
+            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`: "
+                    + "the audit log writes API tokens that way.", "superadmin.username", Map.of())
+                    .withConsoleMessage("op.users.error.reservedName");
         }
         if (masters.findByUsername(username).isPresent()) {
             throw new OperationException(Kind.CONFLICT, "user.username-taken", "'" + username + "' is already a "

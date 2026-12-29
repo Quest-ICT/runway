@@ -1,6 +1,6 @@
 package mx.quest.runway.console;
 
-import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.time.LocalDate;
 import mx.quest.runway.log.AuditPage;
 import mx.quest.runway.log.LogKind;
@@ -8,6 +8,10 @@ import mx.quest.runway.log.LogProperties;
 import mx.quest.runway.log.SiteLogConfig;
 import mx.quest.runway.log.SiteLogConfigService;
 import mx.quest.runway.log.SiteLogService;
+import mx.quest.runway.ops.Mode;
+import mx.quest.runway.ops.OperationException;
+import mx.quest.runway.ops.Patch;
+import mx.quest.runway.ops.sites.SiteLogOperations;
 import mx.quest.runway.site.SiteResolver;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.context.MessageSource;
@@ -44,16 +48,18 @@ public class LogsController {
     private final SiteLogConfigService configs;
     private final LogProperties props;
     private final TenantAuthority tenantAuthority;
+    private final SiteLogOperations operations;
     private final MessageSource messages;
 
     public LogsController(SiteResolver siteResolver, SiteLogService logs, SiteLogConfigService configs,
-                          LogProperties props, TenantAuthority tenantAuthority,
+                          LogProperties props, TenantAuthority tenantAuthority, SiteLogOperations operations,
                           @Qualifier("operatorAwareMessageSource") MessageSource messages) {
         this.siteResolver = siteResolver;
         this.logs = logs;
         this.configs = configs;
         this.props = props;
         this.tenantAuthority = tenantAuthority;
+        this.operations = operations;
         this.messages = messages;
     }
 
@@ -106,18 +112,12 @@ public class LogsController {
         String siteId = currentSiteId();
         tenantAuthority.require(authentication, siteId);
         try {
-            int retention = Math.max(1, retentionDays);
-            if (retention > props.getMaxRetentionDays()) {
-                // A ceiling refuses, never clamps silently.
-                redirect.addFlashAttribute("error", message("op.logs.retention.aboveMax",
-                        "The platform keeps logs at most {0} days.", props.getMaxRetentionDays()));
-                return "redirect:/__admin/logs";
-            }
-            configs.save(siteId, new SiteLogConfig(anonymize, retention));
-            logs.audit(siteId, authentication.getName(), "logs.settings-changed",
-                    "anonymize=" + anonymize + " retentionDays=" + retention);
+            operations.editSettings(ConsoleCallers.person(authentication, siteId), siteId, Patch.of(anonymize),
+                    Patch.of(Math.max(1L, retentionDays)), Mode.APPLY);
             redirect.addFlashAttribute("flash", message("op.logs.saved", "Log settings saved."));
-        } catch (IOException e) {
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (UncheckedIOException e) {
             redirect.addFlashAttribute("error", message("op.logs.failed", "Could not save log settings."));
         }
         return "redirect:/__admin/logs";

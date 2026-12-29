@@ -110,7 +110,7 @@ public class EmbedHostOperations {
     public Removed remove(Caller caller, String id, Mode mode) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.CONFIGURE_PLATFORM);
-        boolean present = hosts.list().stream().anyMatch(host -> host.id().equals(id));
+        boolean present = hosts.has(id);
         boolean removed = mode.applies() ? hosts.remove(id) : present;
         if (!removed) {
             throw new OperationException(OperationException.Kind.NOT_FOUND, "embed-host.not-found",

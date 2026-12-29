@@ -477,7 +477,7 @@ public class PluginOperations {
             @Schema(description = "Whether this build was quarantined after breaking a start, also while the plugin "
                     + "is disabled (see retry).")
             boolean quarantined,
-            @Schema(description = "Why it was not loaded, or `null`.") String blockedReason,
+            @Schema(description = "Why it was not loaded, or `null`.", nullable = true) String blockedReason,
             @Schema(description = "The enabled plugins whose `requires:` names it: disabling or uninstalling it "
                     + "blocks them from the next restart.") List<String> requiredBy,
             @Schema(description = "Whether it declares app-level settings.") boolean hasSettings,

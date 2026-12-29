@@ -4,6 +4,7 @@ import mx.quest.runway.authz.Permissions;
 import mx.quest.runway.authz.RequestAuthorizers;
 import mx.quest.runway.metrics.PrometheusScrapeAuthFilter;
 import mx.quest.runway.web.AppRealmPaths;
+import mx.quest.runway.web.ConsoleHostFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.annotation.Order;
@@ -72,8 +73,11 @@ public class AppSecurityConfig {
         provider.setPasswordEncoder(passwordEncoder);
         AccountStatusChecks.verifyPasswordFirst(provider); // a suspended account costs a hash like any other
 
-        HttpSessionSecurityContextRepository contextRepository = new HttpSessionSecurityContextRepository();
-        contextRepository.setSpringSecurityContextKey(APP_SECURITY_CONTEXT_KEY);
+        HttpSessionSecurityContextRepository sessionContexts = new HttpSessionSecurityContextRepository();
+        sessionContexts.setSpringSecurityContextKey(APP_SECURITY_CONTEXT_KEY);
+        // An operator's sign-in counts only where the console answers, for /actuator/** too, which answers everywhere.
+        HostBoundSecurityContextRepository contextRepository = new HostBoundSecurityContextRepository(sessionContexts,
+                request -> request.getAttribute(ConsoleHostFilter.NO_CONSOLE_ATTRIBUTE) == null);
 
         HttpSessionCsrfTokenRepository csrfRepository = new HttpSessionCsrfTokenRepository();
         csrfRepository.setSessionAttributeName(APP_CSRF_TOKEN_KEY); // realm-private CSRF token (see the constant)

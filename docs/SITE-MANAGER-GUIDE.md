@@ -62,6 +62,9 @@ Your site answers on its own hostname. Sign in at **`/login`** on that host — 
 different account store from the platform operators' login (`/app/login`), and the two never
 mix (**§1**).
 
+If your platform operator gave the console an address of its own (such as `https://admin.example.com`), sign in there:
+the site's public address then answers "not found" for `/login` and `/__admin`.
+
 On success you land in the **site console at `/__admin`** — your dashboard, with the admin
 navigation across the top:
 
@@ -189,16 +192,19 @@ host — only if the page's security policy allows it, and that policy is the pl
 Embedded content** you see the hosts the platform operator has approved, each with what it may provide (for
 example "frame-src" for an embedded player). Tick the ones your pages use and save: from the next page load your
 **public** pages allow them (never your console). If a host you need is not listed, ask the operator to approve it.
-Scripts from other hosts cannot be switched on here; they are the operator's decision for the whole platform.
+Scripts from other hosts, such as an analytics service, cannot be switched on here: the operator assigns them to your
+site, and the same card then lists them.
 
 **Strict security policy.** Under **Site config → Strict security policy** you can tell browsers to load, on your
-public pages, only what your site serves itself, plus the embedded content you ticked. It protects visitors if someone
+public pages, only what your site serves itself, plus the embedded content you ticked and the script hosts your operator
+assigned to your site (the same card lists them). It protects visitors if someone
 manages to slip foreign content into a page. It is off by default, and it blocks: a page that is not ready for it loses its
 look or stops working. Before you switch it on:
 
 - move styles into a file under `/static/`: a `<style>` block or a `style="…"` attribute in a page is ignored. The starter
   template has its styles in a `<style>` block of the master template;
-- move scripts into files under `/static/` as well;
+- move scripts into files under `/static/` as well. They can load further scripts only from your site, or from a host your
+  operator assigned to it;
 - take the captcha off public forms: a form that needs one cannot be sent. The sign-in page keeps its captcha.
 
 Try it on a copy of the site first, then open every page and look at the browser's console for *Content Security
@@ -283,7 +289,7 @@ site refused, such as a `503` while it is in maintenance) and its **audit journa
 the anonymizing setting below applies to the access log only); password recovery through an emailed link
 (`recovery.requested`, `recovery.completed`); page changes (`page.saved`, `page.deleted`, `page.published`,
 `page.unpublished`); user changes (`user.created`, `user.updated`, `user.suspended`, `user.resumed`,
-`user.password-reset`, `user.deleted`); static files (`static.uploaded`, `static.folder-created`, `static.deleted`);
+`user.password-reset`, `user.deleted`); static files (`static.uploaded`, `static.folder-created`, `static.deleted`); fragments and error pages (`fragment.created`, `fragment.saved`, `fragment.deleted`); messages (`messages.changed`); documents (`document.uploaded`, `document.deleted`, `document.disabled`, `document.enabled`); icons and the manifest (`icon.uploaded`, `icon.generated`, `icon.deleted`, `manifest.changed`); SEO settings (`seo.changed`); maintenance mode (`site.maintenance-changed`);
 backups made on your console (§12): a backup saved on the server (`backup.saved`) or deleted (`backup.deleted`), a
 backup downloaded (`backup.downloaded`: `full` for a fresh full backup, `transfer` for a transfer copy, `full` and the
 name for a saved one) and a restore (`site.restored`, naming the backup, or `(upload)` for an uploaded file, then the
@@ -312,7 +318,7 @@ happens when a line is written, so switching it changes only the lines written a
 how many **days** of logs to keep, 30 by default, up to the
 platform's maximum (90 unless your operator changed it; the field's hint says it). A value above it is refused. If
 the operator lowers the maximum below what you chose, your choice is kept, the logs are kept only up to the new
-maximum, and the panel says so until you save a value within it. Logs are *transient*: they never travel in a backup, and a restore keeps the logs your site has now, so the
+maximum, and the panel says so until you save a value within it. Logs are *transient*: they never travel in a backup, and a restore keeps the logs your site has now and these settings, so the
 journal still shows everything before the restore (and, for a restore made on your console, the restore itself).
 
 The **Bandwidth** screen (`/__admin/bandwidth`, site-admin only) charts your site's data transfer — a
@@ -460,8 +466,8 @@ never do is deny a permission to an individual after their roles have granted it
 
 | Permission | Allows |
 |------------|--------|
-| **Edit pages** (`EDIT_PAGES`) | Create, edit, save, preview, re-seed, rename and delete (draft) pages. The core designer permission. |
-| **Disable pages** (`DISABLE_PAGES`) | Take a page offline / bring it back (the Disable/Enable toggle). On a **Reviewed** site, bringing a page online also needs *Approve pages*. |
+| **Edit pages** (`EDIT_PAGES`) | Create, edit, save, preview, re-seed, rename and delete (draft) pages. The core designer permission. An edit covers everything about a page, its **path** and languages included: except on a **Reviewed** site, it can move a published page to another address at once. |
+| **Disable pages** (`DISABLE_PAGES`) | Take a page offline / bring it back (the Disable/Enable toggle). Together with *Edit pages* it can remove a published page: offline first, then deleted as a draft. On a **Reviewed** site, bringing a page online also needs *Approve pages*. |
 | **Approve pages** (`APPROVE_PAGES`) | On a **Reviewed** site: publish, open the **Review queue**, approve or send back what editors submit, and publish one's own edits directly; on any site: change the **editorial level** (**§10**). |
 | **Manage users** (`MANAGE_USERS`) | The **Users** screen (**§4**): create, edit, suspend, resume and reset the password of users — Operator accounts that hold nothing beyond the holder's own permissions; never an administrator, never a role change. The **Permissions** screen stays with the site's administrators. |
 | **Delete users** (`DELETE_USERS`) | Delete users on the **Users** screen, within the same reach as *Manage users*; on its own it opens the screen with only the *Delete* buttons. |
@@ -538,6 +544,14 @@ Creating drops you straight into the editor.
 site's real chrome, actual language — in an **isolated frame**: the preview runs with no access
 to the editor, your session, or its security token, so even a page's own scripts can't reach
 back into the console. It shows you *production*, not just your sample text.
+
+If your console has an address of its own (your operator decides that), links in the preview do nothing when you click
+them, and a widget that asks your site for data, such as a live search box, shows none: the pages are on another address.
+Open the page itself to try them.
+
+**Two people on one page.** If someone else saved the page after you opened it, **Save** refuses and says so: what
+you typed is still in the editor, and nothing of theirs is lost. Open the page in another tab to see their version,
+bring over what you need, and save again: your version then replaces theirs. The fragment editor does the same.
 
 **The preview follows your typing.** About half a second after you stop typing in **Page HTML** or
 **Decoupled logic** (or upload a file into either), the preview re-renders what is in the editors —
@@ -628,13 +642,15 @@ address stops answering (a visitor or search engine using it gets a 404); a page
 Links written with the old id (`${urls['old-id']}`) must be updated by hand. Who may rename: **Edit pages** renames
 a draft, or a page with its own path. Renaming a **published** page whose address follows its id moves a public
 address, so it also needs **Publish/unpublish pages**, and **Approve pages** on a Reviewed site — the same as
-publishing. A page with pending review work cannot be renamed until that work is approved, sent back or withdrawn.
+publishing. Changing the **Path** in the editor moves the address too, and that is an edit like any other: *Edit pages*
+is enough, except on a Reviewed site, where it waits for approval. A page with pending review work cannot be renamed until that work is approved, sent back or withdrawn.
 
 **Delete a page.** **Delete page**, at the bottom of the editor, removes the page and its files after you confirm;
 its address answers 404 from then on, and only restoring a backup brings it back. To hide a page but keep it, use
 **Disable** on the Pages list instead. **Edit pages** deletes a draft; deleting a **published** page needs
-**Publish/unpublish pages** as well (and **Approve pages** on a Reviewed site). A page with pending review work
-cannot be deleted until that work is resolved.
+**Publish/unpublish pages** as well (and **Approve pages** on a Reviewed site). Taking the page offline first needs
+**Publish/unpublish pages** only, on any site, and it is then a draft. A page with pending review work cannot be
+deleted until that work is resolved.
 
 > **Verify:** type a word into **Page HTML** and pause — the Preview shows it and the **Unsaved
 > changes** badge appears; reload the page without saving and the word is gone. After **Save**, the
@@ -977,7 +993,7 @@ file, are no longer listed on this screen, and apply again if the same `type/ins
 | Honeypot | on (default) / off | A hidden field a person never fills and a bot usually does; a login that fills it is refused with the ordinary "invalid username or password" message, so the bot cannot tell why. It guards your **Forgot your password?** form too. |
 | CAPTCHA | on / off (default) | Asks for a reCAPTCHA on your login page and on your **Forgot your password?** form. It is only asked when it is on **and** both keys are set. It also protects a public form a plugin offers, when that plugin asks the platform for the CAPTCHA. |
 | Provider | `recaptcha-v2` (default; the "I'm not a robot" box) / `recaptcha-v3` (invisible, score-based) | Which Google reCAPTCHA you registered your keys for. Any other value found in the file (for example from an old backup) is treated as `recaptcha-v2`. |
-| Site key | from your reCAPTCHA admin console | Public; shown in your page. When you register the key, list **every host name your site answers on**; on a host that is not listed, the challenge cannot be solved. |
+| Site key | from your reCAPTCHA admin console | Public; shown in your page. When you register the key, list **every host name your site answers on**, and your console's own address if your operator gave it one (you sign in there); on a host that is not listed, the challenge cannot be solved. |
 | Secret key | from your reCAPTCHA admin console | Stored encrypted; leave the field blank on a later save to keep the stored one. Storing a new one needs an encryption key on the server: if your operator has not set one, the save is refused with a message and nothing changes. If the server can no longer read the stored one, the screen says no usable secret is stored and the CAPTCHA is not asked; your other settings can still be saved. |
 | Score threshold | 0 to 1, default 0.5 (`recaptcha-v3` only) | A response scoring below it is refused. Higher is stricter. |
 
@@ -1158,7 +1174,7 @@ Use lowercase, hyphen-separated slugs (`/about-us`, `/our-team`) and these stay 
 
 **Site config → Editorial workflow** (`/__admin/config`) sets how strictly publishing is governed on
 your site. Changing it needs *Configure site* **and** *Approve pages*: the level is what stands between
-an editor and the live site, so someone who can only configure the site cannot switch review off. The new
+an editor's pages and the live site, so someone who can only configure the site cannot switch review off. The new
 level applies to the next save or publish; nothing already in review moves.
 
 | Level | Saving a draft | Publishing a draft | Saving a page that is live |
@@ -1166,6 +1182,12 @@ level applies to the next save or publish; nothing already in review moves.
 | **Advisory** (default) | saved | *Disable pages* publishes | saved straight to the live page |
 | **Enforced** | saved (a draft is work in progress — never checked) | refused while the page has **errors**; the errors are listed | refused while the edit has **errors**; the editor comes back with your typing intact and the errors listed |
 | **Reviewed** | saved | only a user with ***Approve pages*** publishes (after the enforced checks); everyone else **submits for review** | with *Approve pages*: as enforced, straight to live. Without it: saved as a **pending revision** (below) |
+
+**The level governs pages, and nothing else.** What someone with *Configure site* changes shows on every page at once, at
+every level, with no review: fragments (the master template included) and error pages, messages, static files (the
+scripts and styles your pages load), the site's parameters, and the SEO settings with the extra HTML for every page's
+head. On a *Reviewed* site give *Configure site*, to a person or to an API token, only where you would also give *Approve
+pages*.
 
 Warnings and notes **never** block at any level. Unpublishing (**Disable**) is never gated: taking a page
 down needs no second opinion.
@@ -1204,8 +1226,8 @@ Then either:
 Approvers do not need *Edit pages* to review: the queue, the comparison and the previews are open to
 *Approve pages* alone.
 
-A page with something in review **cannot be renamed** until it is approved, sent back and discarded, or
-withdrawn. **Deleting** a page deletes its pending revision too. Every step — submitted, approved, sent
+A page with something in review **cannot be renamed or deleted** until it is approved, sent back and discarded, or
+withdrawn. A page taken offline while a change of it waits stays offline when the change is approved. Every step — submitted, approved, sent
 back (with the start of the note), withdrawn, discarded, and any publish or save **blocked by quality
 errors** — is recorded in the site's audit log (**Logs**).
 
@@ -1285,8 +1307,9 @@ already has (a `304`) is not a new view, and neither is a refusal (a `403`, or a
 image is a broken link too. Addresses are shown **without their query string** (`/search?q=…` counts as
 `/search`), and very long ones are shortened on screen (hover to see the whole stored address).
 
-**What it leaves out.** The consoles and their assets, the platform's health and internal addresses, and the
-icon and `/.well-known/` requests browsers and scanners make on their own. The log records no browser
+**What it leaves out.** The consoles and their assets, sign-in and password-recovery pages included, the platform's
+health and internal addresses, the icon and `/.well-known/` requests browsers and scanners make on their own, and, if your
+console has an address of its own, requests for public pages on that address. The log records no browser
 information, so **search-engine crawlers and bots count like visitors** — read the numbers as "requests", not
 "people". Expect some 404s from automated scanners probing for software you do not run (`/wp-login.php`,
 `/.env` …); they are harmless and safe to ignore.
@@ -1313,8 +1336,11 @@ downloadable files — the PDFs, spreadsheets and other documents your pages lin
 the `static/` assets a designer edits (**§7**): documents are content you upload and manage from the UI.
 
 - **Upload** — pick a file; it is stored under the site and served at `/static/doc/<name>` (up to 25 MB
-  each). The stored name is the file's own name reduced to a safe leaf — no folders, no path tricks.
-- **Download** — every enabled document has a Download link. Documents are always served as
+  each). The stored name is the file's own name reduced to a safe leaf — no folders, no path tricks — of at most 220
+  characters. A document put in a sub-folder on the server is listed with its folder, and can be disabled and deleted
+  here like any other.
+- **Download** — every enabled document has a Download link, its public address: you can copy it into a page or a
+  message, also when the console has an address of its own. Documents are always served as
   **downloads** (an attachment, never rendered in the browser) with content-type sniffing turned off, so
   an uploaded HTML or SVG can never run script on your site — a deliberate safety choice for uploaded
   content.

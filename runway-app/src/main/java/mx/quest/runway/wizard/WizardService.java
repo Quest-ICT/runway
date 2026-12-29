@@ -121,6 +121,10 @@ public class WizardService {
                 || siteAdminPassword == null || siteAdminPassword.isBlank()) {
             throw new IllegalArgumentException("the default site's administrator username and password are required");
         }
+        if (User.reservedUsername(username) || User.reservedUsername(siteAdminUsername)) {
+            throw new IllegalArgumentException("usernames starting with '" + User.RESERVED_USERNAME_PREFIX
+                    + "' are reserved for API tokens");
+        }
 
         // Seed (or install) the default site AND its tenant superadmin BEFORE committing the application
         // superadmin, so any failure rolls back to a clean slate — no half-provisioned site, no application

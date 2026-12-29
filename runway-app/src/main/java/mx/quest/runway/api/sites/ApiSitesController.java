@@ -1,5 +1,6 @@
 package mx.quest.runway.api.sites;
 
+import mx.quest.runway.api.ApiException;
 import mx.quest.runway.api.JsonPatch;
 import mx.quest.runway.api.PatchBody;
 import io.swagger.v3.oas.annotations.Operation;
@@ -116,7 +117,9 @@ public class ApiSitesController {
     /** A superadmin in a request body. */
     @Schema(description = "A site superadmin to create.")
     public record SuperadminBody(
-            @Schema(description = "The login name, unique among site superadmins.") String username,
+            @Schema(description = "The login name, unique among site superadmins. It cannot start with "
+                    + "`api:`, which is how the audit log writes tokens.")
+            String username,
             @Schema(description = "The password; stored only as a hash and never returned.",
                     accessMode = Schema.AccessMode.WRITE_ONLY) String password,
             @Schema(description = "A recovery address for \"Forgot your password?\"; optional.") String email) {
@@ -243,39 +246,57 @@ public class ApiSitesController {
     }
 
     /** The documented shape of a hosts change. */
-    @Schema(description = "A site's hosts, and optionally its base URL.")
+    @Schema(description = "A site's hosts, and optionally its base URL and its console's own address.")
     public record HostsDoc(
-            @ArraySchema(schema = @Schema(description = "A host name; a host belongs to one site only."))
+            @Schema(description = "Every host the site answers on, in order; a host belongs to one site only. Always send "
+                    + "the whole list, since it replaces the current one. An empty list takes them all away, and so does "
+                    + "leaving it out or `null` in a call without `consoleUrl`; a call with `consoleUrl` must name it.",
+                    nullable = true)
             List<String> hosts,
             @Schema(description = "The origin of the site's absolute links, such as `https://www.example.com`; absent "
-                    + "keeps it, null or empty derives it from the first host.", nullable = true) String baseUrl) {
+                    + "keeps it, null or empty derives it from the first host.", nullable = true) String baseUrl,
+            @Schema(description = "The address the site's own console answers on, such as `https://admin.example.com`: "
+                    + "its host may not be one of the site's public hosts or another site's. Absent keeps it; null or "
+                    + "empty puts the console back on the public hosts.", nullable = true) String consoleUrl) {
     }
 
     @PutMapping(ApiPaths.APP + "/sites/{siteId}/hosts")
     @Operation(summary = "Set a site's hosts", description = "Replaces the hosts a site answers on and, when "
-            + "`baseUrl` is present, its base URL. Applies on the next request. Needs `MANAGE_SITE_HOSTS`; the "
+            + "`baseUrl` or `consoleUrl` is present, its base URL or its console's own address. With a console address, "
+            + "the console and its sign-in answer only there and the public hosts answer 404 for them, so make sure the "
+            + "name reaches this server first. `hosts` always replaces the whole list, so send it with either address. Applies on the next request. Needs `MANAGE_SITE_HOSTS`; the "
             + "default site's hosts also need `MANAGE_TENANCIES`, and so does, for any site, a change of where its "
-            + "links point: its base URL or, without one, its first host (password-reset mails link there). Written "
-            + "to the activity log as `site.hosts-updated`, with the hosts and the base URL.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            + "links point: its base URL or, without one, its first host, and its console address (password-reset mails "
+            + "link there). Written to the activity log as `site.hosts-updated`, with the hosts and both addresses.", requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(
             content = @Content(schema = @Schema(implementation = HostsDoc.class))))
     @ApiResponse(responseCode = "200", description = "The site as changed.", content = @Content(
             mediaType = "application/json", schema = @Schema(implementation = SiteOperations.SiteView.class)))
-    @ApiResponse(responseCode = "400", description = "`site.invalid-host`, `site.invalid-base-url`.",
+    @ApiResponse(responseCode = "400", description = "`site.invalid-host`, `site.invalid-base-url`, "
+            + "`site.invalid-console-url`; `request.invalid-field` for a `consoleUrl` without `hosts`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "403", description = "`site.link-origin`: the change moves the site's links and the "
             + "caller lacks `MANAGE_TENANCIES`; `auth.forbidden`.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
-    @ApiResponse(responseCode = "409", description = "`site.host-taken`, with the hosts in `hosts`.",
+    @ApiResponse(responseCode = "409", description = "`site.host-taken`, with the hosts in `hosts`; "
+            + "`site.console-url-required`, `site.public-host-required` and `site.platform-console-unreachable`, for a "
+            + "site with script hosts.",
             content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
     public ResponseEntity<?> hosts(@Parameter(description = SITE_ID) @PathVariable String siteId,
                                    @RequestBody PatchBody body,
                                    @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
                                    Authentication authentication) {
-        JsonPatch patch = JsonPatch.of(body, "hosts", "baseUrl");
+        JsonPatch patch = JsonPatch.of(body, "hosts", "baseUrl", "consoleUrl");
         Patch<List<String>> hosts = patch.texts("hosts");
-        return ResponseEntity.ok(operations.setHosts(caller(authentication), siteId,
-                hosts.set() && hosts.value() != null ? hosts.value() : List.of(), patch.text("baseUrl"),
-                Mode.of(dryRun)));
+        Patch<String> consoleUrl = patch.text("consoleUrl");
+        if (hosts.or(null) == null && consoleUrl.set()) {
+            // Releases before the console address read a missing list as an empty one, and v1 keeps accepting what it
+            // accepted. A call that sets the address is new, and whoever sends it alone does not mean "no hosts".
+            throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "Send 'hosts' with 'consoleUrl': "
+                    + "this call replaces the site's whole list of hosts. An empty list takes them all away.", "hosts",
+                    java.util.Map.of());
+        }
+        return ResponseEntity.ok(operations.setHosts(caller(authentication), siteId, hosts.or(null) == null ? List.of()
+                : hosts.value(), patch.text("baseUrl"), consoleUrl, Mode.of(dryRun)));
     }
 
     @PostMapping(ApiPaths.APP + "/sites/{siteId}/suspend")

@@ -175,6 +175,22 @@ public class EndpointContributorRegistry {
     }
 
     /**
+     * Whether {@code method}+{@code path} is a route that changes something and is not anonymous. The host lets one
+     * through only with a CSRF token from the console's session, so it is a console screen's action, not part of the
+     * public site.
+     */
+    public boolean isOperatorWrite(String method, String path) {
+        return !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)
+                && match(method, path).map(found -> !found.route().anonymous()).orElse(false);
+    }
+
+    /** Whether {@code method}+{@code path} is a route of a plugin's public side: any that is not {@link #isOperatorWrite}. */
+    public boolean isPublicRoute(String method, String path) {
+        return (match(method, path).isPresent() || "HEAD".equalsIgnoreCase(method) && match("GET", path).isPresent())
+                && !isOperatorWrite(method, path);
+    }
+
+    /**
      * Every registered route with its contributor, in registration order. For the admin API's console-coverage test,
      * which checks that each non-anonymous operator route has an API operation, a plan or
      * a written reason to stay with people.

@@ -9,7 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *
  * <p>Host-only on purpose: a wrong value locks every operator out of the console, so the console must not be able
  * to set it, and the file on the server ({@code external/application.yml}) is the way back in. Read once at
- * startup; a change needs a restart, and each node of a cluster reads its own file.
+ * startup; a change needs a restart, and each node of a cluster reads it when it starts.
  */
 @ConfigurationProperties("runway.console")
 public class ConsoleHostProperties {

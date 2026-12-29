@@ -238,7 +238,7 @@ class SiteCspE2ETest {
         assertEquals("'self'", directive(page, "default-src"));
         assertTrue(directive(page, "style-src").startsWith("'self' 'sha256-"), page);
         assertFalse(page.contains("unsafe-inline"), page);
-        assertTrue(directive(page, "script-src").matches("'nonce-[\\w-]+' 'self'"), page);
+        assertEquals("'self'", directive(page, "script-src"), "no nonce: import() would carry it to any host");
         assertEquals("'self'", directive(page, "connect-src"));
         assertEquals("'self' https://player.example.com", directive(page, "frame-src"));
         assertEquals("'none'", directive(page, "frame-ancestors"));
@@ -309,5 +309,19 @@ class SiteCspE2ETest {
         assertTrue(acme("/login;x=1").contains("frame-ancestors 'none'"));
         assertTrue(acme("/__assets/none.css").contains("frame-ancestors 'self'"));
         assertFalse(acme("/__assets/none.css").contains("nonce-"), "no error page has a script with a nonce");
+    }
+
+    @Autowired
+    private mx.quest.runway.platform.PlatformSettingsStore platformSettings;
+
+    @Test
+    void anEmbedHostNeverJoinsScriptSrcWhateverTheFileSays() throws Exception {
+        platformSettings.update(now -> now.withEmbedHosts(List.of(new mx.quest.runway.platform.PlatformSettings.EmbedHost(
+                "tag", "Tag", "https://tag.example.com", List.of("script-src", "img-src")))));
+        siteCsp.save("acme", List.of("tag"));
+        siteCsp.saveStrict("acme", true);
+        String page = acme("/");
+        assertTrue(directive(page, "img-src").contains("https://tag.example.com"), page);
+        assertFalse(directive(page, "script-src").contains("tag.example.com"), page);
     }
 }

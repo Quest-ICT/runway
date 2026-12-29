@@ -84,6 +84,8 @@ class IconsScreenTest {
     @Autowired
     private SiteIconService icons;
     @Autowired
+    private StorageLayout layout;
+    @Autowired
     private SiteManifestService manifests;
     private MockMvc mvc;
 
@@ -188,6 +190,27 @@ class IconsScreenTest {
                 .andExpect(status().is3xxRedirection())
                 .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
                         .flash().attributeExists("error"));
+    }
+
+    @Test
+    void aPlaceRunwayDoesNotWriteToIsAnErrorOnTheScreen() throws Exception {
+        icons.remove("acme", SiteIcon.ICON_192);
+        java.nio.file.Path slot = layout.siteDir("acme").resolve(SiteIcon.ICON_192.storagePath());
+        java.nio.file.Files.createDirectories(slot.getParent());
+        java.nio.file.Files.createSymbolicLink(slot, java.nio.file.Path.of("elsewhere.png"));
+        try {
+            for (String[] call : new String[][] {{"/__admin/icons/icon-192/upload", "file"},
+                    {"/__admin/icons/generate", "svg"}}) {
+                mvc.perform(multipart(call[0]).file(new MockMultipartFile(call[1], "logo.svg", "image/svg+xml",
+                                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"/>".getBytes()))
+                                .session(sessionFor("admin")).with(csrf()))
+                        .andExpect(status().is3xxRedirection())
+                        .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers
+                                .flash().attributeExists("error"));
+            }
+        } finally {
+            java.nio.file.Files.delete(slot);
+        }
     }
 
     @Test

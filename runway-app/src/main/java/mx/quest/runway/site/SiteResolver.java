@@ -1,12 +1,16 @@
 package mx.quest.runway.site;
 
 import java.util.HashMap;
-import java.util.Locale;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.platform.PlatformSettingsStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -30,10 +34,12 @@ import org.springframework.stereotype.Component;
 @Component
 public class SiteResolver {
 
+    private static final Logger LOG = LoggerFactory.getLogger(SiteResolver.class);
+
     private final SiteStore sites;
     private final PlatformSettingsStore platform;
     private final ThreadLocal<Site> current = new ThreadLocal<>();
-    private volatile Map<String, String> hostIndex;
+    private volatile Index hostIndex;
     /** How long an index that left a site out is used, in nanoseconds. */
     static final long INCOMPLETE_FOR = 5_000_000_000L;
     private final java.util.function.LongSupplier nanoTime;
@@ -58,7 +64,7 @@ public class SiteResolver {
      */
     public Optional<Site> resolve(String host) {
         if (host != null) {
-            String id = index().get(normalizeHost(host));
+            String id = index().sites().get(SiteHosts.key(host));
             if (id != null) {
                 return sites.find(id);
             }
@@ -84,7 +90,7 @@ public class SiteResolver {
         if (host == null) {
             return Optional.empty();
         }
-        String id = index().get(normalizeHost(host));
+        String id = index().sites().get(SiteHosts.key(host));
         return id == null ? Optional.empty() : sites.find(id);
     }
 
@@ -130,8 +136,8 @@ public class SiteResolver {
      * <p>An index that left out a site whose record cannot be read is built again every few seconds while requests
      * come, so the site answers soon after its file is whole again, without a restart or a reload.
      */
-    private Map<String, String> index() {
-        Map<String, String> snapshot = hostIndex;
+    private Index index() {
+        Index snapshot = hostIndex;
         if (snapshot == null || stale()) {
             synchronized (this) {
                 snapshot = hostIndex;
@@ -150,19 +156,38 @@ public class SiteResolver {
         return at != null && nanoTime.getAsLong() - at >= 0;
     }
 
-    private Map<String, String> buildIndex() {
-        Map<String, String> map = new HashMap<>();
-        for (Site site : sites.findAll()) {
-            for (String host : site.hosts()) {
-                map.putIfAbsent(normalizeHost(host), site.id());
-            }
-        }
-        return Map.copyOf(map);
+    /** Host name to site id, and which of those names are a site's console address. */
+    private record Index(Map<String, String> sites, Set<String> consoles) {
     }
 
-    private static String normalizeHost(String host) {
-        String h = host.toLowerCase(Locale.ROOT).trim();
-        int colon = h.indexOf(':');
-        return colon >= 0 ? h.substring(0, colon) : h;
+    private Index buildIndex() {
+        Map<String, String> map = new HashMap<>();
+        List<Site> all = sites.findAll();
+        for (Site site : all) {
+            for (String host : site.hosts()) {
+                map.putIfAbsent(SiteHosts.key(host), site.id());
+            }
+        }
+        // After every public host: a name that is both (a hand edit) stays public, so the console answers nowhere
+        // rather than on a page's origin.
+        Set<String> consoles = new HashSet<>();
+        for (Site site : all) {
+            if (!site.separateConsole()) {
+                continue;
+            }
+            String host = SiteConsoleUrl.host(site).map(SiteHosts::key).orElse(null);
+            if (host != null && map.putIfAbsent(host, site.id()) == null) {
+                consoles.add(host);
+            } else {
+                LOG.warn("The console of site '{}' answers nowhere: its consoleUrl is not a usable address or its host "
+                        + "is already in use. Correct it on Sites, Edit hosts.", site.id());
+            }
+        }
+        return new Index(Map.copyOf(map), Set.copyOf(consoles));
+    }
+
+    /** Whether {@code host} is the address of a site's own console ({@link Site#consoleUrl}), not of its pages. */
+    public boolean isConsoleHost(String host) {
+        return host != null && index().consoles().contains(SiteHosts.key(host));
     }
 }

@@ -678,7 +678,7 @@ class HeadInjectionFilterTest {
     }
 
     @Test
-    void onAStrictSiteOnlyItsOwnScriptsAreStamped() throws Exception {
+    void onAStrictSiteNothingIsStampedAndNothingTakenOut() throws Exception {
         mx.quest.runway.web.CspScriptAllowlist platform =
                 mx.quest.runway.web.CspScriptAllowlist.parse("'self' https://www.google.com");
         HeadInjectionFilter filter = new HeadInjectionFilter(registryEmitting(""), nonceConfigured(true), platform,
@@ -689,7 +689,7 @@ class HeadInjectionFilterTest {
             MockHttpServletRequest request = requestWithContext();
             request.setAttribute(mx.quest.runway.site.SiteContextFilter.SITE_ID_ATTRIBUTE, site);
             String out = runPage(filter, request, body).getContentAsString(StandardCharsets.UTF_8);
-            assertEquals(site.equals("strict") ? 1 : 2, out.split("nonce=\"" + NONCE, -1).length - 1, out);
+            assertEquals(site.equals("strict") ? 0 : 2, out.split("nonce=\"" + NONCE, -1).length - 1, out);
         }
     }
 }

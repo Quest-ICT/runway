@@ -292,20 +292,24 @@ public class KernelSettingsOperations {
             @Schema(description = "Its section on that screen.") String group,
             @Schema(description = "`string`, `int`, `long`, `boolean`, `enum`, `list`, `secret`, …") String type,
             @Schema(description = "Its label on the console, in English.") String label,
-            @Schema(description = "Its help text on the console, in English, or `null`.") String help,
-            @Schema(description = "The declared default, as text; `null` for a secret.") String defaultValue,
-            @Schema(description = "The allowed range or values (`1..3600`, `report,enforce,off`), or `null`.")
+            @Schema(description = "Its help text on the console, in English, or `null`.", nullable = true) String help,
+            @Schema(description = "The declared default, as text; `null` for a secret.",
+                    nullable = true) String defaultValue,
+            @Schema(description = "The allowed range or values (`1..3600`, `report,enforce,off`), or `null`.",
+                    nullable = true)
             String range,
             @Schema(description = "The value it has now, as text: the console's, else the server's for a key the "
-                    + "server sets, else the default. `null` for a secret.") String value,
-            @Schema(description = "For a secret, whether one is set; `null` otherwise. A secret is never returned.")
+                    + "server sets, else the default. `null` for a secret.", nullable = true) String value,
+            @Schema(description = "For a secret, whether one is set; `null` otherwise. A secret is never returned.",
+                    nullable = true)
             Boolean secretSet,
             @Schema(description = "Whether the console shows it under Advanced.") boolean advanced,
-            @Schema(description = "Where the server itself sets it (then it cannot be changed here), or `null`.")
+            @Schema(description = "Where the server itself sets it (then it cannot be changed here), or `null`.",
+                    nullable = true)
             String lockedBy,
             @Schema(description = "For a key the server sets, what removing the server's line would do: `same` or "
                     + "`default` (nothing changes), `differs` (the console's value takes effect), `none` (the "
-                    + "default takes effect). `null` otherwise.") String lockState,
+                    + "default takes effect). `null` otherwise.", nullable = true) String lockState,
             @Schema(description = "Whether a value saved since this node started waits for a restart.")
             boolean pendingRestart) {
     }

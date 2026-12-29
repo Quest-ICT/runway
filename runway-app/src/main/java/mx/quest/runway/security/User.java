@@ -46,6 +46,19 @@ public record User(String principalId, String username, String passwordHash, Str
     /** The principal-id prefix reserved for API tokens ({@code api-<token id>}). */
     public static final String RESERVED_PRINCIPAL_PREFIX = "api-";
 
+    /** What an API token's name in the audit log begins with ({@code api:<token id>}). */
+    public static final String RESERVED_USERNAME_PREFIX = "api:";
+
+    /**
+     * Whether {@code username} would read as an API token's where only the actor's name is shown: in the audit log, or as
+     * who sent a page to review. No new account gets such a name. One that has it already keeps working, because
+     * refusing it here would lock its owner out; {@link UserStore} says so in the log.
+     */
+    public static boolean reservedUsername(String username) {
+        return username != null && username.strip().regionMatches(true, 0, RESERVED_USERNAME_PREFIX, 0,
+                RESERVED_USERNAME_PREFIX.length());
+    }
+
     public User {
         principalId = PathSafety.requireSafeId(principalId); // stable, path/key-safe identity; throws if not
         if (principalId.startsWith(RESERVED_PRINCIPAL_PREFIX)) {

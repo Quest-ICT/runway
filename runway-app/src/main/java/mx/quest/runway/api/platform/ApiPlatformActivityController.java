@@ -95,6 +95,11 @@ public class ApiPlatformActivityController {
             Authentication authentication) {
         PlatformActivityOperations.ActivityPage page = operations.activity(ApiAccess.operationCaller(authentication),
                 from, to, actor, action, null, PlatformActivityOperations.MAX_EXPORT_ROWS);
+        return export(page, "runway-activity-" + LocalDate.now() + ".csv");
+    }
+
+    /** A page of a journal as a CSV download, marked when it holds fewer rows than match. */
+    public static ResponseEntity<byte[]> export(PlatformActivityOperations.ActivityPage page, String fileName) {
         StringBuilder out = new StringBuilder("time,actor,action,detail\r\n");
         for (PlatformActivityOperations.Entry entry : page.items()) {
             out.append(cell(entry.time() == null ? "" : entry.time().toString())).append(',')
@@ -108,8 +113,7 @@ public class ApiPlatformActivityController {
         }
         return answer
                 .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"runway-activity-"
-                        + LocalDate.now() + ".csv\"")
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
                 .body(out.toString().getBytes(StandardCharsets.UTF_8));
     }
 

@@ -1,6 +1,7 @@
 package mx.quest.runway.content;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -8,10 +9,13 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import mx.quest.runway.i18n.SiteAwareMessageSource;
+import mx.quest.runway.page.ChromeTemplateFold;
+import mx.quest.runway.page.ContentUrls;
 import mx.quest.runway.page.Page;
 import mx.quest.runway.page.PageChangedEvent;
 import mx.quest.runway.page.PageStore;
@@ -68,10 +72,6 @@ public class PagesContentSource implements ContentSource {
 
     private static final Logger log = LoggerFactory.getLogger(PagesContentSource.class);
 
-    /** A page or master file name ({@code about}, {@code _master}): no separator, no traversal. */
-    private static final java.util.regex.Pattern TEMPLATE_NAME =
-            java.util.regex.Pattern.compile("[A-Za-z0-9_][A-Za-z0-9._-]*");
-
     /** What a visitor cannot read as prose: code, inert markup, no-script fallbacks, and forms with all they hold. */
     private static final String NOT_PROSE = "script, style, template, noscript, form, button, input, select, textarea";
 
@@ -86,6 +86,9 @@ public class PagesContentSource implements ContentSource {
     private final Set<String> warned = ConcurrentHashMap.newKeySet();
     /** Rendered slot texts by {@code site|page|locale}; see {@link #indexableText}. */
     private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+
+    /** The site's templates that are not pages, as one token. */
+    private final ChromeTemplateFold chrome = new ChromeTemplateFold();
 
     /** The longest a cached text is served without a render, whatever its fingerprint says. */
     static final long MAX_AGE_MILLIS = 10 * 60 * 1000L;
@@ -121,7 +124,7 @@ public class PagesContentSource implements ContentSource {
         List<ContentRef> refs = new ArrayList<>();
         for (Page page : pages.findAll(site.id())) {
             if (page.published()) {
-                refs.add(toRef(site.id(), page));
+                refs.add(toRef(site, page));
             }
         }
         return refs;
@@ -150,8 +153,8 @@ public class PagesContentSource implements ContentSource {
      * language; a page that is unknown, unpublished or fails to render gives its file's slot instead.
      *
      * <p><b>Cached.</b> A rendered text is kept per page and locale under a fingerprint of everything a render of
-     * the slot reads that can change without an event: the page's files, its master's files and the site's
-     * bundles ({@link SiteAwareMessageSource#bundleState}, which also re-reads bundles edited on disk before the
+     * the slot reads that can change without an event: the page's files, the site's templates that are not pages
+     * (its master and every fragment, {@link ChromeTemplateFold}) and the site's bundles ({@link SiteAwareMessageSource#bundleState}, which also re-reads bundles edited on disk before the
      * render). An engine's freshness backstop — search-lucene rebuilds every 30 s under query load — therefore
      * costs one {@code stat} per file instead of a render. Page, content, site and plugin-settings events drop the
      * site's entries; {@link #MAX_AGE_MILLIS} bounds what no fingerprint sees (a content widget's own data).
@@ -219,24 +222,25 @@ public class PagesContentSource implements ContentSource {
     }
 
     /**
-     * What a cached text is valid for: the mtimes of the page's and its master's files, and the site's bundle
+     * What a cached text is valid for: the mtimes of the page's files, the content of the site's other templates (a page
+     * or its master includes fragments by names known only when it renders, so all of them count), and the site's bundle
      * fingerprint (taken after the bundles are re-checked, so a render that follows reads the same bundles).
      */
     private String fingerprint(String siteId, Page page) {
         StringBuilder b = new StringBuilder(96);
         Path templates = layout.siteDir(siteId).resolve(TEMPLATES);
-        for (String name : new String[] {page.slug(), page.template()}) {
-            if (name == null || !TEMPLATE_NAME.matcher(name).matches() || name.contains("..")) {
-                continue;
+        for (String suffix : new String[] {".meta.yml", ".html", ".th.xml"}) {
+            try {
+                Path file = templates.resolve(page.slug() + suffix); // a safe id: indexableText checked it
+                b.append(Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : 0L).append(',');
+            } catch (IOException ex) {
+                b.append("?,");
             }
-            for (String suffix : new String[] {".meta.yml", ".html", ".th.xml"}) {
-                try {
-                    Path file = templates.resolve(name + suffix);
-                    b.append(Files.isRegularFile(file) ? Files.getLastModifiedTime(file).toMillis() : 0L).append(',');
-                } catch (IOException ex) {
-                    b.append("?,");
-                }
-            }
+        }
+        try {
+            b.append(chrome.token(templates)).append(',');
+        } catch (UncheckedIOException ex) {
+            b.append("?,");
         }
         SiteAwareMessageSource bundles = messages == null ? null : messages.getIfAvailable();
         if (bundles != null) {
@@ -311,16 +315,21 @@ public class PagesContentSource implements ContentSource {
     public Optional<ContentRef> resolve(SiteView site, String path, Locale locale) {
         return pages.findByPath(site.id(), path, locale)
                 .filter(Page::published)
-                .map(page -> toRef(site.id(), page));
+                .map(page -> toRef(site, page));
     }
 
     /**
      * Projects a page onto the content noun — the ref's {@code path}/{@code localizedPaths} are the page's own
      * (so {@link ContentRef#pathFor} reproduces {@link Page#pathFor} exactly), plus the mtime-derived
-     * {@code updatedAt} the sitemap turns into {@code <lastmod>}.
+     * {@code updatedAt} the sitemap turns into {@code <lastmod>}. Its locales are given as the site has them: a page
+     * that declares {@code es} on a site that speaks {@code es-MX} is offered there ({@link Page#hasLocale}), and a ref
+     * compares whole locales.
      */
-    private ContentRef toRef(String siteId, Page page) {
-        return new ContentRef(page.slug(), page.path(), page.localizedPaths(), page.locales(), page.title(),
+    private ContentRef toRef(SiteView site, Page page) {
+        String siteId = site.id();
+        List<Locale> locales = page.locales().stream()
+                .map(l -> Objects.requireNonNullElse(ContentUrls.ownLocale(l, site.locales()), l)).distinct().toList();
+        return new ContentRef(page.slug(), page.path(), page.localizedPaths(), locales, page.title(),
                 page.description(), page.activeNav(), SiteTemplateResolver.PREFIX + siteId + "/" + page.slug(),
                 page.published(), updatedAt(siteId, page), page.noindex(), page.canonical(), page.cacheControl(),
                 page.params(), page.author(), page.publishedAt());

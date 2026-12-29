@@ -15,6 +15,8 @@
     <attr sel="#ab-review-hosts" th:text="${reviewSite == null or reviewSite.hosts().isEmpty()} ? (${reviewIsDefault} ? #{op.restore.review.noHosts} : #{op.restore.review.unreachable}) : ${#strings.listJoin(reviewSite.hosts(), ', ')}"/>
     <attr sel="#ab-review-l-base" th:text="#{op.sites.base}"/>
     <attr sel="#ab-review-base" th:text="${reviewSite?.baseUrl() != null} ? ${reviewSite.baseUrl()} : (${reviewSite == null or reviewSite.hosts().isEmpty()} ? #{op.restore.review.noBase} : #{op.restore.review.derived('https://' + ${reviewSite.hosts().get(0)})})"/>
+    <attr sel="#ab-review-l-console" th:if="${reviewSite?.consoleUrl() != null}" th:text="#{op.sites.console}"/>
+    <attr sel="#ab-review-console" th:if="${reviewSite?.consoleUrl() != null}" th:text="${reviewSite.consoleUrl()}"/>
     <attr sel="#ab-review-form" th:attr="action='/__app/sites/' + ${reviewSite?.id()} + '/hosts'"/>
     <attr sel="#ab-review-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>

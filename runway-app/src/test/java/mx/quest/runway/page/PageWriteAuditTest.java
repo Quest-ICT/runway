@@ -1,5 +1,6 @@
 package mx.quest.runway.page;
 
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
@@ -60,15 +61,28 @@ class PageWriteAuditTest {
     @Test
     void savingAndDeletingARealPageIsAuditedButPreviewScratchIsNot() {
         writer.save(SITE, page("about"), "<html/>", null);
-        verify(logs).audit(eq(SITE), anyString(), eq("page.saved"), eq("about"));
+        verify(logs).auditNow(eq(SITE), anyString(), eq("page.saved"), eq("about"));
 
         writer.delete(SITE, "about");
-        verify(logs).audit(eq(SITE), anyString(), eq("page.deleted"), eq("about"));
+        verify(logs).auditNow(eq(SITE), anyString(), eq("page.deleted"), eq("about"));
 
         // A preview scratch write + cleanup must never be audited.
         writer.writeScratch(SITE, page("rw-preview-xyz"), "<html/>", null);
         writer.delete(SITE, "rw-preview-xyz");
-        verify(logs, never()).audit(eq(SITE), anyString(), anyString(), contains("rw-preview"));
+        verify(logs, never()).auditNow(eq(SITE), anyString(), anyString(), contains("rw-preview"));
+    }
+
+    @Test
+    void aRenameIsAuditedOnceDoneAndARefusedOneNotAtAll() {
+        writer.save(SITE, page("about"), "<html/>", null);
+        writer.save(SITE, new Page("team", "/company", Map.of(), List.of(), Map.of("en", "T"), Map.of(), "", "_master",
+                false, false, null, null), "<html/>", null);
+        assertThrows(PageAuthoringException.class, () -> writer.rename(SITE, "about", "company"));
+        verify(logs, never()).auditNow(eq(SITE), anyString(), eq("page.deleted"), anyString());
+
+        writer.rename(SITE, "about", "us");
+        verify(logs).auditNow(eq(SITE), anyString(), eq("page.deleted"), eq("about"));
+        verify(logs).auditNow(eq(SITE), anyString(), eq("page.saved"), eq("us"));
     }
 
     @Test
@@ -76,12 +90,12 @@ class PageWriteAuditTest {
         writer.save(SITE, page("about"), "<html/>", null); // saved published (draft=false)
 
         writer.setDraft(SITE, "about", false); // already published — a no-op
-        verify(logs, never()).audit(eq(SITE), anyString(), eq("page.published"), anyString());
+        verify(logs, never()).auditNow(eq(SITE), anyString(), eq("page.published"), anyString());
 
         writer.setDraft(SITE, "about", true);
-        verify(logs).audit(eq(SITE), anyString(), eq("page.unpublished"), eq("about"));
+        verify(logs).auditNow(eq(SITE), anyString(), eq("page.unpublished"), eq("about"));
 
         writer.setDraft(SITE, "about", false);
-        verify(logs).audit(eq(SITE), anyString(), eq("page.published"), eq("about"));
+        verify(logs).auditNow(eq(SITE), anyString(), eq("page.published"), eq("about"));
     }
 }

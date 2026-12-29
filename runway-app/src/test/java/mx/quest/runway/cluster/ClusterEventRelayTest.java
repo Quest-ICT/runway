@@ -16,6 +16,7 @@ import java.util.UUID;
 import mx.quest.runway.content.ContentChangedEvent;
 import mx.quest.runway.page.PageChangedEvent;
 import mx.quest.runway.plugin.SitePluginConfigChangedEvent;
+import mx.quest.runway.platform.PlatformSettingsChangedEvent;
 import mx.quest.runway.site.SiteChangedEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -105,6 +106,18 @@ class ClusterEventRelayTest {
         ClusterEventEnvelope env = capturePublished();
         assertThat(env.getKind()).isEqualTo(ClusterEventEnvelope.Kind.CONTENT_CHANGED);
         assertThat(env.getContentId()).isNull();
+    }
+
+    @Test
+    void aPlatformSettingsChangeGoesBothWays() {
+        relay.onPlatformSettingsChanged(new PlatformSettingsChangedEvent());
+        ClusterEventEnvelope env = capturePublished();
+        assertThat(env.getKind()).isEqualTo(ClusterEventEnvelope.Kind.PLATFORM_SETTINGS_CHANGED);
+        assertThat(env.getOriginNodeId()).isEqualTo(LOCAL.toString());
+        relay.handleClusterMessage(env);
+        verify(events, never()).publishEvent(any(Object.class)); // its own echo
+        relay.handleClusterMessage(ClusterEventEnvelope.platformSettingsChanged(OTHER.toString()));
+        verify(events).publishEvent(new PlatformSettingsChangedEvent());
     }
 
     // --- re-fire-on-remote-message ------------------------------------------------------------------------

@@ -142,7 +142,8 @@ public class SystemOperations {
      */
     public record About(
             @Schema(description = "The running version.") String version,
-            @Schema(description = "When it was built, or `null` for a development build.") Instant buildTime,
+            @Schema(description = "When it was built, or `null` for a development build.",
+                    nullable = true) Instant buildTime,
             @Schema(description = "The node's name (Platform settings, `runway.node.name`, or the host name).")
                     String node,
             @Schema(description = "When this node's process started.") Instant startedAt,
@@ -183,7 +184,8 @@ public class SystemOperations {
             @Schema(description = "A restart would change whether it runs.") boolean restartChanges,
             @Schema(description = "It is a security-floor plugin.") boolean essential,
             @Schema(description = "Contained failures of its contributions since start.") long failures,
-            @Schema(description = "Why the next start would not load it, or `null`.") String blockedReason) {
+            @Schema(description = "Why the next start would not load it, or `null`.",
+                    nullable = true) String blockedReason) {
     }
 
     /**
@@ -255,7 +257,8 @@ public class SystemOperations {
             @Schema(description = "Sites whose role store failed its startup check (their site console answers 503). "
                     + "Empty for a caller without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`: see "
                     + "`quarantinedSiteCount`.") List<String> quarantinedSites,
-            @Schema(description = "Each site's health, or `null` when the caller lacks `VIEW_TENANCIES`.")
+            @Schema(description = "Each site's health, or `null` when the caller lacks `VIEW_TENANCIES`.",
+                    nullable = true)
                     List<SiteState> sites,
             @Schema(description = "How many sites are quarantined, for every caller.") int quarantinedSiteCount,
             @Schema(description = "Sites whose record (`site.yml`) cannot be read: they are in no list, and their "

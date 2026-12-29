@@ -2,8 +2,10 @@ package mx.quest.runway.platform;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
+import tools.jackson.databind.annotation.JsonDeserialize;
 
 /**
  * Platform-wide operator settings — <b>application-realm</b> state that is not tenant-owned and must never
@@ -43,7 +45,8 @@ import java.util.TreeMap;
  *                          travels in a site backup. Never {@code null}.
  * @param embedHosts        the hosts the operator approves for sites to add to their own pages' Content Security
  *                          Policy ({@link EmbedHost}): a site switches on the ones it needs, and only its public pages'
- *                          policy grows. Read live. Never {@code null}.
+ *                          policy grows. Read live, through {@link ThirdPartyHosts}: a file edited by hand can hold
+ *                          entries no policy can take. Never {@code null}.
  * @param logLevels         log levels set on Activity → Logs → Log levels: logger name → level ({@code DEBUG}, …).
  *                          Applied at once and again at every start ({@link LogLevelService}). Never {@code null}.
  * @param siteStorageCeilings each site's own storage ceiling in bytes for its files ({@code static/}: Static files
@@ -63,16 +66,34 @@ import java.util.TreeMap;
 public record PlatformSettings(String defaultSiteId, String passwordStrength, String nodeName,
                                Boolean compressionEnabled, Boolean brotliEnabled, Boolean gzipEnabled,
                                Smtp smtp, Map<String, String> settings, Map<String, Long> siteQuotas,
-                               List<EmbedHost> embedHosts, Map<String, String> logLevels,
-                               Map<String, Long> siteStorageCeilings, String mailChangedBy) {
+                               @JsonDeserialize(using = HostLists.Embeds.class) List<EmbedHost> embedHosts,
+                               Map<String, String> logLevels, Map<String, Long> siteStorageCeilings,
+                               String mailChangedBy,
+                               @JsonDeserialize(using = HostLists.Scripts.class) List<ScriptHost> scriptHosts,
+                               @JsonDeserialize(using = HostLists.Assignments.class)
+                               Map<String, List<String>> siteScriptHosts) {
 
     /** Normalizes the maps and the list to immutable, never-{@code null} values. */
     public PlatformSettings {
         settings = present(settings);
         siteQuotas = present(siteQuotas);
-        embedHosts = embedHosts == null ? List.of() : embedHosts.stream().filter(java.util.Objects::nonNull).toList();
+        embedHosts = present(embedHosts);
         logLevels = present(logLevels);
         siteStorageCeilings = present(siteStorageCeilings);
+        scriptHosts = present(scriptHosts);
+        TreeMap<String, List<String>> assigned = new TreeMap<>(present(siteScriptHosts));
+        assigned.replaceAll((site, ids) -> present(ids));
+        siteScriptHosts = Map.copyOf(assigned);
+    }
+
+    /** The form before {@code scriptHosts}. */
+    public PlatformSettings(String defaultSiteId, String passwordStrength, String nodeName,
+                            Boolean compressionEnabled, Boolean brotliEnabled, Boolean gzipEnabled, Smtp smtp,
+                            Map<String, String> settings, Map<String, Long> siteQuotas, List<EmbedHost> embedHosts,
+                            Map<String, String> logLevels, Map<String, Long> siteStorageCeilings,
+                            String mailChangedBy) {
+        this(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled, gzipEnabled, smtp, settings,
+                siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy, null, null);
     }
 
     /** The form before {@code mailChangedBy}. */
@@ -107,6 +128,11 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
         return Map.copyOf(kept);
     }
 
+    /** {@code list} immutable, without the null items a dash with nothing after it makes. */
+    private static <V> List<V> present(List<V> list) {
+        return list == null ? List.of() : list.stream().filter(Objects::nonNull).toList();
+    }
+
     /** The form before {@code logLevels}. */
     public PlatformSettings(String defaultSiteId, String passwordStrength, String nodeName,
                             Boolean compressionEnabled, Boolean brotliEnabled, Boolean gzipEnabled, Smtp smtp,
@@ -127,7 +153,23 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
 
         /** Normalizes {@code directives} to an immutable, never-{@code null} list. */
         public EmbedHost {
-            directives = directives == null ? List.of() : List.copyOf(directives);
+            directives = present(directives);
+        }
+    }
+
+    /**
+     * One host the operator approves for scripts, to be assigned to sites by the operator.
+     *
+     * @param id             a stable id assignments refer to (letters, digits, dash)
+     * @param label          what it is ("Google Analytics")
+     * @param source         the CSP source: exactly {@code https://host} or {@code https://host:port}
+     * @param alsoDirectives the other directives the same source joins on those sites, such as {@code connect-src}
+     */
+    public record ScriptHost(String id, String label, String source, List<String> alsoDirectives) {
+
+        /** Normalizes {@code alsoDirectives} to an immutable, never-{@code null} list. */
+        public ScriptHost {
+            alsoDirectives = present(alsoDirectives);
         }
     }
 
@@ -256,25 +298,29 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
     /** This value with a new {@link #defaultSiteId} ({@code null}/blank clears the catch-all); others preserved. */
     public PlatformSettings withDefaultSiteId(String id) {
         return new PlatformSettings(id, passwordStrength, nodeName, compressionEnabled, brotliEnabled, gzipEnabled, smtp,
-                settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
+                settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /** This value with a new {@link #passwordStrength} ({@code null}/blank restores the default); others preserved. */
     public PlatformSettings withPasswordStrength(String strength) {
         return new PlatformSettings(defaultSiteId, strength, nodeName, compressionEnabled, brotliEnabled, gzipEnabled,
-                smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
+                smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /** This value with a new {@link #smtp} platform-mail block ({@code null} clears it); others preserved. */
     public PlatformSettings withSmtp(Smtp mail) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, mail, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
+                gzipEnabled, mail, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /** With {@code who} as the one who last changed where platform mail goes ({@code null}: the superadmin's own). */
     public PlatformSettings withMailChangedBy(String who) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, who);
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, who,
+                scriptHosts, siteScriptHosts);
     }
 
     /**
@@ -283,19 +329,22 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
      */
     public PlatformSettings withSettings(Map<String, String> newSettings) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, newSettings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
+                gzipEnabled, smtp, newSettings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /** With {@code levels} as the console's log levels (logger name → level). */
     public PlatformSettings withLogLevels(Map<String, String> levels) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, embedHosts, levels, siteStorageCeilings, mailChangedBy);
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, levels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /** With {@code hosts} as the approved embed hosts. */
     public PlatformSettings withEmbedHosts(List<EmbedHost> hosts) {
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, hosts, logLevels, siteStorageCeilings, mailChangedBy);
+                gzipEnabled, smtp, settings, siteQuotas, hosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /**
@@ -310,7 +359,8 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
             next.put(siteId, bytes);
         }
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, next, embedHosts, logLevels, siteStorageCeilings, mailChangedBy);
+                gzipEnabled, smtp, settings, next, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     /**
@@ -325,10 +375,31 @@ public record PlatformSettings(String defaultSiteId, String passwordStrength, St
             next.put(siteId, bytes);
         }
         return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
-                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, next, mailChangedBy);
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, next, mailChangedBy,
+                scriptHosts, siteScriptHosts);
     }
 
     private static Optional<String> trimmed(String s) {
         return (s == null || s.isBlank()) ? Optional.empty() : Optional.of(s.trim());
+    }
+
+    /** This value with a new {@link #scriptHosts} catalog; others preserved. */
+    public PlatformSettings withScriptHosts(List<ScriptHost> hosts) {
+        return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                hosts, siteScriptHosts);
+    }
+
+    /** With {@code ids} as the script hosts assigned to {@code siteId}, or none when empty; others preserved. */
+    public PlatformSettings withSiteScriptHosts(String siteId, List<String> ids) {
+        Map<String, List<String>> next = new TreeMap<>(siteScriptHosts);
+        if (ids == null || ids.isEmpty()) {
+            next.remove(siteId);
+        } else {
+            next.put(siteId, List.copyOf(ids));
+        }
+        return new PlatformSettings(defaultSiteId, passwordStrength, nodeName, compressionEnabled, brotliEnabled,
+                gzipEnabled, smtp, settings, siteQuotas, embedHosts, logLevels, siteStorageCeilings, mailChangedBy,
+                scriptHosts, next);
     }
 }

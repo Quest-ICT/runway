@@ -131,6 +131,21 @@ class SiteInsightsServiceTest {
         assertTrue(r.loggingEnabled());
     }
 
+    /** The console's sign-in is no page, and where it was taken off a public host its 404 is no broken link. */
+    @Test
+    void theConsolesOwnAddressesAreNeitherPagesNorBrokenLinks() throws IOException {
+        append("acme", TODAY,
+                line(TODAY, "08:00:00", "GET", "/login", 200),
+                line(TODAY, "08:01:00", "GET", "/login", 404),
+                line(TODAY, "08:02:00", "GET", "/reset", 404),
+                line(TODAY, "08:03:00", "GET", "/forgot-password", 200),
+                line(TODAY, "08:04:00", "GET", "/logout", 404),
+                line(TODAY, "08:05:00", "GET", "/login-help", 404));
+        Report r = service().report("acme", 7);
+        assertEquals(0, r.pageViews());
+        assertEquals(List.of("/login-help"), r.topNotFound().stream().map(PathCount::path).toList());
+    }
+
     @Test
     void malformedOverlongAndUnterminatedLinesAreIgnored() throws IOException {
         String overlong = line(TODAY, "08:00:00", "GET", "/" + "x".repeat(SiteInsightsService.MAX_LINE_BYTES), 404);

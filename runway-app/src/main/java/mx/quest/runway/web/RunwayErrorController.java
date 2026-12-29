@@ -6,8 +6,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Predicate;
 import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteContextFilter;
 import mx.quest.runway.site.SiteResolver;
+import mx.quest.runway.site.SiteScriptHosts;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.error.ErrorController;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
@@ -46,8 +50,21 @@ public class RunwayErrorController implements ErrorController {
 
     private final SiteResolver siteResolver;
     private final ErrorPages errorPages;
+    /** Whether only the consoles answer on a host name ({@link SiteScriptHosts#keepsPagesOff}). */
+    private final Predicate<String> noPages;
 
+    @Autowired
+    public RunwayErrorController(SiteResolver siteResolver, ErrorPages errorPages, SiteScriptHosts scripts) {
+        this(siteResolver, errorPages, scripts::keepsPagesOff);
+    }
+
+    /** With a site's own error page on every name that reaches it. */
     public RunwayErrorController(SiteResolver siteResolver, ErrorPages errorPages) {
+        this(siteResolver, errorPages, serverName -> false);
+    }
+
+    private RunwayErrorController(SiteResolver siteResolver, ErrorPages errorPages, Predicate<String> noPages) {
+        this.noPages = noPages;
         this.siteResolver = Objects.requireNonNull(siteResolver, "siteResolver");
         this.errorPages = Objects.requireNonNull(errorPages, "errorPages");
     }
@@ -67,10 +84,16 @@ public class RunwayErrorController implements ErrorController {
         if (!refusedConsole && ApiPaths.isApi(path)) {
             return apiError(status, path);
         }
-        if (isConsoleError(request)) {
-            String home = AppRealmPaths.isAppRealm(path) ? "/__app"
-                    : path.startsWith("/__admin") ? "/__admin" : "/";
+        // The host is asked about here too: a request refused before the site was bound carries no mark.
+        boolean consoleHost = onConsoleHost(request) || siteResolver.isConsoleHost(request.getServerName());
+        if (isConsoleError(request) || consoleHost) {
+            String home = AppRealmPaths.isAppRealm(path) && !refusedConsole ? "/__app"
+                    : path.startsWith("/__admin") || consoleHost ? "/__admin" : "/";
             return consoleError(status, home);
+        }
+        // Where only the consoles answer, no page of the site may, its error page included: it has the same scripts.
+        if (noPages.test(request.getServerName())) {
+            return errorPages.render(null, Locale.ENGLISH, status);
         }
         // A public tenant page: the site's own error page composed through its master, else the kernel's
         // master-independent static fallback. Re-resolve by host (the per-request binding is gone here).
@@ -79,42 +102,12 @@ public class RunwayErrorController implements ErrorController {
         return errorPages.render(site.orElse(null), locale, status);
     }
 
-    /** The problem document for an error on an admin API path, by status; the code names the kind of failure. */
+    /** The problem document for an error on an admin API path ({@link ApiProblems#ofStatus}). */
     private static ResponseEntity<String> apiError(HttpStatus status, String path) {
-        String code;
-        String detail;
-        switch (status) {
-            case NOT_FOUND -> {
-                code = "not-found";
-                detail = "Nothing is served at this path. The API's description lists every operation: "
-                        + "GET /__api/v1/app/openapi.json.";
-            }
-            case BAD_REQUEST -> {
-                code = "request.rejected";
-                detail = "The request was refused before it reached an operation: its path or headers are not "
-                        + "acceptable (an encoded or dot segment, for example). Send the plain path.";
-            }
-            case PAYLOAD_TOO_LARGE, CONTENT_TOO_LARGE -> {
-                code = "request.too-large";
-                detail = "The request body is larger than this operation accepts.";
-            }
-            case REQUEST_TIMEOUT -> {
-                code = "request.timeout";
-                detail = "The request body arrived too slowly. Send it again at a steady rate.";
-            }
-            default -> {
-                code = status.is5xxServerError() ? "internal.error" : "request.failed";
-                detail = status.is5xxServerError()
-                        ? "The server failed to complete the request. The server log has the details."
-                        : "The request could not be completed (" + status.value() + ").";
-            }
-        }
-        String body = new String(ApiProblems.toBytes(ApiProblem.of(status, code, detail, path)),
-                StandardCharsets.UTF_8);
         return ResponseEntity.status(status)
                 .cacheControl(CacheControl.noStore())
                 .contentType(MediaType.parseMediaType(ApiProblem.MEDIA_TYPE))
-                .body(body);
+                .body(new String(ApiProblems.toBytes(ApiProblems.ofStatus(status, path)), StandardCharsets.UTF_8));
     }
 
     /**
@@ -153,12 +146,17 @@ public class RunwayErrorController implements ErrorController {
 
     /**
      * Whether an error of this request is answered with the console's own error page: one on a console or reserved path,
-     * unless the path was refused on this host. {@link CspFilter} asks too, so that a page and its policy agree.
+     * unless the path was refused on this host, and every one on a site's console address. {@link CspFilter} asks too, so that a page and its policy agree.
      */
     static boolean isConsoleError(HttpServletRequest request) {
         String path = RequestPaths.decode(originalPath(request));
-        return request.getAttribute(ConsoleHostFilter.REFUSED_ATTRIBUTE) == null
+        return onConsoleHost(request) || request.getAttribute(ConsoleHostFilter.REFUSED_ATTRIBUTE) == null
                 && (AppRealmPaths.isAppRealm(path) || path.startsWith("/__"));
+    }
+
+    /** On a site's console address no error is answered with the site's own error page, which may carry its scripts. */
+    private static boolean onConsoleHost(HttpServletRequest request) {
+        return request.getAttribute(SiteContextFilter.CONSOLE_HOST_ATTRIBUTE) != null;
     }
 
     private static String originalPath(HttpServletRequest request) {

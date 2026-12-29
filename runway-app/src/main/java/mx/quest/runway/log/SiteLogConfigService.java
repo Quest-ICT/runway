@@ -1,66 +1,84 @@
 package mx.quest.runway.log;
 
 import java.io.IOException;
-import java.nio.file.Path;
+import java.util.Optional;
+import java.util.function.UnaryOperator;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.site.SiteChangedEvent;
+import mx.quest.runway.site.SiteSettingsFile;
 import mx.quest.runway.storage.StorageLayout;
-import mx.quest.runway.storage.StoreCache;
 import mx.quest.runway.storage.YamlStore;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 
 /**
  * Reads and writes a site's {@link SiteLogConfig} ({@code sites/<id>/log.yml}). Cached per site (the capture
- * daemon reads it while writing), evicted on save and on {@link SiteChangedEvent}.
+ * daemon reads it while writing); it is read, changed and announced as {@link SiteSettingsFile} describes.
  */
 @Service
 public class SiteLogConfigService {
 
-    private static final Logger log = LoggerFactory.getLogger(SiteLogConfigService.class);
-    private static final String FILE = "log.yml";
+    private final SiteSettingsFile<SiteLogConfig> file;
 
-    private final StorageLayout layout;
-    private final YamlStore store;
-    private final StoreCache<String, SiteLogConfig> cache = new StoreCache<>(512);
-
+    /** Without anyone to tell about a change (a tool or a test). */
     public SiteLogConfigService(StorageLayout layout, YamlStore store) {
-        this.layout = layout;
-        this.store = store;
+        this(layout, store, event -> { });
     }
 
+    @Autowired
+    public SiteLogConfigService(StorageLayout layout, YamlStore store, ApplicationEventPublisher events) {
+        this.file = new SiteSettingsFile<>("log.yml", layout, store, SiteLogConfig.DEFAULT,
+                SiteSettingsFile.Format.of(SiteLogConfig.class), events);
+    }
+
+    /** The site's settings (cached; {@link SiteLogConfig#DEFAULT} when unset). */
     public SiteLogConfig get(String siteId) {
-        return cache.get(siteId, this::load);
+        return file.get(siteId);
     }
 
-    public void save(String siteId, SiteLogConfig config) throws IOException {
-        store.write(file(siteId), config);
-        cache.invalidate(siteId);
+    /**
+     * Whether {@link #get} is what the site chose. {@code false} while {@code log.yml} is there but nothing was ever
+     * read from it: the site may keep its logs for longer than {@link #get} says.
+     */
+    public boolean known(String siteId) {
+        return file.reading(siteId).known();
     }
 
+    /**
+     * The settings as the file has them now, read past the cache; empty when the file cannot be read. For deleting old
+     * logs: that cannot be undone, so it never rests on a value read earlier or on a default in place of the file's.
+     */
+    public Optional<SiteLogConfig> stored(String siteId) {
+        SiteSettingsFile.Reading<SiteLogConfig> now = file.reread(siteId);
+        return now.readable() ? Optional.of(now.value()) : Optional.empty();
+    }
+
+    /**
+     * Replaces the site's settings.
+     *
+     * @throws IOException if the write fails
+     */
+    public void save(String siteId, SiteLogConfig next) throws IOException {
+        update(siteId, now -> next);
+    }
+
+    /**
+     * Changes the settings as they are stored now ({@link SiteSettingsFile#update}).
+     *
+     * @throws IOException if the write fails
+     */
+    public SiteSettingsFile.Change<SiteLogConfig> update(String siteId, UnaryOperator<SiteLogConfig> change)
+            throws IOException {
+        return file.change(siteId, change);
+    }
+
+    /** Evict the affected site's entry on any change of the site (delete, restore, reload, a peer's change). */
     @EventListener
     @Order(KernelEventOrder.STORES)
     public void onSiteChanged(SiteChangedEvent event) {
-        // Only a wholesale rewrite (delete/restore) changes log.yml out of band; save() self-evicts. Evicting on
-        // every kind (e.g. suspend/resume) is a needless re-read.
-        if (event.isWholesaleReplacement()) {
-            cache.invalidate(event.siteId());
-        }
-    }
-
-    private SiteLogConfig load(String siteId) {
-        try {
-            return store.read(file(siteId), SiteLogConfig.class).orElse(SiteLogConfig.DEFAULT);
-        } catch (IOException | RuntimeException e) {
-            log.warn("could not read {} for site '{}': {}", FILE, siteId, e.toString());
-            return SiteLogConfig.DEFAULT;
-        }
-    }
-
-    private Path file(String siteId) {
-        return layout.siteDir(siteId).resolve(FILE);
+        file.onSiteChanged(event);
     }
 }

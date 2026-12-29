@@ -5,6 +5,7 @@ import java.io.Reader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -181,10 +182,33 @@ public class SiteMessagesStore {
      * @param locales     the site's available locales, default first (maps the default to the base file)
      * @param upserts     locale-tag → (key → value) edits; a blank value removes that key from that locale
      * @param removedKeys keys to remove from every locale (may be empty)
+     * @return what changed: less than was asked when some of it was so already
      * @throws IOException if a file read/write/delete fails
      */
-    public void merge(String siteId, List<Locale> locales,
-                      Map<String, Map<String, String>> upserts, Set<String> removedKeys) throws IOException {
+    public Merged merge(String siteId, List<Locale> locales,
+                        Map<String, Map<String, String>> upserts, Set<String> removedKeys) throws IOException {
+        return merge(siteId, locales, upserts, removedKeys, true);
+    }
+
+    /** What {@link #merge} would change now, changing nothing. */
+    public Merged previewMerge(String siteId, List<Locale> locales, Map<String, Map<String, String>> upserts,
+                               Set<String> removedKeys) throws IOException {
+        return merge(siteId, locales, upserts, removedKeys, false);
+    }
+
+    /**
+     * What a {@link #merge} changed.
+     *
+     * @param values  the texts, one per key and locale, that were set to something else or cleared
+     * @param removed the removed keys that at least one locale had
+     */
+    public record Merged(int values, int removed) {
+    }
+
+    private Merged merge(String siteId, List<Locale> locales, Map<String, Map<String, String>> upserts,
+                         Set<String> removedKeys, boolean write) throws IOException {
+        int values = 0;
+        Set<String> gone = new HashSet<>();
         Map<String, Map<String, String>> ups = upserts == null ? Map.of() : upserts;
         Set<String> removed = removedKeys == null ? Set.of() : removedKeys;
         ReentrantLock lock = lockFor(siteId);
@@ -198,7 +222,8 @@ public class SiteMessagesStore {
                 }
                 Path file = file(siteId, locale, isDefault(locale, locales));
                 Map<String, String> next = new TreeMap<>(read(file));
-                boolean changed = false;
+                int before = values;
+                boolean dropped = false;
 
                 // Upserts: non-blank ⇒ put; blank ⇒ remove that key from THIS locale only.
                 for (Map.Entry<String, String> e : forLocale.entrySet()) {
@@ -208,22 +233,24 @@ public class SiteMessagesStore {
                     }
                     String value = e.getValue();
                     if (value == null || value.isBlank()) {
-                        changed |= next.remove(key) != null;
+                        values += next.remove(key) != null ? 1 : 0;
                     } else {
-                        changed |= !value.equals(next.put(key, value)); // put returns the prior value (null if new)
+                        values += value.equals(next.put(key, value)) ? 0 : 1; // put returns the prior value (null if new)
                     }
                 }
                 // Removals: drop the key from every locale (removal wins over an upsert of the same key above).
                 for (String rk : removed) {
                     String key = rk == null ? null : rk.strip();
-                    if (key != null && !key.isEmpty()) {
-                        changed |= next.remove(key) != null;
+                    if (key != null && !key.isEmpty() && next.remove(key) != null) {
+                        dropped = true;
+                        gone.add(key);
                     }
                 }
-                if (changed) {
+                if (write && (dropped || values > before)) {
                     writeOrDelete(file, next);
                 }
             }
+            return new Merged(values, gone.size());
         } finally {
             lock.unlock();
         }

@@ -7,10 +7,12 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import mx.quest.runway.site.Site;
+import mx.quest.runway.site.SiteContextFilter;
 import mx.quest.runway.site.SiteResolver;
 import mx.quest.runway.api.ApiPaths;
 import mx.quest.runway.web.AppRealmPaths;
 import mx.quest.runway.web.RequestPaths;
+import mx.quest.runway.web.SiteConsoleHostFilter;
 import mx.quest.runway.web.TenantConsolePaths;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -38,7 +40,8 @@ public class BandwidthLimitFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain chain) throws ServletException, IOException {
         Site site = siteResolver.current().orElse(null);
-        if (site != null && bandwidth.isOverQuota(site.id()) && !isExempt(RequestPaths.normalized(request))) {
+        if (site != null && bandwidth.isOverQuota(site.id()) && !isExempt(RequestPaths.normalized(request))
+                && !isConsoleAction(request)) {
             response.setStatus(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
             response.setHeader("Retry-After", "3600");
             response.setContentType("text/plain;charset=UTF-8");
@@ -48,6 +51,16 @@ public class BandwidthLimitFilter extends OncePerRequestFilter {
             return;
         }
         chain.doFilter(request, response);
+    }
+
+    /**
+     * On the site's own console address, what a console screen posts to a plugin still works. The site's files do not:
+     * anyone can fetch them there, so letting them through would be a way around the cap, and the page preview does
+     * without styles and pictures until it is lifted.
+     */
+    private static boolean isConsoleAction(HttpServletRequest request) {
+        return request.getAttribute(SiteContextFilter.CONSOLE_HOST_ATTRIBUTE) != null
+                && !SiteConsoleHostFilter.isSiteFile(RequestPaths.normalized(request));
     }
 
     /**

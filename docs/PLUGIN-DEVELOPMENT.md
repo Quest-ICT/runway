@@ -228,6 +228,17 @@ Then depend on `mx.quest:runway-spi:<ver>` (`provided`) and `mx.quest:runway-spi
 | an HTTP route on the site | `EndpointContributor` (`Route`, `Route.anonymousPost` for a public form) | a `@Controller` outside the console prefixes, a servlet `Filter` |
 | tables in PostgreSQL or MariaDB | the `database` plugin's own SPI (`Databases`, `DatabaseConsumer`, migrations shipped in your jar; `requires: [ "database >= 1.0.0" ]`): `plugins/docs/PLUGIN-AUTHORING-GUIDE.md` §7.14, example `plugins/runway-demo-database/` | a JDBC driver or pool of your own, a connection string in your settings |
 | an absolute URL in head markup | `HeadContext.origin()` (1.0.0) | the `Host` header |
+| a link from a console screen to the public site | the site's base URL (`SiteView.baseUrl()`) and the path | a path alone (next paragraph) |
+
+**A site's console may be on another host than its pages.** Since 1.6.0 the operator can give a site's console an address
+of its own. There, your screens under `/__admin/<id>` work, and so does a route that is neither `GET` nor anonymous, which
+is what a console screen posts to. Your `GET` and anonymous routes are your public side and answer `404`. So:
+
+- link to a public address (`/sitemap.xml`, a page) with the site's base URL in front. A link with the path alone still
+  works for a person who follows it over `https`: the kernel sends the browser to the same address on the site's public
+  host. An image, a `fetch` or a form that uses such a path gets the `404`;
+- read what a screen needs through a controller under `/__admin/<id>`, not through your public `GET` route;
+- do not expect a signed-in user on a public route: a site manager is signed in only where the console answers.
 
 **How the kernel enforces it** — each is a **Blocked** plugin with the reason in its row on the **Plugins** screen,
 never a boot failure: a `mainClass` without `requiresSpi` (or below `>=0.4.0`); a reference in your own jars to a
@@ -303,7 +314,9 @@ with a query string on a page whose page or master template anchors any widget i
 data that moves on its own (search results). So `?q=` results are always current; the same page without a query is
 cached and revalidated like any other.
 
-**Scripts and the CSP nonce.** On public pages the kernel sends `script-src 'nonce-<x>' 'strict-dynamic' …`
+**Scripts and the CSP nonce.** On the public pages of a site with the strict policy (ADMINISTRATION §8.4) there is no nonce:
+only files from the site itself, and from hosts the operator assigned to it, run, whatever loads them. On other public
+pages the kernel sends `script-src 'nonce-<x>' 'strict-dynamic' …`
 and, at the response edge, adds `nonce="<x>"` to every executable `<script>` in the finished page — including the
 ones your `ContentWidget` or `HeadContributor` emitted. So **emit plain `<script src="…">` tags and do nothing
 about nonces** (no SPI carries one, by design). Rules that keep your scripts working under `enforce`: never load a
@@ -537,12 +550,13 @@ it, in that locale's language, which is what visitors read there. The render is 
 duration, and it works with or without a request. The chrome (header, navigation, footer) is outside the slot and
 never returned: every page carries the same words there. Only a published page is rendered; if a render fails, the
 page file's own slot text is returned instead (its literal text stays searchable) and the failure is logged once
-per page and locale. The rendered text is **cached** per page and locale under a fingerprint of the page's and its master's
-file times and the site's bundle fingerprint, so an engine that rebuilds its index often (search-lucene's 30 s
+per page and locale. The rendered text is **cached** per page and locale under a fingerprint of the page's file
+times, the content of the site's templates that are not pages (its master and every fragment, since a page may include
+any of them) and the site's bundle fingerprint, so an engine that rebuilds its index often (search-lucene's 30 s
 backstop) re-renders only what changed; page, content, site and plugin-settings events drop a site's entries, and
 an entry is re-rendered after 10 minutes whatever its fingerprint says (a content widget's own data has none).
-A Messages-screen save announces a change to the whole pages corpus, so search indexes rebuild from the
-new strings.
+A change of the site's messages or of a fragment announces a change to the whole pages corpus (`id` = `null`), so
+search indexes rebuild from the new text.
 
 **Announcing your changes (`ContentChanges`, 0.6.0).** After every mutation of your content — an item created,
 edited, deleted, published, unpublished, or the whole corpus replaced (`id` = `null`) — call
@@ -615,7 +629,11 @@ under `/__admin/<yourId>` (tenant console) or `/__app/<yourId>` (application con
 and CSRF apply, and gate each handler with `@authz.may(…)`. Your content template — and your admin fragments and
 dashboard cards — may rely on exactly this: the variables `tenantSiteId` (the bound site on the tenant console,
 `null` on the application console) and `_csrf`; the expressions `${@<your own bean>…}` and `${@authz.may('…')}`; and
-`#{…}` messages from your bundle. Nothing else in the shell's model is promised.
+`#{…}` messages from your bundle. Nothing else in the shell's model is promised. A site's console can have an address of
+its own (since 1.6.0, Administration §10), where the site's public pages and your plugin's `GET` and anonymous routes
+answer `404`: a tenant console page must get its data from its own handlers, and link to a public page by its full address
+(the site's base URL), not by a path. A `POST` to one of your non-anonymous routes is served on both,
+but the signed-in manager is there only on the console address.
 
 **Test with the testkit.** `mx.quest:runway-spi-testkit` (test scope, same version as `runway-spi`) has
 in-memory fakes that apply the kernel's input rules — `FakePluginSettings` for SPI `0.4.0`; `TempDirSiteFiles`

@@ -33,6 +33,7 @@ import org.springframework.core.Ordered;
  *   CORE_ROUTE_FORM_CAPTURE 58                TENANT        RouteFormCaptureFilter (reads a plugin route's form body)
  *   CORE_FORM_CONTENT      59                 TENANT        RouteAwareFormContentFilter (PUT/PATCH/DELETE forms)
  *   CORE_SUSPENDED_SITE    60                 TENANT        SuspendedSiteFilter (503s a suspended tenant)
+ *   CORE_SITE_CONSOLE_HOST 61                 TENANT        SiteConsoleHostFilter (a site's console on its own host)
  *   CORE_QUARANTINED_SITE  65                 TENANT        QuarantinedSiteFilter (503s a quarantined admin)
  *   CORE_MAINTENANCE       68                 TENANT        MaintenanceSiteFilter (503s a self-maintenance tenant)
  *   CORE_BANDWIDTH_LIMIT   69                 TENANT        BandwidthLimitFilter (503s a tenant over its quota)
@@ -177,6 +178,14 @@ public final class FilterOrder {
      * serves {@code robots.txt} and the sitemap.
      */
     public static final int CORE_SEARCH_ENGINES = 62;
+
+    /**
+     * {@link SiteConsoleHostFilter} — for a site with a console address of its own: refuses the console on its public
+     * hosts and its public pages on the console host. Inner of {@link #CORE_SITE_CONTEXT} (it reads the bound site)
+     * and of {@link #CORE_SUSPENDED_SITE} (a suspended site answers {@code 503} everywhere); outer of
+     * {@link #CORE_SECURITY}, so a refused sign-in page touches no session.
+     */
+    public static final int CORE_SITE_CONSOLE_HOST = 61;
 
     /** {@code QuarantinedSiteFilter} — inner of suspended, outer of security; 503s a quarantined admin surface. */
     public static final int CORE_QUARANTINED_SITE = 65;

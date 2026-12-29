@@ -10,6 +10,8 @@ import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -18,6 +20,7 @@ import mx.quest.runway.site.SiteContextFilter;
 import mx.quest.runway.spi.model.HeadContext;
 import mx.quest.runway.web.CspScriptAllowlist;
 import mx.quest.runway.web.PublicPageNonce;
+import mx.quest.runway.web.SiteScripts;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -57,7 +60,7 @@ import org.springframework.web.filter.OncePerRequestFilter;
  * {@code preload as=script}…) from a URL the host-allowlist policy refused — under {@code 'strict-dynamic'} the
  * browser fetches such a preload from any host; one it cannot remove (inside a raw-text element or an
  * {@code <iframe srcdoc>}), or a body whose tokenization the scanner cannot follow with certainty, withdraws the
- * nonce the same way as a copied nonce. Neither step runs once the nonce is
+ * nonce the same way as a copied nonce. A site with the strict policy gets none of this: its policy carries no nonce. Neither step runs once the nonce is
  * withdrawn: the host-allowlist policy blocks both scripts and preloads by itself. Buffering is therefore decoupled
  * from "any head contributor present": with the feature configured, every page is buffered. Any other body (a
  * download, an image, a static HTML file) streams once it is larger than the little the wrapper holds
@@ -111,8 +114,11 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
     private final PublicPageNonce publicNonce;
     /** Which scripts may carry the public nonce: those the host-allowlist {@code script-src} allowed. */
     private final CspScriptAllowlist scriptAllowlist;
-    /** Whether a site (by id) has the strict policy, which allows only the site's own scripts. */
+    /** Whether a site (by id) has the strict policy, which sends no nonce. */
     private final Predicate<String> strictSite;
+    private static final int MAX_ALLOWLISTS = 1000;
+    /** The allowlists of sites with script hosts, by source list. */
+    private final Map<String, CspScriptAllowlist> withSiteScripts = new ConcurrentHashMap<>();
 
     public HeadInjectionFilter(HeadContributorRegistry registry) {
         this(registry, DEFAULT_MAX_BUFFER_BYTES, null, null);
@@ -133,7 +139,7 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
         this(registry, publicNonce, scriptAllowlist, siteId -> false);
     }
 
-    /** @param strictSite whether a site (by id) has the strict policy: its pages' scripts are then its own only */
+    /** @param strictSite whether a site (by id) has the strict policy: its pages are then never stamped */
     public HeadInjectionFilter(HeadContributorRegistry registry, PublicPageNonce publicNonce,
                                CspScriptAllowlist scriptAllowlist, Predicate<String> strictSite) {
         this(registry, DEFAULT_MAX_BUFFER_BYTES, publicNonce, scriptAllowlist, strictSite);
@@ -187,7 +193,7 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
         Runnable onOverflow = () -> {
             // The body will stream unrewritten, so it is the healthy representation: its validators go out first.
             holder[0].releaseValidators();
-            if (nonceStamping && request.getAttribute(PublicPageNonce.REQUEST_ATTRIBUTE) != null) {
+            if (nonceStamping && request.getAttribute(PublicPageNonce.REQUEST_ATTRIBUTE) != null && !strict(request)) {
                 PublicPageNonce.withdraw(request);
                 response.setHeader("Cache-Control", "no-store");
             }
@@ -253,8 +259,9 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
         //    'self' closed. One the scanner cannot remove (inside raw text or an <iframe srcdoc>) withdraws the nonce
         //    instead, like a copied one: the allowlist policy then blocks the fetch. So does a body the scanner cannot
         //    follow the browser's tokenizer through: it cannot vouch for what comes after.
+        //    None of it on a strict site: its policy has no nonce and names every host itself, for preloads too.
         boolean nonceWithdrawn = false;
-        if (nonce != null) {
+        if (nonce != null && !strict(request)) {
             URI document = documentUrl(request);
             CspScriptAllowlist allowed = allowlistFor(request);
             if (ScriptNonceStamper.carriesNonce(out, nonce)) {
@@ -337,10 +344,22 @@ public class HeadInjectionFilter extends OncePerRequestFilter {
         }
     }
 
+    /** Whether the site that answered has the strict policy, under which nothing is stamped ({@code CspFilter}). */
+    private boolean strict(HttpServletRequest request) {
+        return request.getAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE) instanceof String siteId
+                && strictSite.test(siteId);
+    }
+
     /** The scripts the policy of this response's site allows, the same as the header {@code CspFilter} sends. */
     private CspScriptAllowlist allowlistFor(HttpServletRequest request) {
-        return request.getAttribute(SiteContextFilter.SITE_ID_ATTRIBUTE) instanceof String siteId
-                && strictSite.test(siteId) ? CspScriptAllowlist.selfOnly() : scriptAllowlist;
+        SiteScripts scripts = SiteScripts.of(request);
+        if (scripts.isEmpty()) {
+            return scriptAllowlist;
+        }
+        if (withSiteScripts.size() > MAX_ALLOWLISTS) {
+            withSiteScripts.clear();
+        }
+        return withSiteScripts.computeIfAbsent(scriptAllowlist.sourceList() + " " + scripts.sourceList(), CspScriptAllowlist::parse);
     }
 
     private static HeadContext headContext(HttpServletRequest request) {

@@ -139,6 +139,13 @@ class LogsScreenTest {
             String html = mvc.perform(get("/__admin/logs").session(sessionFor("admin")))
                     .andReturn().getResponse().getContentAsString();
             assertTrue(html.contains("set to keep logs 200 days") && html.contains("at most 90"), html);
+            // Saving the number the screen shows clears the note, as the note says.
+            String max = org.jsoup.Jsoup.parse(mvc.perform(get("/__admin/logs").session(sessionFor("admin"))).andReturn()
+                    .getResponse().getContentAsString()).select("[name=retentionDays]").attr("value");
+            mvc.perform(post("/__admin/logs").session(sessionFor("admin")).with(csrf()).param("retentionDays", max))
+                    .andExpect(status().is3xxRedirection());
+            assertEquals("90", max);
+            assertEquals(90, logConfigs.get("acme").retentionDays());
         } finally {
             logConfigs.save("acme", new mx.quest.runway.log.SiteLogConfig(true, 30));
         }
