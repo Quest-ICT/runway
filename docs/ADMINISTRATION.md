@@ -1862,9 +1862,10 @@ in the same write that creates it, so a staging copy of a public site is never i
 asks the same about accounts, with *No accounts* in place of *Keep* (then only a superadmin you assign to it, or one
 assigned to every site, can manage it). A restore
 **refuses a backup of another site** (its `manifest.yml` or `site.yml` names a different site id) and changes
-nothing: *This backup is of site "a", not "b"*. Restoring one site's backup over another would leave the target with
-the other site's identity; bring it in with **Create a site from a backup** instead. Each restore's activity line
-records the choices (`users=… routing=… searchEngines=…`), and the restore's log line says whether the site is
+nothing: *This backup is of site "a", not "b"*, so a wrong file never overwrites a site. Bring it in with **Create a
+site from a backup**, or, when you mean to replace this site's content with the other's, name that site (*Bringing
+another site's content into a site*, §13). Each restore's activity line
+records the choices (`users=… routing=… searchEngines=…`, and `fromSite=…` when you named one), and the restore's log line says whether the site is
 hidden from search engines afterwards. A host is a plain DNS name: no scheme, path,
 port (`example.com:8080`), wildcard (`*.example.com`) or underscore, and an international name is written in its
 `xn--` form. The port is never part of the match: a site answers on its hosts on whatever port Runway listens on.
@@ -3090,6 +3091,10 @@ choices: with the backup's, the next daily clean-up could delete the journal the
 different, the restore and its dry run say so among the warnings. A site created from a backup starts its own logs, with
 the backup's log settings.
 
+**Two more warnings, on the screen and in the API's report** (its dry run too): the restore leaves the site with no
+accounts of its own, because you brought the backup's and it carries none (a transfer copy never does); and the site's
+**strict policy** went on or off, because it comes from the backup like the rest of the content.
+
 **Pending editorial work travels with the site.** On a site whose manager has turned on review
 (*Site Manager & Designer Guide* §10), changes waiting for approval are kept beside their pages under
 `sites/<id>/templates/.pending/<slug>/`. They are site content, never served, listed or indexed: a backup
@@ -3114,6 +3119,39 @@ own users with their password hashes and permissions, unless you chose to bring 
 accounts (the account choices are explained in §10, with the restore). The new site starts **active**. Its **superadmins** do not
 come with it: they live in `external/site-users.yml`, outside the site folder, so assign one on **Site master
 users** (§10) — until then only the site's own users (and a superadmin assigned `"*"`, §10) can manage the new site.
+
+**Bringing another site's content into a site.** For a development site and its production site that have different
+ids, on one server or on two. On `/__app/backups`, in the row of the site to update, choose the other site's backup and
+type that site's id in *Another site's backup: its id*, then *Restore*. The API's platform restore takes the same as
+`"fromSite": "shop-dev"`, with a dry run; `routing` and `searchEngines` may be left out.
+
+- **The site stays itself.** It keeps its id, name, hosts, base URL, console address, suspension, maintenance mode and
+  search-engines setting, whatever the lists beside the file say. The API refuses a call that asks for the backup's
+  (`400 backup.invalid-option`). Its logs, log settings, superadmins and script hosts stay too, as in every restore.
+- **Everything else comes from the backup** and replaces what the site had: pages, files, languages, editorial level, the
+  settings of its plugins and what they keep in the site's folder (contact messages, for example). For the accounts you
+  choose, as in any restore; *Keep this site's accounts* is the usual choice here. Save a backup of the site first: it is
+  the only way back.
+- **With a transfer copy, choose *Keep this site's accounts***: it carries no accounts, so any other choice leaves the site
+  with none. Its secrets are blank too.
+- **A backup of any site but the one you named is refused**, one of the site itself included. For the site's own backup
+  leave the field empty (on the screen its own id does the same; the API refuses it).
+
+Check these afterwards, because they come from the other site:
+
+- **Login protection.** The site now has the other site's settings: **no CAPTCHA on sign-in and password recovery if that
+  site had none**, as a development site often has not, or that site's CAPTCHA keys. If its reCAPTCHA key does not list
+  this site's host names at Google, the challenge cannot be passed and people cannot sign in (§12.3). If the secret cannot
+  be read here (next point), no CAPTCHA is asked until you type it again.
+- **Secrets in the settings of its plugins.** They are encrypted with the secret key of the server that saved them (§8):
+  one from a server with another key cannot be read here, so type it again.
+- **The strict policy** (*Use the strict policy on the public pages*, on Site config) and the site's embed hosts. A change of
+  the strict policy is said when the restore ends.
+- **Links** written in the content with the other site's host name, and codes made for it, such as a search engine's
+  verification code. They are not changed.
+
+A site's own console and a site token cannot do this: they restore only backups of their own site. On 1.6.0 and earlier
+a platform restore refuses the archive too.
 
 **Backup vs transfer copy — two different files.** A backup must be complete or it is not a backup, which
 means it carries the site's user accounts (with their password hashes), its per-plugin credentials, and the
@@ -3144,8 +3182,8 @@ with:
   submitted and returned them (often email addresses) and the reviewer's free-text note. The recipient gets the
   site as published. The archive's `manifest.yml` lists every omission under `omitted:`, and the site's
   **Backups** screen shows, under the transfer button, what a copy made now would leave out. A transfer copy is
-  brought in with **Create a site from a backup** (a restore refuses it over a site with another id, since the copy
-  keeps its own site's id): the omitted files are simply absent, and every plugin treats an absent file as empty.
+  brought in with **Create a site from a backup** (a restore refuses it over a site with another id unless you name
+  its site, since the copy keeps its own site's id): the omitted files are simply absent, and every plugin treats an absent file as empty.
 
 A **full backup keeps everything**, personal data included — it is for recovering this site, and a backup that
 silently dropped submissions would not restore the site you had. Treat backup files accordingly. Note also that

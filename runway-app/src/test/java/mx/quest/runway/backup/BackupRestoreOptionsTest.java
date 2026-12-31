@@ -14,6 +14,7 @@ import java.util.Set;
 import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserStore;
+import mx.quest.runway.site.SearchEngines;
 import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
@@ -70,6 +71,61 @@ class BackupRestoreOptionsTest {
                 RestoreOptions.site(RestoreOptions.Users.REPLACE))).isInstanceOf(SiteMismatchException.class);
         assertThatThrownBy(() -> svc.restore("bravo", new ByteArrayInputStream(alpha), true))
                 .as("the console's older entry points get the same guard").isInstanceOf(SiteMismatchException.class);
+    }
+
+    /** Named on purpose, another site's content comes in and the target stays itself. */
+    @Test
+    void anotherSitesArchiveNamedOnPurposeBringsItsContentAndTheSiteStaysItself() throws IOException {
+        Site alpha = sites.find("alpha").orElseThrow();
+        sites.save(new Site("alpha", "Alpha dev", alpha.hosts(), Locale.FRENCH, List.of(Locale.FRENCH, Locale.ENGLISH),
+                "https://alpha.test", SiteStatus.SUSPENDED).withMaintenance(true, "dev is down")
+                .withSearchEngines(SearchEngines.HIDDEN).withConsoleUrl("https://admin.alpha.test"));
+        content("alpha", "static/new.txt");
+        users("alpha", user("dev-admin", true));
+        sites.save(sites.find("bravo").orElseThrow().withBaseUrl("https://bravo.test")
+                .withConsoleUrl("https://admin.bravo.test"));
+        content("bravo", "static/old.txt");
+        byte[] archive = backup("alpha");
+        Site before = sites.find("bravo").orElseThrow();
+        RestoreOptions options = RestoreOptions.fromOtherSite(RestoreOptions.Users.DISABLE, "alpha");
+
+        RestoreReport dry = svc.inspect("bravo", new ByteArrayInputStream(archive), options);
+        assertThat(sites.find("bravo").orElseThrow()).as("a dry run changes nothing").isEqualTo(before);
+        RestoreReport done = svc.restore("bravo", new ByteArrayInputStream(archive), options);
+
+        sites.evict("bravo");
+        Site after = sites.find("bravo").orElseThrow();
+        assertThat(after).isEqualTo(before.withConfig("bravo", Locale.FRENCH, List.of(Locale.FRENCH, Locale.ENGLISH)));
+        assertThat(layout.siteDir("bravo").resolve("static/new.txt")).exists();
+        assertThat(layout.siteDir("bravo").resolve("static/old.txt")).doesNotExist();
+        assertThat(usernames("bravo")).containsExactly("dev-admin");
+        assertThat(sites.find("alpha").orElseThrow().hosts()).containsExactly("alpha.test");
+        for (RestoreReport report : List.of(dry, done)) {
+            assertThat(report.routing().hosts()).containsExactly("bravo.test");
+            assertThat(report.searchEngines().result()).isEqualTo("visible");
+            assertThat(report.users().accounts()).extracting(RestoreReport.Account::enabled).containsOnly(false);
+        }
+        // The next backup is the site's own again, so an ordinary restore takes it.
+        svc.restore("bravo", new ByteArrayInputStream(backup("bravo")), RestoreOptions.site(RestoreOptions.Users.KEEP));
+    }
+
+    @Test
+    void onlyTheNamedSitesArchiveIsTaken() throws IOException {
+        site("charlie", List.of(), SiteStatus.ACTIVE);
+        content("bravo", "static/old.txt");
+        RestoreOptions fromAlpha = RestoreOptions.fromOtherSite(RestoreOptions.Users.KEEP, "alpha");
+        for (String wrong : List.of("charlie", "bravo")) {
+            byte[] archive = backup(wrong);
+            assertThatThrownBy(() -> svc.inspect("bravo", new ByteArrayInputStream(archive), fromAlpha))
+                    .isInstanceOf(SiteMismatchException.class);
+            SiteMismatchException refused = (SiteMismatchException) catchIt(
+                    () -> svc.restore("bravo", new ByteArrayInputStream(archive), fromAlpha));
+            assertThat(refused.archiveSiteId()).isEqualTo(wrong);
+            assertThat(refused.targetSiteId()).isEqualTo("alpha");
+        }
+        assertThat(layout.siteDir("bravo").resolve("static/old.txt")).exists();
+        assertThatThrownBy(() -> new RestoreOptions(RestoreOptions.Users.KEEP, RestoreOptions.Routing.ARCHIVE, true,
+                RestoreOptions.SearchEnginesChoice.KEEP, null, "alpha")).isInstanceOf(IllegalArgumentException.class);
     }
 
     // --- users ---
@@ -196,6 +252,60 @@ class BackupRestoreOptionsTest {
                 RestoreOptions.site(RestoreOptions.Users.REPLACE))).isInstanceOf(IOException.class);
     }
 
+    // --- what a restore warns about ---
+
+    /** Bringing the accounts of an archive that has none empties the site's: said before and after, never when kept. */
+    @Test
+    void aRestoreThatLeavesNoAccountsSaysSo() throws IOException {
+        users("alpha", user("admin", true));
+        ByteArrayOutputStream transfer = new ByteArrayOutputStream();
+        svc.backup("alpha", transfer, BackupService.BackupPurpose.TRANSFER);
+        assertThat(svc.restore("alpha", new ByteArrayInputStream(transfer.toByteArray()),
+                RestoreOptions.site(RestoreOptions.Users.KEEP)).warnings())
+                .doesNotContain(BackupService.NO_ACCOUNTS_LEFT);
+        assertThat(usernames("alpha")).containsExactly("admin");
+        for (RestoreOptions.Users choice : List.of(RestoreOptions.Users.REPLACE, RestoreOptions.Users.DISABLE)) {
+            users("alpha", user("admin", true));
+            assertThat(svc.inspect("alpha", new ByteArrayInputStream(transfer.toByteArray()),
+                    RestoreOptions.site(choice)).warnings()).contains(BackupService.NO_ACCOUNTS_LEFT);
+            assertThat(svc.restore("alpha", new ByteArrayInputStream(transfer.toByteArray()),
+                    RestoreOptions.site(choice)).warnings()).contains(BackupService.NO_ACCOUNTS_LEFT);
+            assertThat(usernames("alpha")).isEmpty();
+        }
+        assertThat(svc.restore("alpha", new ByteArrayInputStream(transfer.toByteArray()),
+                RestoreOptions.site(RestoreOptions.Users.REPLACE)).warnings())
+                .as("a site without accounts loses none").doesNotContain(BackupService.NO_ACCOUNTS_LEFT);
+    }
+
+    /** The strict policy follows the archive, and a change of it is said, by the dry run too. */
+    @Test
+    void aChangeOfTheStrictPolicyIsSaid() throws IOException {
+        Path csp = layout.siteDir("alpha").resolve("csp.yml");
+        Files.writeString(csp, "strict: true\n");
+        byte[] strict = backup("alpha");
+        Files.delete(csp);
+        byte[] plain = backup("alpha");
+        assertStrictWarning(plain, null);
+        assertStrictWarning(strict, BackupService.STRICT_POLICY_ON);
+        assertStrictWarning(strict, null);
+        // As the pages read it: an unknown word, or a line of a broken file, still asks for the strict policy.
+        Files.writeString(csp, "hosts: [\nstrict: yes\n");
+        assertStrictWarning(strict, null);
+        Files.writeString(csp, "\ufeffstrict: true\nhosts: [\n");
+        assertStrictWarning(strict, null);
+        assertStrictWarning(plain, BackupService.STRICT_POLICY_OFF);
+        assertThat(csp).doesNotExist();
+    }
+
+    private void assertStrictWarning(byte[] archive, String expected) throws IOException {
+        RestoreOptions options = RestoreOptions.site(RestoreOptions.Users.KEEP);
+        for (RestoreReport report : List.of(svc.inspect("alpha", new ByteArrayInputStream(archive), options),
+                svc.restore("alpha", new ByteArrayInputStream(archive), options))) {
+            assertThat(report.warnings().stream().filter(w -> w.contains("strict policy")).toList())
+                    .isEqualTo(expected == null ? List.of() : List.of(expected));
+        }
+    }
+
     // --- create from a backup ---
 
     @Test
@@ -224,6 +334,12 @@ class BackupRestoreOptionsTest {
     }
 
     // --- helpers ---
+
+    private void content(String siteId, String file) throws IOException {
+        Path path = layout.siteDir(siteId).resolve(file);
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, siteId);
+    }
 
     private void site(String id, List<String> hosts, SiteStatus status) {
         sites.save(new Site(id, id, hosts, Locale.ENGLISH, List.of(Locale.ENGLISH), null, status));

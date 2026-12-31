@@ -214,8 +214,53 @@ public class BackupOperations {
      */
     public RestoreOptions checkRestore(Caller caller, String siteId, Source source, String users, String routing,
                                        String searchEngines) {
+        return checkRestore(caller, siteId, source, users, routing, searchEngines, null);
+    }
+
+    /**
+     * {@link #checkRestore(Caller, String, Source, String, String, String)} for a backup of another site.
+     *
+     * @param fromSite the id of the site the backup is of, when the caller means to bring another site's content in;
+     *                 {@code null} or blank otherwise. Platform callers only. The site then keeps its name, routing,
+     *                 suspension, maintenance and search-engines setting, so {@code routing} and {@code searchEngines}
+     *                 may be left out and are refused when they ask for the backup's.
+     */
+    public RestoreOptions checkRestore(Caller caller, String siteId, Source source, String users, String routing,
+                                       String searchEngines, String fromSite) {
+        if (fromSite != null && !fromSite.isBlank()) {
+            return checkRestoreFromOther(caller, siteId, source, users, routing, searchEngines, fromSite.strip());
+        }
         RestoreOptions.SearchEnginesChoice engines = searchEnginesChoice(searchEngines);
         return checkRestoreOptions(caller, siteId, source, users, routing).withSearchEngines(engines);
+    }
+
+    private RestoreOptions checkRestoreFromOther(Caller caller, String siteId, Source source, String users,
+                                                 String routing, String searchEngines, String fromSite) {
+        // Every check of an ordinary restore first; its routing is the site's own, so nothing about it can be refused.
+        RestoreOptions own = checkRestoreOptions(caller, siteId, source, users,
+                routing == null || routing.isBlank() ? "keep" : routing);
+        if (caller.realm() == Realm.TENANT) {
+            throw new OperationException(Kind.INVALID, "backup.invalid-option", "'fromSite' is for a platform token: a "
+                    + "site restores only its own backups.", "fromSite", Map.of());
+        }
+        if (!PathSafety.isSafeId(fromSite) || fromSite.equals(siteId)) {
+            throw new OperationException(Kind.INVALID, "backup.invalid-option", "'fromSite' is the id of the other site "
+                    + "the backup is of. Leave it out to restore a backup of '" + siteId + "' itself.", "fromSite",
+                    Map.of());
+        }
+        if (own.routing() != RestoreOptions.Routing.KEEP) {
+            throw keptWithFromSite("routing");
+        }
+        if (searchEngines != null && !searchEngines.isBlank()
+                && searchEnginesChoice(searchEngines) != RestoreOptions.SearchEnginesChoice.KEEP) {
+            throw keptWithFromSite("searchEngines");
+        }
+        return RestoreOptions.fromOtherSite(own.users(), fromSite);
+    }
+
+    private static OperationException keptWithFromSite(String field) {
+        return new OperationException(Kind.INVALID, "backup.invalid-option", "With 'fromSite' the site keeps its own "
+                + "hosts and search-engines setting: leave '" + field + "' out or send 'keep'.", field, Map.of());
     }
 
     private RestoreOptions checkRestoreOptions(Caller caller, String siteId, Source source, String users,
@@ -262,7 +307,13 @@ public class BackupOperations {
      */
     public RestoreReport restore(Caller caller, String siteId, Source source, String users, String routing,
                                  String searchEngines, Mode mode) {
-        RestoreOptions options = checkRestore(caller, siteId, source, users, routing, searchEngines);
+        return restore(caller, siteId, source, users, routing, searchEngines, null, mode);
+    }
+
+    /** The restore with {@code fromSite}, as {@link #checkRestore(Caller, String, Source, String, String, String, String)}. */
+    public RestoreReport restore(Caller caller, String siteId, Source source, String users, String routing,
+                                 String searchEngines, String fromSite, Mode mode) {
+        RestoreOptions options = checkRestore(caller, siteId, source, users, routing, searchEngines, fromSite);
         try {
             RestoreReport report;
             if (source.storedName() != null) {
@@ -406,7 +457,8 @@ public class BackupOperations {
         if (e instanceof SiteMismatchException mismatch) {
             return new OperationException(Kind.CONFLICT, "backup.site-mismatch", "This backup is of site '"
                     + mismatch.archiveSiteId() + "', not '" + mismatch.targetSiteId() + "'. Nothing was changed. To "
-                    + "bring another site's backup in, create a new site from it.", null,
+                    + "bring another site's backup in, create a new site from it, or, with a platform token, name that "
+                    + "site in 'fromSite' (left out for a backup of the site itself).", null,
                     Map.of("archiveSiteId", mismatch.archiveSiteId()));
         }
         if (e instanceof UnsupportedBackupFormatException newer) {
@@ -447,7 +499,8 @@ public class BackupOperations {
      */
     public static String describe(RestoreOptions options) {
         return "users=" + lower(options.users()) + " routing=" + lower(options.routing()) + " searchEngines="
-                + options.searchEngines().key();
+                + options.searchEngines().key()
+                + (options.fromSite() == null ? "" : " fromSite=" + options.fromSite());
     }
 
     /** A restore's search-engines choice: blank is {@code from-backup}, anything but it or {@code keep} is refused. */

@@ -204,8 +204,32 @@ class AppBackupsScreenTest {
                             .with(csrf()))
                     .andExpect(status().is3xxRedirection())
                     .andExpect(flash().attribute("error", "This backup is of site \"acme\", not \"other\". Nothing "
-                            + "was changed. To bring another site's backup in, create a new site from it."));
+                            + "was changed. To bring another site's backup in, create a new site from it, or type that "
+                            + "site's id beside the file (left empty for a backup of the site itself)."));
             assertEquals(List.of("other.test"), sites.find("other").orElseThrow().hosts(), "the site is untouched");
+            // Named on purpose: the content comes in, and the lists as the form preselects them change nothing of what
+            // the site is.
+            String page = mvc.perform(get("/__app/backups").session(sessionFor("admin"))).andReturn().getResponse()
+                    .getContentAsString();
+            assertTrue(page.contains("name=\"fromSite\""), "the form has the field");
+            sites.save(sites.find("other").orElseThrow().withSearchEngines(
+                    mx.quest.runway.site.SearchEngines.HIDDEN));
+            java.nio.file.Files.writeString(layout.siteDir("other").resolve("csp.yml"), "strict: true\n");
+            mvc.perform(multipart("/__app/backups/other/restore").file(file).session(sessionFor("admin"))
+                            .with(csrf()).param("users", "replace").param("routing", "archive")
+                            .param("searchEngines", "from-backup").param("fromSite", " acme "))
+                    .andExpect(status().is3xxRedirection()).andExpect(flash().attribute("flash",
+                            "Site restored. The site is hidden from search engines. The strict policy was on for this "
+                                    + "site and is off now, as in the backup (Site config)."));
+            sites.evict("other");
+            Site restored = sites.find("other").orElseThrow();
+            assertEquals(List.of("other.test"), restored.hosts());
+            assertEquals("Other", restored.name());
+            assertEquals(mx.quest.runway.site.SearchEngines.HIDDEN, restored.searchEngines());
+            // Left empty, as every ordinary restore sends it, the field changes nothing.
+            mvc.perform(multipart("/__app/backups/other/restore").file(file).session(sessionFor("admin"))
+                            .with(csrf()).param("fromSite", ""))
+                    .andExpect(flash().attributeExists("error"));
         } finally {
             sites.find("other").ifPresent(site -> {
                 try {

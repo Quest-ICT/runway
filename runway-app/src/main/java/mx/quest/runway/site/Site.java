@@ -142,6 +142,12 @@ public record Site(String id, String name, List<String> hosts, Locale defaultLoc
         return status == SiteStatus.SUSPENDED;
     }
 
+    /** This record under another site's id and name: another site's content brought into {@code newId}. */
+    public Site withIdentity(String newId, String newName) {
+        return new Site(newId, newName, hosts, defaultLocale, locales, baseUrl, status, maintenance, maintenanceMessage,
+                editorial, searchEngines, consoleUrl);
+    }
+
     /** This site with a new {@link #status} (maintenance state preserved). */
     public Site withStatus(SiteStatus newStatus) {
         return new Site(id, name, hosts, defaultLocale, locales, baseUrl, newStatus, maintenance, maintenanceMessage,

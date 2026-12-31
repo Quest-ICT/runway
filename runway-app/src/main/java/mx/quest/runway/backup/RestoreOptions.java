@@ -21,9 +21,17 @@ import mx.quest.runway.site.Site;
  * @param routingCheck  asked, for {@link Routing#ARCHIVE}, whether the site may take the archive's hosts and base URL:
  *                      it gets the record as stored now ({@code null} when unreadable) and as it would be, and refuses
  *                      by throwing. Asked in a dry run too, and in a restore at the moment of the swap
+ * @param fromSite      the other site the archive must be of, when its content is brought in on purpose ({@link
+ *                      #fromOtherSite}); {@code null}: the archive must be of the site itself
  */
 public record RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines,
-                             BiConsumer<Site, Site> routingCheck) {
+                             BiConsumer<Site, Site> routingCheck, String fromSite) {
+
+    /** Options for an archive of the site itself: any other site's is refused. */
+    public RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines,
+                          BiConsumer<Site, Site> routingCheck) {
+        this(users, routing, keepLiveState, searchEngines, routingCheck, null);
+    }
 
     /** Options whose routing nobody checks: for a caller allowed to change where the site's links point. */
     public RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines) {
@@ -99,6 +107,11 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
         if (users == Users.NONE) {
             throw new IllegalArgumentException("users: none is for creating a site from a backup");
         }
+        if (fromSite != null && (routing != Routing.KEEP || !keepLiveState
+                || searchEngines != SearchEnginesChoice.KEEP)) {
+            throw new IllegalArgumentException("a restore of another site's backup keeps the site's own hosts, status "
+                    + "and search-engines setting");
+        }
     }
 
     /** A platform restore. */
@@ -111,13 +124,25 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
         return new RestoreOptions(users, Routing.KEEP, true);
     }
 
+    /**
+     * A platform restore of the backup of another site, {@code fromSite}, over this one: its content comes in and this
+     * site stays itself. It keeps its id, name, hosts, base URL, console address, suspension, maintenance and
+     * search-engines setting: they say which site this is and who sees it, and taking a development site's would hide
+     * production or send its links elsewhere. An archive of any site but {@code fromSite} is refused, this site's own
+     * included, so a wrong file is noticed.
+     */
+    public static RestoreOptions fromOtherSite(Users users, String fromSite) {
+        return new RestoreOptions(users, Routing.KEEP, true, SearchEnginesChoice.KEEP, null,
+                Objects.requireNonNull(fromSite, "fromSite"));
+    }
+
     /** These options with the given search-engines choice ({@code null}: {@link SearchEnginesChoice#FROM_BACKUP}). */
     public RestoreOptions withSearchEngines(SearchEnginesChoice choice) {
-        return new RestoreOptions(users, routing, keepLiveState, choice, routingCheck);
+        return new RestoreOptions(users, routing, keepLiveState, choice, routingCheck, fromSite);
     }
 
     /** These options with {@code check} deciding whether the archive's hosts and base URL may be taken. */
     public RestoreOptions withRoutingCheck(BiConsumer<Site, Site> check) {
-        return new RestoreOptions(users, routing, keepLiveState, searchEngines, check);
+        return new RestoreOptions(users, routing, keepLiveState, searchEngines, check, fromSite);
     }
 }

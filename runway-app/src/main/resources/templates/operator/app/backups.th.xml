@@ -62,6 +62,8 @@
     <attr sel="#site-card//.sc-restore-routing" th:attr="aria-label=#{op.restore.routing.label}"/>
     <attr sel="#site-card//.sc-restore-routing//.o-archive" th:text="#{op.restore.routing.archive}"/>
     <attr sel="#site-card//.sc-restore-routing//.o-keep" th:text="#{op.restore.routing.keep}"/>
+    <attr sel="#ab-from-hint" th:text="#{op.restore.from.hint}"/>
+    <attr sel="#site-card//.sc-restore-from" th:attr="aria-label=#{op.restore.from.label},placeholder=#{op.restore.from.placeholder},title=#{op.restore.from.title}"/>
     <!-- A hidden site keeps its setting unless the person chooses otherwise: most backups say visible. -->
     <attr sel="#site-card//.sc-restore-search" th:attr="aria-label=#{op.restore.searchEngines.label}"/>
     <attr sel="#site-card//.sc-restore-search//.o-from-backup" th:selected="${!row.hidden()}" th:text="#{op.restore.searchEngines.fromBackup}"/>

@@ -99,6 +99,8 @@
         <div class="card-header"><h3 class="card-title" id="ab-l-sites">Per-site backups</h3></div>
         <div class="card-body">
             <p class="text-secondary small" id="ab-offsite">Off-site copies: not configured.</p>
+            <p class="text-secondary small" id="ab-from-hint">To bring another site's content into a site, upload that
+                site's backup and type its id.</p>
             <div id="ab-empty" class="text-secondary">No sites yet.</div>
             <div id="site-card" class="border rounded p-2 mb-2">
                 <div class="d-flex align-items-center flex-wrap gap-1">
@@ -129,6 +131,10 @@
                         <option class="o-from-backup" value="from-backup" selected>Search engines: as in the backup</option>
                         <option class="o-keep" value="keep">Search engines: keep this site's setting</option>
                         </select>
+                        <input class="sc-restore-from form-control form-control-sm d-inline-block" type="text"
+                               name="fromSite" autocomplete="off" spellcheck="false" maxlength="100"
+                               aria-label="Backup of another site: its id" placeholder="Another site's backup: its id"
+                               title="Leave empty for a backup of this site." style="width:16rem">
                         <button class="btn btn-sm btn-danger sc-restore" type="submit">Restore</button>
                     </form>
                 </div>

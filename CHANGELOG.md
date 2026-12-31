@@ -2,6 +2,58 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.7.0] — 2026-12-30
+
+_A site can take the content of another site on purpose, for a development site and a production site with different ids.
+The plugin contract (SPI `1.2.0`) is unchanged, and so are the published plugins._
+
+### Upgrading — read this first
+
+**From `1.6.0`: a kernel upgrade, no flag, nothing to change by hand.** Coming from an older release, read the *Upgrading*
+part of each release in between first, then install this one directly. Nothing changes until you use the new option. Paths
+are the installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel:**
+
+```bash
+chmod +x runway-1.7.0.bin
+sudo ./runway-1.7.0.bin -y
+```
+
+The essential plugin moves with the kernel to `1.7.0`, so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.7.0/seed/ (the repair copy — Administration §12)
+```
+
+**3. Check.**
+- **About Runway** shows `1.7.0`, and on **Plugins** every row is *Loaded* and none *Blocked*; protection shows `1.7.0`.
+- Each site answers and its console signs in as before.
+
+**4. Rollback**, if needed: `sudo bash runway-1.6.0.bin -y` puts 1.6.0 back, its protection files included. 1.6.0 reads
+everything this release saves.
+
+### Added
+- **A site can take another site's content on purpose**, for a development site and a production site with different ids.
+  On **Backups** in the platform console, type the other site's id beside the file; in the API, send `fromSite` with the
+  platform restore. The site keeps its id, name, hosts, base URL, console address, suspension, maintenance and
+  search-engines setting; everything else comes from the backup, and the accounts are your choice as always. Without the
+  id nothing changes: another site's backup is refused, and so is one of any site but the one named. Administration §13
+  lists what to check afterwards.
+
+### Changed
+- **A restore says two more things that are easy to miss**, on the screen and in the `warnings` of the API's report and dry
+  run: that the site has no accounts left, because the backup carries none (a transfer copy never does), and that its
+  strict policy went on or off with the backup. What a restore does is the same as before.
+
+**Admin API:** additive: `fromSite` in the body of the platform restore and of its dry run.
+
 ## [1.6.0] — 2026-12-28
 
 _A site's console can have an address of its own, one site can be given a third party's scripts without opening the others

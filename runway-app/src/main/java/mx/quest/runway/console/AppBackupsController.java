@@ -160,6 +160,7 @@ public class AppBackupsController {
                                 @RequestParam(defaultValue = "replace") String users,
                                 @RequestParam(defaultValue = "archive") String routing,
                                 @RequestParam(defaultValue = "from-backup") String searchEngines,
+                                @RequestParam(defaultValue = "") String fromSite,
                                 Authentication authentication, RedirectAttributes redirect) {
         platformAuthority.require(authentication);
         if (file == null || file.isEmpty()) {
@@ -171,8 +172,13 @@ public class AppBackupsController {
             return "redirect:/__app/backups";
         }
         try (InputStream in = file.getInputStream()) {
-            RestoreOptions options = RestoreOptions.platform(usersChoice(users), routingChoice(routing))
-                    .withSearchEngines(mx.quest.runway.ops.backups.BackupOperations.searchEnginesChoice(searchEngines));
+            String other = fromSite.strip();
+            // With another site named, the site keeps its own hosts and search-engines setting whatever the two lists say:
+            // the field's hint says so, and the page then shows the hosts the site kept.
+            RestoreOptions options = other.isEmpty() || other.equals(siteId)
+                    ? RestoreOptions.platform(usersChoice(users), routingChoice(routing)).withSearchEngines(
+                            mx.quest.runway.ops.backups.BackupOperations.searchEnginesChoice(searchEngines))
+                    : RestoreOptions.fromOtherSite(usersChoice(users), other);
             var report = backups.restore(siteId, in, options);
             activity.record(authentication.getName(), "site.restored", siteId + " (upload) " + describe(options));
             redirect.addFlashAttribute("flash", restoredMessage(report));
@@ -181,7 +187,7 @@ public class AppBackupsController {
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
         } catch (SiteMismatchException e) {
-            redirect.addFlashAttribute("error", mismatch(messages, e));
+            redirect.addFlashAttribute("error", mismatch(messages, "op.restore.mismatchPlatform", e));
         } catch (IOException | RuntimeException e) {
             log.warn("app-realm restore-from-upload failed for {}", siteId, e);
             redirect.addFlashAttribute("error", message("op.appbackups.restoreFailed", "Restore failed."));
@@ -265,7 +271,7 @@ public class AppBackupsController {
                     + accounts.name().toLowerCase(java.util.Locale.ROOT) + " searchEngines="
                     + report.searchEngines().result());
             redirect.addFlashAttribute("flash", message("op.appbackups.created", "Site created from backup.")
-                    + hiddenNote(report));
+                    + notes(messages, report));
             redirect.addFlashAttribute(REVIEW_HOSTS, newId.strip());
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
@@ -302,28 +308,49 @@ public class AppBackupsController {
 
     /** "Site restored.", and when the restored site is hidden from search engines, a sentence saying so. */
     private String restoredMessage(mx.quest.runway.backup.RestoreReport report) {
-        return message("op.appbackups.restored", "Site restored.") + hiddenNote(report);
+        return message("op.appbackups.restored", "Site restored.") + notes(messages, report);
     }
 
     /**
-     * A sentence for a restore or create whose site ends up hidden from search engines, or was hidden and is visible
-     * again (empty otherwise): the archive decided it, and either is easy to miss.
+     * What a person should know at once about a restore or create, as sentences after its confirmation, each with a space
+     * before it (empty when there is nothing): the site ends up hidden from search engines, or was hidden and is visible
+     * again; it has no accounts left; its strict policy went on or off. The archive decided each, and each is easy to
+     * miss.
      */
-    String hiddenNote(mx.quest.runway.backup.RestoreReport report) {
-        if (report == null || report.searchEngines() == null) {
+    static String notes(MessageSource messages, mx.quest.runway.backup.RestoreReport report) {
+        if (report == null) {
             return "";
         }
-        if (report.searchEngines().exposed()) {
-            return " " + message("op.restore.searchEngines.exposedNote", "The site was hidden from search engines and "
-                    + "is visible to them again, as the backup records it.");
+        List<String> keys = new java.util.ArrayList<>();
+        if (report.searchEngines() != null) {
+            if (report.searchEngines().exposed()) {
+                keys.add("op.restore.searchEngines.exposedNote");
+            } else if ("hidden".equals(report.searchEngines().result())) {
+                keys.add("op.restore.searchEngines.hiddenNote");
+            }
         }
-        return "hidden".equals(report.searchEngines().result()) ? " " + message(
-                "op.restore.searchEngines.hiddenNote", "The site is hidden from search engines.") : "";
+        if (report.warnings().contains(BackupService.NO_ACCOUNTS_LEFT)) {
+            keys.add("op.restore.users.noneLeftNote");
+        }
+        if (report.warnings().contains(BackupService.STRICT_POLICY_OFF)) {
+            keys.add("op.restore.strict.offNote");
+        }
+        if (report.warnings().contains(BackupService.STRICT_POLICY_ON)) {
+            keys.add("op.restore.strict.onNote");
+        }
+        StringBuilder out = new StringBuilder();
+        keys.forEach(key -> out.append(' ').append(messages.getMessage(key, null, key,
+                LocaleContextHolder.getLocale())));
+        return out.toString();
     }
 
     /** The refusal of another site's archive, in the operator's language. */
     static String mismatch(MessageSource messages, SiteMismatchException e) {
-        return messages.getMessage("op.restore.mismatch", new Object[] {e.archiveSiteId(), e.targetSiteId()},
+        return mismatch(messages, "op.restore.mismatch", e);
+    }
+
+    private static String mismatch(MessageSource messages, String key, SiteMismatchException e) {
+        return messages.getMessage(key, new Object[] {e.archiveSiteId(), e.targetSiteId()},
                 e.getMessage(), LocaleContextHolder.getLocale());
     }
 

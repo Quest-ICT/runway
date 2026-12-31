@@ -1460,7 +1460,10 @@ says). The first is preselected, or the second when your site is hidden now. Kee
 public site onto a hidden copy. The confirmation says when the restored site is hidden, and when it was hidden and the
 backup made it visible again. A backup of **another site** is refused with
 *This backup is of site "…", not "…"*, and nothing changes: only the platform operator can bring another site's backup
-in, as a new site.
+in, as a new site or into yours.
+
+The confirmation also says when the site has no accounts left because the backup carries none (a transfer copy never
+does), and when the strict policy (*Site config*) went on or off with the backup.
 
 Restore is safe by design: the platform first checks the file is a genuine, complete site
 backup and only then swaps it in, in one step. **A corrupt, empty, or wrong file is rejected

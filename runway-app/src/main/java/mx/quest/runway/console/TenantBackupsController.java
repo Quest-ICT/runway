@@ -250,7 +250,7 @@ public class TenantBackupsController {
             siteLog.auditNow(site.id(), actor(authentication), "site.restored", name + " "
                     + AppBackupsController.describe(options));
             redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup.")
-                    + hiddenNote(report));
+                    + AppBackupsController.notes(messages, report));
             redirect.addFlashAttribute(AppBackupsController.REVIEW_HOSTS, Boolean.TRUE);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
@@ -286,7 +286,7 @@ public class TenantBackupsController {
             siteLog.auditNow(site.id(), actor(authentication), "site.restored", "(upload) "
                     + AppBackupsController.describe(options));
             redirect.addFlashAttribute("flash", message("op.backups.restored", "Site restored from the backup.")
-                    + hiddenNote(report));
+                    + AppBackupsController.notes(messages, report));
             redirect.addFlashAttribute(AppBackupsController.REVIEW_HOSTS, Boolean.TRUE);
         } catch (UnsupportedBackupFormatException e) {
             redirect.addFlashAttribute("error", newerFormat(e));
@@ -297,19 +297,6 @@ public class TenantBackupsController {
             redirect.addFlashAttribute("error", message("op.backups.restoreFailed", "Restore failed."));
         }
         return "redirect:/__admin/backups";
-    }
-
-    /** A sentence when the restored site is hidden from search engines, or no longer is; empty otherwise. */
-    private String hiddenNote(mx.quest.runway.backup.RestoreReport report) {
-        if (report == null || report.searchEngines() == null) {
-            return "";
-        }
-        if (report.searchEngines().exposed()) {
-            return " " + message("op.restore.searchEngines.exposedNote", "The site was hidden from search engines and "
-                    + "is visible to them again, as the backup records it.");
-        }
-        return "hidden".equals(report.searchEngines().result()) ? " " + message(
-                "op.restore.searchEngines.hiddenNote", "The site is hidden from search engines.") : "";
     }
 
     /** Whether a {@code Range} header (or none) asks for the file from its first byte. */

@@ -53,6 +53,7 @@ import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteChangedEvent;
 import mx.quest.runway.site.SiteBaseUrl;
 import mx.quest.runway.site.SiteConsoleUrl;
+import mx.quest.runway.site.SiteCspService;
 import mx.quest.runway.site.SiteHosts;
 import mx.quest.runway.site.SiteScriptHosts;
 import mx.quest.runway.site.SiteStatus;
@@ -304,7 +305,8 @@ public class BackupService {
     /**
      * Restores {@code siteId} from {@code in} as {@code options} say: what becomes of the
      * site's accounts, whose routing it keeps, and whether it keeps its suspension and maintenance state. An archive
-     * of another site is refused before the live site is touched.
+     * of another site is refused before the live site is touched, unless the options name that site
+     * ({@link RestoreOptions#fromOtherSite}).
      *
      * @return what the restore did
      * @throws SiteMismatchException            if the archive names another site
@@ -361,7 +363,8 @@ public class BackupService {
         boolean existed = sites.exists(siteId);
         List<String> warnings = new ArrayList<>();
         Staged staged = stageAndSwap(siteId, in, true, warnings,
-                (manifest, staging) -> requireSameSite(siteId, manifest, staging), (archived, staging) -> {
+                (manifest, staging) -> requireSameSite(expectedSite(siteId, options), manifest, staging),
+                (archived, staging) -> {
                     if (existed && !sites.exists(siteId)) {
                         throw new IOException("the site " + siteId + " was deleted while its backup was unpacked");
                     }
@@ -369,7 +372,13 @@ public class BackupService {
                             : readableRecord(siteId);
                     applyUsers(options.users(), staging, layout.siteDir(siteId));
                     if (existed) {
-                        keepLogSettings(staging, layout.siteDir(siteId), warnings);
+                        Path own = layout.siteDir(siteId);
+                        // The warnings in the order the dry run gives them.
+                        keepLogSettings(staging, own, warnings);
+                        warnIfNoAccountsLeft(options.users(), bytesOf(own.resolve(USERS_FILE)),
+                                bytesOf(staging.resolve(USERS_FILE)), warnings);
+                        warnIfStrictPolicyChanges(bytesOf(own.resolve(CSP_SETTINGS)),
+                                bytesOf(staging.resolve(CSP_SETTINGS)), warnings);
                     }
                     return settled(siteId, archived, live, options, warnings);
                 });
@@ -423,6 +432,9 @@ public class BackupService {
             if (!released.isEmpty()) {
                 log.warn("restored site '{}' without host(s) {}: another site answers on them now", siteId, released);
             }
+        }
+        if (options.fromSite() != null) {
+            result = result.withIdentity(live.id(), live.name());
         }
         if (options.keepLiveState()) {
             result = result.withStatus(live.status()).withMaintenance(live.maintenance(), live.maintenanceMessage());
@@ -605,14 +617,13 @@ public class BackupService {
             throw new java.nio.file.NoSuchFileException("no site " + siteId);
         }
         Scan scan = scan(in);
-        for (String named : java.util.Arrays.asList(scan.manifest().siteId(), scan.site().id())) {
-            if (named != null && !named.isBlank() && !named.equals(siteId)) {
-                throw new SiteMismatchException(siteId, named);
-            }
-        }
+        requireSameSite(expectedSite(siteId, options), scan.manifest(), scan.site());
         List<String> warnings = notInstalled(scan);
         warnIfLogSettingsDiffer(logSettings(layout.siteDir(siteId).resolve(LOG_SETTINGS)), logSettings(scan.logYaml()),
                 warnings);
+        warnIfNoAccountsLeft(options.users(), bytesOf(layout.siteDir(siteId).resolve(USERS_FILE)), scan.usersYaml(),
+                warnings);
+        warnIfStrictPolicyChanges(bytesOf(layout.siteDir(siteId).resolve(CSP_SETTINGS)), scan.cspYaml(), warnings);
         List<RestoreReport.Account> users = switch (options.users()) {
             case REPLACE -> archivedAccounts(scan, false, warnings);
             case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList(),
@@ -703,20 +714,21 @@ public class BackupService {
 
     /** What a dry run reads from an archive. */
     private record Scan(BackupManifest manifest, ArchivedSite site, byte[] siteYaml, byte[] usersYaml, byte[] logYaml,
-                        java.util.Set<String> pluginKeys,
+                        byte[] cspYaml, java.util.Set<String> pluginKeys,
                         ArchiveStats stats) {
     }
 
     /**
      * Reads an archive once, in memory and under the per-entry cap, as {@link #stageAndSwap} does: the same format
      * gate, the same confinement check on site paths, the same validity rule. Only the manifest, {@code site.yml},
-     * {@code users.yml} and {@code log.yml} are kept; every other entry is counted and drained.
+     * {@code users.yml}, {@code log.yml} and {@code csp.yml} are kept; every other entry is counted and drained.
      */
     private Scan scan(InputStream in) throws IOException {
         BackupManifest manifest = null;
         byte[] siteYaml = null;
         byte[] usersYaml = null;
         byte[] logYaml = null;
+        byte[] cspYaml = null;
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         int siteFiles = 0;
         int entries = 0;
@@ -739,12 +751,14 @@ public class BackupService {
                 } else if (name.startsWith(SITE_PREFIX)) {
                     String rel = name.substring(SITE_PREFIX.length());
                     PathSafety.resolveConfined(confinement, rel);   // the real restore refuses an escaping path
-                    if (rel.equals("site.yml") || rel.equals(USERS_FILE) || rel.equals(LOG_SETTINGS)) {
+                    if (rel.equals("site.yml") || rel.equals(USERS_FILE) || rel.equals(LOG_SETTINGS)
+                            || rel.equals(CSP_SETTINGS)) {
                         byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
                         size = bytes.length;
                         switch (rel) {
                             case "site.yml" -> siteYaml = bytes;
                             case USERS_FILE -> usersYaml = bytes;
+                            case CSP_SETTINGS -> cspYaml = bytes;
                             default -> logYaml = bytes;
                         }
                     } else {
@@ -770,7 +784,7 @@ public class BackupService {
             throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
         }
         siteRecord(siteYaml); // the real restore refuses what is not a site record
-        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, logYaml, keys,
+        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, logYaml, cspYaml, keys,
                 new ArchiveStats(entries, total, largest));
     }
 
@@ -813,16 +827,25 @@ public class BackupService {
     }
 
     /**
-     * Refuses an archive of another site: the manifest's site id and the archived {@code site.yml}'s id must each
-     * be absent or {@code target}. Restoring it would leave the target holding another site's identity.
+     * Refuses an archive of a site other than {@code expected}: the manifest's site id and the archived
+     * {@code site.yml}'s id must each be absent or that one.
      */
-    private static void requireSameSite(String target, BackupManifest manifest, Path staging) throws IOException {
-        ArchivedSite archived = readArchivedSite(staging.resolve("site.yml"));
+    private static void requireSameSite(String expected, BackupManifest manifest, Path staging) throws IOException {
+        requireSameSite(expected, manifest, readArchivedSite(staging.resolve("site.yml")));
+    }
+
+    private static void requireSameSite(String expected, BackupManifest manifest, ArchivedSite archived)
+            throws SiteMismatchException {
         for (String named : java.util.Arrays.asList(manifest.siteId(), archived.id())) {
-            if (named != null && !named.isBlank() && !named.equals(target)) {
-                throw new SiteMismatchException(target, named);
+            if (named != null && !named.isBlank() && !named.equals(expected)) {
+                throw new SiteMismatchException(expected, named);
             }
         }
+    }
+
+    /** The site the archive must be of: {@code siteId} itself, or the one the caller named on purpose. */
+    private static String expectedSite(String siteId, RestoreOptions options) {
+        return options.fromSite() == null ? siteId : options.fromSite();
     }
 
     /** Applies the accounts choice to the staged site: keep the live site's files, disable, or drop the archive's. */
@@ -875,6 +898,48 @@ public class BackupService {
         deleteRecursively(archived);
         if (Files.isRegularFile(own, LinkOption.NOFOLLOW_LINKS)) {
             Files.copy(own, archived);
+        }
+    }
+
+    private static final String CSP_SETTINGS = "csp.yml";
+    /** A restore's warning: the site had accounts, and the archive (a transfer copy, for one) brought none. */
+    public static final String NO_ACCOUNTS_LEFT = "the backup carries no accounts, so the site has none of its own now";
+    /** A restore's warning: the archive switched the site's strict policy off. */
+    public static final String STRICT_POLICY_OFF = "the strict policy was on for this site and is off now, as in the "
+            + "backup";
+    /** A restore's warning: the archive switched the site's strict policy on. */
+    public static final String STRICT_POLICY_ON = "the strict policy was off for this site and is on now, as in the "
+            + "backup";
+
+    /** Says that a restore that brings the archive's accounts leaves a site that had some with none. */
+    private static void warnIfNoAccountsLeft(RestoreOptions.Users users, byte[] own, byte[] archived,
+                                             List<String> warnings) {
+        if (users == RestoreOptions.Users.KEEP) {
+            return;
+        }
+        try {
+            if (parseUsers(archived).isEmpty() && !parseUsers(own).isEmpty()) {
+                warnings.add(NO_ACCOUNTS_LEFT);
+            }
+        } catch (IOException unreadable) {
+            // The report says elsewhere that the accounts could not be read.
+        }
+    }
+
+    /** The strict policy is content's to bring (the archive's pages were written for it), but never silently. */
+    private static void warnIfStrictPolicyChanges(byte[] own, byte[] archived, List<String> warnings) {
+        boolean before = SiteCspService.asksForStrict(own);
+        if (before != SiteCspService.asksForStrict(archived)) {
+            warnings.add(before ? STRICT_POLICY_OFF : STRICT_POLICY_ON);
+        }
+    }
+
+    /** A settings file's content, for a comparison only; {@code null} when it is absent or cannot be read. */
+    private static byte[] bytesOf(Path file) {
+        try {
+            return Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) ? Files.readAllBytes(file) : null;
+        } catch (IOException unreadable) {
+            return null;
         }
     }
 

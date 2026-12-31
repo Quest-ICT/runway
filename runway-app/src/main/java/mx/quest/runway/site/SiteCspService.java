@@ -1,5 +1,6 @@
 package mx.quest.runway.site;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -22,6 +23,7 @@ import mx.quest.runway.platform.PlatformSettings.EmbedHost;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.Yaml;
 import mx.quest.runway.storage.YamlStore;
 import mx.quest.runway.web.LogSafe;
 import org.slf4j.Logger;
@@ -234,12 +236,38 @@ public class SiteCspService {
             case String one -> List.of(one);
             case null, default -> List.of();
         };
-        String strict = raw.strict() == null ? "" : String.valueOf(raw.strict()).trim().toLowerCase(Locale.ROOT);
+        String strict = word(raw.strict());
         if (!saysNo(strict) && !Set.of("true", "yes", "on", "1").contains(strict)) {
             log.warn("unknown strict value '{}' in {} of site '{}': the site gets the strict policy (use true or false)",
                     LogSafe.value(strict, 100), FILE, siteId);
         }
         return new SiteCsp(hosts, !saysNo(strict));
+    }
+
+    /**
+     * Whether a site with {@code csp} as its {@code csp.yml} gets the strict policy: what {@link #strict} would answer
+     * for a file it reads for the first time. A restore compares the site's file and the backup's with it.
+     *
+     * @param csp the file's content; {@code null} or empty when there is none (then: no)
+     */
+    public static boolean asksForStrict(byte[] csp) {
+        if (csp == null || csp.length == 0) {
+            return false;
+        }
+        try {
+            Raw raw = Yaml.read(new ByteArrayInputStream(csp), Raw.class);
+            return raw != null && !saysNo(word(raw.strict()));
+        } catch (RuntimeException unreadable) {
+            try {
+                return saysStrict(linesOf(new ByteArrayInputStream(csp)));
+            } catch (IOException impossible) {
+                throw new UncheckedIOException(impossible); // the bytes are in memory
+            }
+        }
+    }
+
+    private static String word(Object value) {
+        return value == null ? "" : String.valueOf(value).trim().toLowerCase(Locale.ROOT);
     }
 
     private static boolean saysNo(String value) {
@@ -268,11 +296,15 @@ public class SiteCspService {
     /** The start of the file, line by line, in whatever encoding it is; {@code null} when it cannot be read at all. */
     private static List<String> linesOf(Path file) {
         try (InputStream in = Files.newInputStream(file)) {
-            String text = new String(in.readNBytes(MAX_BROKEN_BYTES), StandardCharsets.ISO_8859_1);
-            return (text.startsWith("\u00ef\u00bb\u00bf") ? text.substring(3) : text).lines().toList(); // a UTF-8 BOM
+            return linesOf(in);
         } catch (IOException | RuntimeException unreadable) {
             return null;
         }
+    }
+
+    private static List<String> linesOf(InputStream in) throws IOException {
+        String text = new String(in.readNBytes(MAX_BROKEN_BYTES), StandardCharsets.ISO_8859_1);
+        return (text.startsWith("\u00ef\u00bb\u00bf") ? text.substring(3) : text).lines().toList(); // a UTF-8 BOM
     }
 
     private Loaded good(String siteId, SiteCsp value) {

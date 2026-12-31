@@ -301,6 +301,41 @@ class ApiBackupsEndToEndTest {
         }
     }
 
+    /** {@code fromSite} names the other site: the content comes in, the site stays itself, and nothing vague is taken. */
+    @Test
+    void anotherSitesArchiveIsRestoredWhenItsSiteIsNamed() throws Exception {
+        String token = platform("mover", "RESTORE_SITES");
+        ByteArrayOutputStream alpha = new ByteArrayOutputStream();
+        backups.backup("alpha", alpha);
+        String upload = upload(token, alpha.toByteArray());
+        String url = "/__api/v1/app/sites/charlie/restore";
+        String source = "{\"uploadId\":\"" + upload + "\",\"users\":\"keep\"";
+        mx.quest.runway.site.Site before = sites.find("charlie").orElseThrow();
+        for (String wrong : List.of(",\"fromSite\":\"alpha\",\"routing\":\"archive\"}",
+                ",\"fromSite\":\"alpha\",\"searchEngines\":\"from-backup\"}", ",\"fromSite\":\"charlie\"}",
+                ",\"fromSite\":\"../alpha\"}", "}")) {
+            for (String query : List.of("?dryRun=true", "")) {
+                assertCode(send(token, "POST", url + query, source + wrong), 400, "backup.invalid-option");
+            }
+        }
+        assertCode(send(token, "POST", url + "?dryRun=true", source + ",\"fromSite\":\"bravo\"}"), 409,
+                "backup.site-mismatch");
+        HttpResponse<String> dry = send(token, "POST", url + "?dryRun=true", source + ",\"fromSite\":\"alpha\"}");
+        assertThat(dry.statusCode()).as(dry.body()).isEqualTo(200);
+        assertThat(dry.body()).contains("charlie.test", "\"mode\":\"keep\"");
+        HttpResponse<String> queued = send(token, "POST", url, source + ",\"fromSite\":\"alpha\"}");
+        assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
+        assertThat(awaitJob(token, queued.headers().firstValue("Location").orElseThrow()))
+                .contains("\"state\":\"succeeded\"");
+        sites.evict("charlie");
+        mx.quest.runway.site.Site after = sites.find("charlie").orElseThrow();
+        assertThat(after.id()).isEqualTo("charlie");
+        assertThat(after.name()).isEqualTo(before.name());
+        assertThat(after.hosts()).containsExactly("charlie.test");
+        assertThat(activity.tail(50)).anyMatch(l -> l.contains("site.restored")
+                && l.contains("charlie (upload) users=keep routing=keep searchEngines=keep fromSite=alpha"));
+    }
+
     @Test
     void anotherSitesUploadedArchiveIsRefusedAndCanBecomeANewSite() throws Exception {
         String token = platform("migrator", "RESTORE_SITES", "CREATE_SITES");
@@ -424,6 +459,8 @@ class ApiBackupsEndToEndTest {
                 "{\"backup\":\"" + name + "\",\"users\":\"replace\"}");
         assertThat(queued.statusCode()).as(queued.body()).isEqualTo(202);
         assertThat(queued.headers().firstValue("Location").orElseThrow()).startsWith("/__api/v1/sites/charlie/jobs/");
+        assertCode(send(token, "POST", "/__api/v1/sites/charlie/restore", "{\"backup\":\"" + name
+                + "\",\"users\":\"replace\",\"fromSite\":\"alpha\"}"), 400, "backup.invalid-option");
         assertThat(awaitJob(token, queued.headers().firstValue("Location").orElseThrow()))
                 .contains("\"state\":\"succeeded\"", "\"mode\":\"keep\"");
         assertCode(send(token, "POST", "/__api/v1/sites/alpha/restore", "{\"backup\":\"x\",\"users\":\"replace\"}"),

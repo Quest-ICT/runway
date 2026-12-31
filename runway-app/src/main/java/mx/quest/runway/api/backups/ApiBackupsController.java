@@ -219,7 +219,13 @@ public class ApiBackupsController {
                     + "default: as the archive records it, visible for an archive taken before the setting existed) "
                     + "or `keep` (the site's setting before the restore stays, whatever the archive says; for a "
                     + "production archive restored onto a staging copy that must stay hidden).",
-                    allowableValues = {"from-backup", "keep"}) String searchEngines) {
+                    allowableValues = {"from-backup", "keep"}) String searchEngines,
+            @Schema(description = "Platform tokens only. The id of the site the backup is of, when it is another "
+                    + "site's and you mean to bring its content into this one (a development site into production). An "
+                    + "archive of any site but that one is refused. This site keeps its id, name, hosts, base URL, "
+                    + "console address, suspension, maintenance and search-engines setting, so leave `routing` and "
+                    + "`searchEngines` out or send `keep`; all else comes from the archive. Absent: only this site's "
+                    + "own backups are accepted.", example = "shop-dev") String fromSite) {
     }
 
     @PostMapping({ApiPaths.APP + "/sites/{siteId}/restore", ApiPaths.SITES + "/{siteId}/restore"})
@@ -227,10 +233,11 @@ public class ApiBackupsController {
             + "report says what became of the accounts, the routing, the search-engines setting and each plugin's "
             + "data. **Replaces the whole "
             + "site; only a backup taken before brings the current state back.** An archive of another site is "
-            + "refused with `409 backup.site-mismatch` and nothing changes. With `dryRun=true` the archive is read "
+            + "refused with `409 backup.site-mismatch` and nothing changes, unless `fromSite` names that site. "
+            + "With `dryRun=true` the archive is read "
             + "once, nothing is changed, and the report answers at once. The site always keeps its logs and its log "
             + "settings, and one with script hosts its console address; the report's `warnings` say where the archive's "
-            + "differ. Platform: `RESTORE_SITES`, and "
+            + "differ, when the site is left with no accounts, and when its strict policy goes on or off. Platform: `RESTORE_SITES`, and "
             + "`MANAGE_TENANCIES` too when `routing` is `archive` and the archive's base URL or, without one, first "
             + "host moves where the site's links point (for the default site, when it changes any host). Site: "
             + "`RESTORE_SITE`. Written to the log as `site.restored` with the choices.")
@@ -239,7 +246,9 @@ public class ApiBackupsController {
     @ApiResponse(responseCode = "200", description = "Dry run: the restore report, nothing changed.",
             content = @Content(schema = @Schema(implementation = RestoreReport.class)))
     @ApiResponse(responseCode = "400", description = "`backup.invalid-option`: `users` or `routing` missing or "
-            + "unknown, `searchEngines` unknown, or not exactly one source.", content = @Content(mediaType = PROBLEM,
+            + "unknown, `searchEngines` unknown, not exactly one source, or a `fromSite` that is this site, that a site "
+            + "token sent, or that came with the archive's routing or search-engines setting.",
+            content = @Content(mediaType = PROBLEM,
             schema = @Schema(implementation = ApiProblem.class)))
     @ApiResponse(responseCode = "403", description = "`auth.forbidden`; `site.link-origin` (dry run; a job fails "
             + "with it).", content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
@@ -262,9 +271,10 @@ public class ApiBackupsController {
         Mode mode = Mode.of(dryRun);
         if (!mode.applies()) {
             BackupOperations.Source source = restoreSource(caller, body);
-            operations.checkRestore(caller, siteId, source, body.users(), body.routing(), body.searchEngines());
+            operations.checkRestore(caller, siteId, source, body.users(), body.routing(), body.searchEngines(),
+                    body.fromSite());
             return ResponseEntity.ok(operations.restore(caller, siteId, source, body.users(), body.routing(),
-                    body.searchEngines(), mode));
+                    body.searchEngines(), body.fromSite(), mode));
         }
         String permission = caller.realm() == Realm.TENANT ? Permissions.RESTORE_SITE.key()
                 : Permissions.RESTORE_SITES.key();
@@ -274,12 +284,12 @@ public class ApiBackupsController {
                 body, () -> {
                     BackupOperations.Source source = IdempotencyService.notStored(() -> restoreSource(caller, body));
                     operations.checkRestore(caller, siteId, source, body.users(), body.routing(),
-                            body.searchEngines());
+                            body.searchEngines(), body.fromSite());
                     return accepted(jobs.submit("site.restore", realm(caller), siteId, caller.principal().tokenId(),
                         permission, ApiJobScheduler.Lane.site(siteId), id -> {
                             try {
                                 return map(operations.restore(caller, siteId, source, body.users(), body.routing(),
-                                        body.searchEngines(), Mode.APPLY));
+                                        body.searchEngines(), body.fromSite(), Mode.APPLY));
                             } finally {
                                 if (body.uploadId() != null && !body.uploadId().isBlank()) {
                                     uploads.delete(body.uploadId());
