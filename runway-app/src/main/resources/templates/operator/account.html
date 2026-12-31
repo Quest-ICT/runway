@@ -11,7 +11,7 @@
             </div>
         </div>
     </div>
-    <div class="row row-cards justify-content-center">
+    <div class="row row-cards">
         <div class="col-md-6">
             <div class="card">
                 <div class="card-header"><h3 class="card-title" id="ac-profile-title">Your profile</h3></div>
@@ -26,7 +26,7 @@
                         <div class="mb-3"><label class="form-label" id="ac-l-email" for="ac-email">Recovery email</label>
                             <input id="ac-email" class="form-control" name="recoveryEmail" type="email" maxlength="254" autocomplete="email">
                             <small class="form-hint" id="ac-email-hint">Where a "Forgot your password?" link is sent. Empty means you cannot reset your password by email.</small></div>
-                        <div class="mb-3"><label class="form-label" id="ac-l-profile-current" for="ac-profile-current">Current password</label>
+                        <div class="mb-3 ac-has-pass"><label class="form-label" id="ac-l-profile-current" for="ac-profile-current">Current password</label>
                             <input id="ac-profile-current" class="form-control" name="currentPassword" type="password" autocomplete="current-password">
                             <small class="form-hint" id="ac-profile-current-hint">Needed only to change the recovery email.</small></div>
                         <div class="form-footer"><button type="submit" class="btn btn-primary w-100" id="ac-profile-save">Save profile</button></div>
@@ -34,7 +34,7 @@
                 </div>
             </div>
         </div>
-        <div class="col-md-6">
+        <div class="col-md-6 ac-has-pass">
             <div class="card">
                 <div class="card-header"><h3 class="card-title" id="ac-change-title">Change your password</h3></div>
                 <div class="card-body">
@@ -47,6 +47,110 @@
                         <div class="mb-3"><label class="form-label" id="ac-l-confirm" for="ac-confirm">Confirm new password</label>
                             <input id="ac-confirm" class="form-control" name="confirmPassword" type="password" required autocomplete="new-password"></div>
                         <div class="form-footer"><button type="submit" class="btn btn-primary w-100" id="ac-save">Change password</button></div>
+                    </form>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-12 rw-anchor" id="two-factor">
+            <div class="card">
+                <div class="card-header"><h3 class="card-title" id="ac-2f-title">Two-factor sign-in</h3></div>
+                <div class="card-body">
+                    <div id="ac-2f-new" class="alert alert-warning" role="status"><div class="w-100">
+                        <h4 class="alert-title" id="ac-2f-new-title">Your recovery codes</h4>
+                        <p id="ac-2f-new-text">Each one signs you in once, without your phone. Keep them somewhere safe: they are not shown again.</p>
+                        <ul class="list-unstyled row" id="ac-2f-new-list"><li class="col-sm-6 col-md-4"><code class="fs-3 user-select-all">AAAA-BBBB-CCCC-DDDD</code></li></ul>
+                        <button type="button" class="btn btn-sm" id="ac-2f-new-copy" data-copy="" data-copied="Copied">Copy all</button>
+                    </div></div>
+                    <p class="text-danger" id="ac-2f-unreadable">The state cannot be read.</p>
+                    <div id="ac-2f-off">
+                        <p id="ac-2f-off-text">Off. After your password, Runway can ask for a code from an app on your phone, so that a stolen password is not enough.</p>
+                        <p class="text-warning" id="ac-2f-nokey">This server cannot store the secret.</p>
+                        <form method="post" id="ac-2f-start-form"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                            <button type="submit" class="btn btn-primary" id="ac-2f-start">Turn it on</button></form>
+                    </div>
+                    <div id="ac-2f-setup" class="row">
+                        <div class="col-md-6">
+                            <p id="ac-2f-scan">Scan this code with an authenticator app on your phone.</p>
+                            <div class="mb-2" id="ac-2f-qr" role="img" aria-label="QR code"></div>
+                            <p class="text-secondary small mb-1" id="ac-2f-manual">If you cannot scan it, type this key into the app:</p>
+                            <p><code id="ac-2f-secret" class="user-select-all text-break">SECRET</code></p>
+                        </div>
+                        <div class="col-md-6">
+                            <form method="post" id="ac-2f-on-form" autocomplete="off"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                        <div class="mb-3 ac-has-pass"><label class="form-label ac-2f-l-current" for="ac-2f-on-pass">Current password</label>
+                            <input id="ac-2f-on-pass" class="form-control" name="currentPassword" type="password" required autocomplete="current-password"></div>
+                        <div class="mb-3"><label class="form-label ac-2f-l-code" for="ac-2f-on-code">Code</label>
+                            <input id="ac-2f-on-code" class="form-control" name="code" type="text" maxlength="40" required autocomplete="one-time-code" spellcheck="false"></div>
+                                <button type="submit" class="btn btn-primary" id="ac-2f-on">Turn it on</button>
+                            </form>
+                            <form method="post" id="ac-2f-cancel-form" class="mt-2"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                                <button type="submit" class="btn btn-link px-0" id="ac-2f-cancel">Cancel</button></form>
+                        </div>
+                    </div>
+                    <div id="ac-2f-active">
+                        <p><span class="badge bg-green text-green-fg me-2" id="ac-2f-badge">On</span><span id="ac-2f-since">Since …</span></p>
+                        <p id="ac-2f-left">Recovery codes left: 10.</p>
+                        <form method="post" id="ac-2f-forget-form" class="mb-3"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                            <span id="ac-2f-browsers">Remembered browsers: 1.</span>
+                            <button type="submit" class="btn btn-sm ms-2" id="ac-2f-forget">Ask them all for a code again</button></form>
+                        <div class="row">
+                            <div class="col-md-4"><h4 id="ac-2f-codes-title">New recovery codes</h4>
+                                <p class="text-secondary" id="ac-2f-codes-text">The old ones stop working.</p>
+                                <form method="post" id="ac-2f-codes-form" autocomplete="off"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                        <div class="mb-3 ac-has-pass"><label class="form-label ac-2f-l-current" for="ac-2f-codes-pass">Current password</label>
+                            <input id="ac-2f-codes-pass" class="form-control" name="currentPassword" type="password" required autocomplete="current-password"></div>
+                        <div class="mb-3"><label class="form-label ac-2f-l-code" for="ac-2f-codes-code">Code</label>
+                            <input id="ac-2f-codes-code" class="form-control" name="code" type="text" maxlength="40" required autocomplete="one-time-code" spellcheck="false">
+                            <small class="form-hint ac-2f-code-hint">From the authenticator app, or a recovery code.</small></div>
+                                    <button type="submit" class="btn" id="ac-2f-codes">Make new codes</button></form></div>
+                            <div class="col-md-4"><h4 id="ac-2f-move-title">Another phone</h4>
+                                <p class="text-secondary" id="ac-2f-move-text">Set it up on a new phone.</p>
+                                <form method="post" id="ac-2f-move-form" autocomplete="off"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                        <div class="mb-3 ac-has-pass"><label class="form-label ac-2f-l-current" for="ac-2f-move-pass">Current password</label>
+                            <input id="ac-2f-move-pass" class="form-control" name="currentPassword" type="password" required autocomplete="current-password"></div>
+                        <div class="mb-3"><label class="form-label ac-2f-l-code" for="ac-2f-move-code">Code</label>
+                            <input id="ac-2f-move-code" class="form-control" name="code" type="text" maxlength="40" required autocomplete="one-time-code" spellcheck="false">
+                            <small class="form-hint ac-2f-code-hint">From the authenticator app, or a recovery code.</small></div>
+                                    <button type="submit" class="btn" id="ac-2f-move">Set up another phone</button></form></div>
+                            <div class="col-md-4"><h4 id="ac-2f-stop-title">Turn it off</h4>
+                                <p class="text-secondary" id="ac-2f-stop-text">Your password alone will be enough again.</p>
+                                <p class="text-warning" id="ac-2f-required">This console requires it, so it cannot be turned off.</p>
+                                <form method="post" id="ac-2f-off-form" autocomplete="off"><input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                        <div class="mb-3 ac-has-pass"><label class="form-label ac-2f-l-current" for="ac-2f-stop-pass">Current password</label>
+                            <input id="ac-2f-stop-pass" class="form-control" name="currentPassword" type="password" required autocomplete="current-password"></div>
+                        <div class="mb-3"><label class="form-label ac-2f-l-code" for="ac-2f-stop-code">Code</label>
+                            <input id="ac-2f-stop-code" class="form-control" name="code" type="text" maxlength="40" required autocomplete="one-time-code" spellcheck="false">
+                            <small class="form-hint ac-2f-code-hint">From the authenticator app, or a recovery code.</small></div>
+                                    <button type="submit" class="btn btn-danger" id="ac-2f-stop">Turn it off</button></form></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="col-md-12 rw-anchor" id="sso">
+            <div class="card">
+                <div class="card-header"><h3 class="card-title" id="ac-sso-title">Sign-in providers</h3></div>
+                <div class="card-body">
+                    <div class="alert alert-success" role="status" id="ac-sso-linked">Your account is linked.</div>
+                    <div class="alert alert-warning" role="alert" id="ac-sso-problem">It did not work.</div>
+                    <p id="ac-sso-text">Link your account to sign in through a provider.</p>
+                    <form method="post" id="ac-sso-link" class="mb-2 d-flex align-items-center gap-2">
+                        <input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                        <input class="ac-sso-link-id" type="hidden" name="link" value="">
+                        <span class="ac-sso-link-name fw-bold">Provider</span>
+                        <span class="ac-sso-link-since text-secondary">since</span>
+                        <button type="submit" class="btn btn-sm btn-outline-danger ac-sso-unlink">Unlink</button>
+                    </form>
+                    <a id="ac-sso-ready" class="btn btn-primary" href="/app/login" rel="nofollow">Continue with the provider to link it</a>
+                    <form method="post" id="ac-sso-form" class="row g-2 mt-2" autocomplete="off">
+                        <input class="ac-2f-csrf" type="hidden" name="_csrf" value="">
+                        <div class="col-md-4"><label class="form-label" id="ac-sso-l-provider" for="ac-sso-provider">Provider</label>
+                            <select class="form-select" id="ac-sso-provider" name="provider"><option value="">Provider</option></select></div>
+                        <div class="col-md-4 ac-has-pass"><label class="form-label ac-2f-l-current" for="ac-sso-pass">Current password</label>
+                            <input id="ac-sso-pass" class="form-control" name="currentPassword" type="password" required autocomplete="current-password"></div>
+                        <div class="col-md-4" id="ac-sso-code-row"><label class="form-label ac-2f-l-code" for="ac-sso-code">Code</label>
+                            <input id="ac-sso-code" class="form-control" name="code" type="text" maxlength="40" required autocomplete="one-time-code" spellcheck="false"></div>
+                        <div class="col-12"><button type="submit" class="btn" id="ac-sso-start">Link my account</button></div>
                     </form>
                 </div>
             </div>

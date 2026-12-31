@@ -96,6 +96,7 @@ public class TenantSiteConfigController {
     private final mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines;
 
     private final mx.quest.runway.platform.ScriptHostService scriptHosts;
+    private final mx.quest.runway.ops.signin.SignInOperations signIn;
 
     public TenantSiteConfigController(SiteResolver siteResolver, SiteSettingsOperations operations,
                                       SiteContactService contacts, SiteParamsService siteParams,
@@ -105,7 +106,9 @@ public class TenantSiteConfigController {
                                       mx.quest.runway.site.SiteCspService siteCsp,
                                       mx.quest.runway.ops.sites.SiteSearchEngineOperations searchEngines,
                                       RunwayCspProperties csp,
-                                      mx.quest.runway.platform.ScriptHostService scriptHosts) {
+                                      mx.quest.runway.platform.ScriptHostService scriptHosts,
+                                      mx.quest.runway.ops.signin.SignInOperations signIn) {
+        this.signIn = signIn;
         this.scriptHosts = scriptHosts;
         this.csp = csp;
         this.searchEngines = searchEngines;
@@ -121,8 +124,9 @@ public class TenantSiteConfigController {
 
     @GetMapping("/__admin/config")
     @PreAuthorize("@authz.may('CONFIGURE_SITE')")
-    public String form(Model model) {
+    public String form(Model model, Authentication authentication) {
         Site site = boundTenancy();
+        model.addAttribute("signIn", signIn.site(ConsoleCallers.person(authentication, site.id()), site.id()));
         model.addAttribute("site", site);
         model.addAttribute("effectiveBaseUrl", mx.quest.runway.site.SiteViews.toView(site).baseUrl());
         model.addAttribute("embedHosts", embedHosts.list());
@@ -197,6 +201,26 @@ public class TenantSiteConfigController {
         log.warn("{}: {}", e.getMessage(), String.valueOf(e.getCause()));
         redirect.addFlashAttribute("error", messages.getMessage("op.config.strict.notSaved", null, "Not saved.",
                 LocaleContextHolder.getLocale()));
+        return "redirect:/__admin/config";
+    }
+
+    /** Sets whether this site's console requires a second factor, and how long a browser is remembered. */
+    @PostMapping("/__admin/config/sign-in")
+    @PreAuthorize("@authz.may('CONFIGURE_SITE')")
+    public String saveSignIn(@RequestParam(defaultValue = "false") boolean required,
+                             @RequestParam(required = false) Long rememberDays, Authentication authentication,
+                             RedirectAttributes redirect) {
+        Site site = boundTenancy();
+        try {
+            signIn.editSite(ConsoleCallers.person(authentication, site.id()), site.id(), Patch.of(required),
+                    Patch.of(rememberDays), Mode.APPLY);
+            redirect.addFlashAttribute("flash", message("op.signIn.saved", "Sign-in settings saved."));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (java.io.UncheckedIOException e) {
+            log.warn("could not save the sign-in settings of site '{}'", site.id(), e);
+            redirect.addFlashAttribute("error", message("op.config.error.save", "Could not save site settings."));
+        }
         return "redirect:/__admin/config";
     }
 

@@ -54,6 +54,7 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 | `1.5.1` | New fields: `mailChangedBy` on the platform settings, `hiddenFromSearchEnginesCount` on the platform dashboard, `siteCount` on embed hosts, `quarantinedSiteCount`, `unreadableSites` and `unreadableSiteCount` on the health report (which is `DEGRADED` while a site's record cannot be read), `raisedTo` on log levels, `before` in a restore's `searchEngines`, `present` and `applied` on a plugin, `source` and `overridden` on a plugin setting, `enabled` in an install's report, `dropped` on a widget, `next`, `manualTotal`, `automaticTotal` and `unsaved` on the blocks (which take `limit`, `cursor` and `manual`). Security fixes that narrow what some tokens may do: changing where platform mail goes also needs `SET_CREDENTIALS`; changing where a site's links point (its base URL or, without one, its first host) also needs `MANAGE_TENANCIES`, whether the hosts are edited or a restore takes them from the archive, and so does choosing the default site; a site created from a backup takes the archive's base URL only with it; a token changes a role only while every holder is within its reach; `hiddenFromSearchEngines`, an embed host's `sites` and `quarantinedSites` are empty for a caller without `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`; an IPv6 range wider than a `/32`, or IPv6 ranges together above a `/24`, need `MANAGE_PROTECTION`; lockout values have a range. The activity log's cursor is now an opaque text: one taken from an earlier release answers `400`. |
 | `1.6.0` | Script hosts (the list, and their assignment to sites); Site pages; Site review; Site fragments; Site messages; Site files; Site documents; Site icons (with the web app manifest); Site settings; Site logs (with bandwidth and insights). New fields: `consoleUrl` on a site, on a hosts change (absent keeps it) and in a restore's `routing`. |
 | `1.7.0` | New field: `fromSite` in the body of the platform restore and of its dry run. |
+| `1.8.0` | Sign-in (what the platform's and each site's sign-in asks); removing the two-factor sign-in of a platform user, a site user or a site superadmin. Single sign-on: the providers and what each console does with them; removing the provider links of the same three. New fields: `twoFactor` and `providerLinked` on those three. A value of the wrong type inside a nested object is now refused with the whole path in `field`, in the settings calls of earlier releases too: `smtp.port`, where it was `port`. A security fix that narrows an input: no new account may be called `system` or `cli`, as none may start with `api:`, because the audit log writes the server itself that way (`400 user.invalid-username`); accounts that have such a name keep working. |
 
 ## What a client should do to stay compatible
 
@@ -63,10 +64,10 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
   reader and may be reworded in any release; never parse it.
 - **Treat a job's `state` as closed:** `queued`, `running`, `succeeded`, `failed`. A job's report is open (rule 3).
 - **Send an `Idempotency-Key` on every `POST` you might retry**, and retry with the same key. The upload-session calls
-  ignore it (an upload resumes by its own id), and so do two that change nothing of the site (a page's preview, and
-  reading a site's templates from disk again) and the ones that set a state (a plugin's enable, disable and
-  retry; a user's or a site superadmin's suspend, resume, enable and disable; a site template's reset; a kernel
-  setting's adopt; blocking an address): sent again, they set the same state again, and a repeated block starts its
+  ignore it (an upload resumes by its own id), and so do three that change nothing stored (a page's preview,
+  reading a site's templates from disk again, and checking a sign-in provider) and the ones that set a state (a plugin's
+  enable, disable and retry; a user's or a site superadmin's suspend, resume, enable and disable; a site template's reset; a
+  kernel setting's adopt; blocking an address): sent again, they set the same state again, and a repeated block starts its
   period again. A site's suspend, resume and CAPTCHA switch-off do take the key, and so do publishing, unpublishing and
   every review step of a page: withdrawing a change twice would discard one made in between. A retry of a call that started a job
   answers with the same job; one that was refused answers with the same refusal, except two kinds that are not kept
@@ -90,7 +91,10 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 - **Send only fields the call takes.** A `PATCH`, and every call added since `1.6.0`, refuses any other with
   `400 request.unknown-field`. Most `POST` and `PUT` calls of `1.4.0` and `1.5.0` ignore it, a few refuse it, and each
   stays that way in `v1`.
-  Leave out a field you do not want to change rather than sending `null`, which clears it or is refused.
+  Leave out a field you do not want to change rather than sending `null`, which clears it or is refused. The two calls
+  that set what a console does with a sign-in provider (`PUT …/app/sso/{id}/platform` and `…/sites/{siteId}`) replace
+  what was set: send every field there, since one left out is `false`.
+- **A refusal names a field of a nested object with its path**, such as `smtp.port` or `create.role`.
 - **Read what waits for a restart.** A kernel-settings save and a plugin's platform settings save answer
   `pendingRestart`: the keys saved since the node started, which apply after the next restart. The plugin list
   answers `restartRequired`, and `GET /__api/v1/app/about` reports plugin changes and pending kernel settings under
@@ -123,9 +127,9 @@ The API grows by whole groups. Each one is listed under its tag in `docs/api/ope
 ## The human-only list
 
 Some console actions stay with people on purpose: the first-run wizard, issuing and managing API tokens, signing in
-and out, password recovery and a person's own account screen, the console language switch, answering the browser defences
-on sign-in (CAPTCHA, "remember this device"), and the application superadmin's confirmation of a mail account someone
-else changed. Form and chrome pages that hold no data of their own (a new-item form,
-the preview window, the console home pages) are not mirrored either: their data is served by the API's reads. The
-full list, with the reason for each route, is `docs/api/console-coverage.yml`; a test keeps it in step with the
+and out, password recovery and a person's own account screen, linking one's own account to a sign-in provider, the console
+language switch, answering the browser defences on sign-in (CAPTCHA, "remember this device"), and the application
+superadmin's confirmation of a mail account someone else changed. Form and chrome pages that hold no data of their own (a
+new-item form, the preview window, the console home pages) are not mirrored either: their data is served by the API's reads.
+The full list, with the reason for each route, is `docs/api/console-coverage.yml`; a test keeps it in step with the
 console.

@@ -214,7 +214,7 @@ class PasswordChangeEndsSessionsTest {
     @Test
     void aRecoveryLinkEndsEverySessionOfTheAccount() throws Exception {
         MockHttpSession open = appLogin("op4");
-        String token = tokens.issue(Realm.APPLICATION, null, "op4-id", "op4", Duration.ofHours(1),
+        String token = tokens.issue(Realm.APPLICATION, null, "op4-id", "op4", false, Duration.ofHours(1),
                 System.currentTimeMillis());
         mvc.perform(post("/app/reset").with(csrf()).param("token", token).param("password", NEW_PW)
                         .param("confirm", NEW_PW))
@@ -319,7 +319,7 @@ class PasswordChangeEndsSessionsTest {
     @Test
     void aTenantRecoveryLinkEndsTheSuperadminsSessions() throws Exception {
         MockHttpSession open = siteLogin("tm3");
-        String token = tokens.issue(Realm.TENANT, "acme", "tm3-id", "tm3", Duration.ofHours(1),
+        String token = tokens.issue(Realm.TENANT, "acme", "tm3-id", "tm3", true, Duration.ofHours(1),
                 System.currentTimeMillis());
         mvc.perform(post("/reset").with(csrf()).param("token", token).param("password", NEW_PW)
                         .param("confirm", NEW_PW))
@@ -330,7 +330,7 @@ class PasswordChangeEndsSessionsTest {
     @Test
     void aTenantRecoveryLinkEndsASiteUsersSessions() throws Exception {
         MockHttpSession open = siteLogin("ed3");
-        String token = tokens.issue(Realm.TENANT, "acme", "ed3-id", "ed3", Duration.ofHours(1),
+        String token = tokens.issue(Realm.TENANT, "acme", "ed3-id", "ed3", false, Duration.ofHours(1),
                 System.currentTimeMillis());
         mvc.perform(post("/reset").with(csrf()).param("token", token).param("password", NEW_PW)
                         .param("confirm", NEW_PW))

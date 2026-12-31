@@ -9,18 +9,32 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
+import mx.quest.runway.crypto.AesGcmSecretCipher;
 import mx.quest.runway.crypto.SecretCipher;
 import mx.quest.runway.plugin.PluginSettingDef;
 import mx.quest.runway.plugin.SitePluginConfigChangedEvent;
 import mx.quest.runway.plugin.SitePluginConfigService;
+import mx.quest.runway.security.RunwaySecurityProperties;
 import mx.quest.runway.spi.model.SettingsView;
+import mx.quest.runway.sso.SsoSecrets;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
+import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.twofactor.AccountRef;
+import mx.quest.runway.twofactor.ClusterGuard;
+import mx.quest.runway.twofactor.OneTimeCodesImpl;
+import mx.quest.runway.twofactor.TwoFactorService;
+import mx.quest.runway.twofactor.TwoFactorStore;
+import mx.quest.runway.twofactor.TwoFactorTestCodes;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 
 /** {@link PluginSettingsImpl}: defaults, precedence, secrets (with and without ENC), freshness, isolation. */
 class PluginSettingsImplTest {
@@ -358,5 +372,45 @@ class PluginSettingsImplTest {
             }
         };
         assertEquals(Optional.empty(), bare.savedApp("host"), "an implementation written before SPI 1.2.0");
+    }
+
+    /**
+     * What the kernel sealed for itself lies in files that come back with a backup, where a site administrator can move it
+     * into a plugin's settings: the plugin must not get a colleague's two-factor secret from there, nor a client secret.
+     */
+    @Test
+    void whatTheKernelSealedForItselfIsNoSecretOfAPlugin() throws IOException {
+        RunwaySecurityProperties security = new RunwaySecurityProperties();
+        security.setSecretKey("a long platform key for the tests");
+        AesGcmSecretCipher real = new AesGcmSecretCipher(security);
+        TwoFactorStore people = new TwoFactorStore(layout, new YamlStore(), ClusterGuard.singleNode());
+        TwoFactorService twoFactor = new TwoFactorService(people, real,
+                new StaticListableBeanFactory().getBeanProvider(ClusterGuard.class));
+        AccountRef ana = AccountRef.siteUser("acme", "ana");
+        Files.createDirectories(layout.siteDir("acme"));
+        String app = TwoFactorTestCodes.newSecret();
+        twoFactor.enable(ana, app, TwoFactorTestCodes.current(app)).orElseThrow();
+
+        Map<String, String> sealed = new LinkedHashMap<>();
+        sealed.put("an account's second factor", people.find(ana).orElseThrow().secret());
+        sealed.put("a second factor being set up", twoFactor.newSealedSecret());
+        sealed.put("a provider's client secret", new SsoSecrets(real).sealClientSecret("idp", "s3cret"));
+        sealed.put("a plugin's member's second factor", new OneTimeCodesImpl("contact", real).begin("Site", "ana").sealedSecret());
+        sealed.put("anything else sealed", real.seal("sso state of plugin|contact", "acme|idp"));
+        sealed.forEach((what, value) -> assertEquals(List.of(), revealed(real, value), what));
+        assertEquals(List.of("typed", "typed", "typed"), revealed(real, real.encrypt("typed")), "an ordinary secret");
+    }
+
+    /** What the three ways to a secret answer when {@code stored} is in the settings. */
+    private List<String> revealed(SecretCipher real, String stored) {
+        try {
+            store("acme", "contact", "smtpPassword: " + stored + "\n");
+        } catch (IOException failed) {
+            throw new java.io.UncheckedIOException(failed);
+        }
+        config.evict("acme", "contact");
+        PluginSettingsImpl settings = new PluginSettingsImpl("contact", SCHEMA, SCHEMA, key -> stored, key -> stored, config, real);
+        return Stream.of(settings.secret("acme", "smtpPassword"), settings.appSecret("smtpPassword"),
+                settings.savedApp("smtpPassword")).flatMap(Optional::stream).toList();
     }
 }

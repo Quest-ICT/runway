@@ -65,6 +65,24 @@ closes it. Items marked **after 1.0** are decided: they are not part of the `1.0
 
 ## Security
 
+- **Two-factor sign-in uses codes, not passkeys.** An authenticator app's code stops someone who has only the password. It
+  does not stop a false sign-in page that asks for both and passes them on at once; only a passkey would, and Runway has
+  none yet. It is optional until the operator requires it, and an API token never needs a code (Administration §9.2).
+- **Single sign-on is OpenID Connect only**, and only for signing in. No SAML; signing out of Runway does not sign out at the
+  provider; Runway is not told when somebody is removed there. They cannot sign in again where passwords are refused, but an
+  open session lasts up to 12 hours and **their API tokens go on working**: suspend the account (Administration §9.3).
+- **Suspending an account that is not linked does not keep its person out where a provider's rule makes accounts.** Runway
+  does not match people by name or address, so they get a new account while they are in the group. Take them out of the group
+  at the provider (Administration §9.3).
+- **An account without a password is not asked anything again before it sets two-factor sign-in up or links a provider**: having
+  signed in through the provider in the last 15 minutes is enough. That stops somebody who finds an open session later, not
+  somebody at the person's own browser in those minutes.
+- **A plugin that signs its own members in through a provider must keep the sign-in under way in a cookie named `__Host-…`.**
+  With another name, and with sites you do not trust under the same domain, such a site can set the cookie and have a visitor
+  signed in as somebody else. Ask the plugin's author (Plugin development, *Signing members in through a provider*).
+- **Somebody determined can keep a sign-in provider busy.** At most four calls at a time go to one provider for the consoles, and
+  visitors can cause them with made-up answers. An address that sends ten of those is no longer passed on for ten minutes, so it
+  takes many addresses. The pinned superadmin's password works meanwhile.
 - **The public-page CSP is no stronger than the host allowlist against injected markup — and no weaker.**
   Public pages carry a nonce derived from the page version plus `'strict-dynamic'`, and the response edge
   stamps that nonce only on the scripts the `'self'` + host-allowlist policy would have run (same-origin or

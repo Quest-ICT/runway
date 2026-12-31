@@ -4,7 +4,13 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.web.LogSafe;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
@@ -18,12 +24,24 @@ import org.springframework.stereotype.Component;
  * {@link TenantMasterStore}, application-managed and merely assigned to the tenancy. A tenancy can
  * therefore never delete or demote its own superadmin from within the tenant realm — it writes only
  * this file, never {@code site-users.yml}.
+ *
+ * <p><b>The file is the site's, so it is not believed about more than the site.</b> A restore brings it from an archive that
+ * a site administrator may have written. A record in it that calls itself a superadmin, or names other sites, is read as an
+ * ordinary user of this site: elsewhere those two decide whose second factor an account has and where it may sign in. A record
+ * with the id of a superadmin is left out altogether, and taken out of the file when the site's users next change: its name
+ * would otherwise stay taken by somebody no screen shows. Each such record is named once in the server's log.
+ *
+ * <p>So every read asks {@code site-users.yml} as well, and fails when that file is damaged: until it is repaired nobody
+ * enters a site, and people who are signed in to one get an error. Without it nobody can tell whose id a record has.
  */
 @Component
 public class SiteUserStore {
 
+    private static final Logger log = LoggerFactory.getLogger(SiteUserStore.class);
     private static final String FILE = "users.yml";
 
+    /** The records already logged for what they claim, so that each is said once. */
+    private final Set<String> reported = ConcurrentHashMap.newKeySet();
     private final StorageLayout layout;
     private final UserStore users;
 
@@ -34,17 +52,22 @@ public class SiteUserStore {
 
     /** The sub-user of {@code siteId} with this login name (case-insensitive), or empty. */
     public Optional<User> findByUsername(String siteId, String username) {
-        return users.findByUsername(file(siteId), username);
+        if (username == null || username.isBlank()) {
+            return Optional.empty();
+        }
+        String wanted = username.trim();
+        return list(siteId).stream().filter(user -> user.username().equalsIgnoreCase(wanted)).findFirst();
     }
 
     /** The sub-user of {@code siteId} with this stable principal id, or empty. */
     public Optional<User> findByPrincipalId(String siteId, String principalId) {
-        return users.findByPrincipalId(file(siteId), principalId);
+        return users.findByPrincipalId(file(siteId), principalId).flatMap(record -> believed(siteId, record, superadminIds()));
     }
 
     /** Every sub-user of {@code siteId}. */
     public List<User> list(String siteId) {
-        return users.list(file(siteId));
+        Set<String> superadmins = superadminIds(); // asked once: it looks at the disk
+        return users.list(file(siteId)).stream().flatMap(record -> believed(siteId, record, superadmins).stream()).toList();
     }
 
     /**
@@ -55,8 +78,12 @@ public class SiteUserStore {
      * @throws UsernameTakenException if the change would introduce a login name already in use on this site
      */
     public Optional<User> update(String siteId, String principalId, java.util.function.UnaryOperator<User> change) {
+        if (isSuperadminsId(principalId)) {
+            return Optional.empty();
+        }
+        dropSuperadminsRecords(siteId);
         return users.update(file(siteId), principalId, stored -> {
-            User next = change.apply(stored);
+            User next = change.apply(stored.asSiteUser()).asSiteUser();
             requireNotASuperadminsName(siteId, Optional.of(stored), next);
             return next;
         });
@@ -78,6 +105,7 @@ public class SiteUserStore {
     public void save(String siteId, User user) {
         Objects.requireNonNull(user, "user");
         Path file = file(siteId);
+        dropSuperadminsRecords(siteId);
         requireNotASuperadminsName(siteId, users.findByPrincipalId(file, user.principalId()), user);
         users.save(file, user);
     }
@@ -100,7 +128,56 @@ public class SiteUserStore {
 
     /** {@link #delete(String, String)}, provided {@code check} accepts the record as stored now (refusing by throwing). */
     public boolean delete(String siteId, String principalId, java.util.function.Consumer<User> check) {
-        return users.delete(file(siteId), principalId, check);
+        return users.delete(file(siteId), principalId, stored -> check.accept(stored.asSiteUser()));
+    }
+
+    /** Drops what was read of the site's file, for a test that writes it itself. */
+    void evictForTest(String siteId) {
+        users.evict(file(siteId));
+    }
+
+    /**
+     * What is believed of a record of a site's file. One with a superadmin's id is left out everywhere, as if it were not
+     * there: whatever is remembered by id (a reset link, a session, an API token) would otherwise lead from the site's
+     * record to the superadmin, or the other way round.
+     */
+    private Optional<User> believed(String siteId, User record, Set<String> superadmins) {
+        if (superadmins.contains(record.principalId())) {
+            if (firstTime(siteId, record)) {
+                log.warn("{} has a user '{}' with the id of a site superadmin ({}): it is ignored, and removed when the "
+                        + "site's users next change. No release writes such a record: find out who edited the file or "
+                        + "restored it", file(siteId), LogSafe.value(record.username(), 80), record.principalId());
+            }
+            return Optional.empty();
+        }
+        User believed = record.asSiteUser();
+        if (believed != record && firstTime(siteId, record)) {
+            log.warn("the user '{}' in {} calls itself a superadmin or names other sites: it is an ordinary user of this "
+                    + "site", LogSafe.value(record.username(), 80), file(siteId));
+        }
+        return Optional.of(believed);
+    }
+
+    private boolean firstTime(String siteId, User record) {
+        return reported.add(siteId + '|' + record.principalId());
+    }
+
+    /** Takes the records with a superadmin's id out of the site's file: nothing reads them, and their names are free. */
+    private void dropSuperadminsRecords(String siteId) {
+        for (User record : users.list(file(siteId))) {
+            if (isSuperadminsId(record.principalId()) && users.delete(file(siteId), record.principalId())) {
+                log.warn("removed the user '{}' from {}: it had the id of a site superadmin ({})",
+                        LogSafe.value(record.username(), 80), file(siteId), record.principalId());
+            }
+        }
+    }
+
+    private Set<String> superadminIds() {
+        return users.list(TenantMasterStore.file(layout)).stream().map(User::principalId).collect(Collectors.toSet());
+    }
+
+    private boolean isSuperadminsId(String principalId) {
+        return superadminIds().contains(principalId);
     }
 
     private Path file(String siteId) {

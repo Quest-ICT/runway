@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContext;
@@ -34,6 +35,11 @@ import org.springframework.web.filter.OncePerRequestFilter;
  *       password change is how a user evicts whoever else holds a session on their account, so every
  *       <em>other</em> session must end. The session that changed its own password is kept by
  *       {@link #rebindIfSelf}, which the self-service paths call after saving.</li>
+ *   <li><b>second factor changed</b> (turned on, removed, or set up again): the sign-in is dropped too, so that turning
+ *       it on throws out whoever is in with the password alone; {@link #rebindSecondFactor} keeps the session that made
+ *       the change.</li>
+ *   <li><b>signed in through a provider</b>, and the time is up or the link or the provider is gone
+ *       ({@link SsoSession}): dropped too.</li>
  *   <li><b>record otherwise changed</b> (tier, profile, site assignment): the principal is rebuilt from the
  *       current record, so a tier change takes effect on the next request rather than at the next login.</li>
  *   <li><b>unchanged</b>: nothing happens.</li>
@@ -67,6 +73,8 @@ public final class AccountStateFilter extends OncePerRequestFilter {
     }
 
     private final Function<RunwayUserDetails, Optional<User>> currentRecord;
+    private final Function<RunwayUserDetails, String> secondFactorId;
+    private final Predicate<RunwayUserDetails> over;
     private final SecurityContextRepository contextRepository;
     private final SecurityContextHolderStrategy holder = SecurityContextHolder.getContextHolderStrategy();
 
@@ -78,6 +86,18 @@ public final class AccountStateFilter extends OncePerRequestFilter {
      */
     public AccountStateFilter(Function<RunwayUserDetails, Optional<User>> currentRecord,
                               SecurityContextRepository contextRepository) {
+        this(currentRecord, RunwayUserDetails::secondFactorId, principal -> false, contextRepository);
+    }
+
+    /**
+     * @param secondFactorId the id of the account's second factor as it is now, empty for none
+     * @param over           whether a sign-in through a provider no longer counts ({@link SsoSignIn#over})
+     */
+    AccountStateFilter(Function<RunwayUserDetails, Optional<User>> currentRecord,
+                       Function<RunwayUserDetails, String> secondFactorId, Predicate<RunwayUserDetails> over,
+                       SecurityContextRepository contextRepository) {
+        this.over = Objects.requireNonNull(over, "over");
+        this.secondFactorId = Objects.requireNonNull(secondFactorId, "secondFactorId");
         this.currentRecord = Objects.requireNonNull(currentRecord, "currentRecord");
         this.contextRepository = Objects.requireNonNull(contextRepository, "contextRepository");
     }
@@ -92,7 +112,8 @@ public final class AccountStateFilter extends OncePerRequestFilter {
             Optional<User> current = currentRecord.apply(principal)
                     .filter(user -> user.realm() == principal.realm());
             if (current.isEmpty() || !current.get().enabled()
-                    || !current.get().passwordHash().equals(principal.user().passwordHash())) {
+                    || !current.get().passwordHash().equals(principal.user().passwordHash())
+                    || secondFactorChanged(principal) || over.test(principal)) {
                 SecurityContext empty = holder.createEmptyContext();
                 holder.setContext(empty);
                 contextRepository.saveContext(empty, request, response); // drops only this realm's attribute
@@ -103,6 +124,37 @@ public final class AccountStateFilter extends OncePerRequestFilter {
             }
         }
         chain.doFilter(request, response);
+    }
+
+    /**
+     * Whether the account's second factor was turned on, removed or set up again since this session signed in. A file that
+     * cannot be read changes nothing for people already in; new sign-ins are refused until it can.
+     */
+    private boolean secondFactorChanged(RunwayUserDetails principal) {
+        try {
+            return !principal.secondFactorId().equals(secondFactorId.apply(principal));
+        } catch (RuntimeException unreadable) {
+            logger.warn("the second factor of a signed-in account cannot be read; the session goes on", unreadable);
+            return false;
+        }
+    }
+
+    /**
+     * Keeps the current session signed in after its own person turned their second factor on or off; every other session
+     * of the account ends on its next request.
+     *
+     * @param id the enrolment's id as it is now, empty for none
+     */
+    public static void rebindSecondFactor(HttpServletRequest request, RunwayUserDetails self, String id) {
+        SecurityContextHolderStrategy strategy = SecurityContextHolder.getContextHolderStrategy();
+        Authentication authentication = strategy.getContext().getAuthentication();
+        if (authentication != null && authentication.getPrincipal() instanceof RunwayUserDetails principal
+                && principal.principalId().equals(self.principalId()) && principal.realm() == self.realm()
+                && request.getAttribute(REBINDER_ATTRIBUTE) instanceof SessionRebinder rebinder) {
+            SecurityContext context = rebuilt(authentication, new RunwayUserDetails(principal.user(), id, principal.sso()));
+            strategy.setContext(context);
+            rebinder.rebind(context);
+        }
     }
 
     /**
@@ -163,7 +215,11 @@ public final class AccountStateFilter extends OncePerRequestFilter {
 
     /** A fresh context whose principal is built from {@code record}, keeping the original authentication details. */
     private static SecurityContext rebuilt(Authentication authentication, User record) {
-        RunwayUserDetails refreshed = new RunwayUserDetails(record);
+        return rebuilt(authentication, authentication.getPrincipal() instanceof RunwayUserDetails before
+                ? new RunwayUserDetails(record, before.secondFactorId(), before.sso()) : new RunwayUserDetails(record));
+    }
+
+    private static SecurityContext rebuilt(Authentication authentication, RunwayUserDetails refreshed) {
         UsernamePasswordAuthenticationToken token = UsernamePasswordAuthenticationToken.authenticated(
                 refreshed, null, refreshed.getAuthorities());
         token.setDetails(authentication.getDetails());

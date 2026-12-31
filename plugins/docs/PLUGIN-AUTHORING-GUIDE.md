@@ -1,8 +1,8 @@
 # Writing a Runway plugin — the authoring guide
 
 > **Audience:** a developer starting a **new Runway plugin from scratch**.
-> **Scope:** the complete plugin contract of the Runway kernel at **SPI `1.1.0`** (Runway `1.1.0`; within `1.x` it
-> changes only additively — `1.1.0` added `PluginSettings.appSecret`, `1.2.0` `PluginSettings.savedApp` — see the kernel's `docs/SPI-STABILITY.md`) — the descriptor, every extension
+> **Scope:** the complete plugin contract of the Runway kernel at **SPI `1.3.0`** (Runway `1.8.0`; within `1.x` it
+> changes only additively — `1.1.0` added `PluginSettings.appSecret`, `1.2.0` `PluginSettings.savedApp`, `1.3.0` `SecondFactor`, `OneTimeCodes` and `ExternalSignIn` — see the kernel's `docs/SPI-STABILITY.md`) — the descriptor, every extension
 > axis, the **service tier** through which a plugin reaches the kernel, the `POST`/CSRF rules, the build, the
 > install, how to verify, and the traps. Everything here is grounded in the kernel as built and verified against the
 > packaged host jar; a gap is called a gap.
@@ -141,7 +141,7 @@ mainClass: com.acme.myplugin.MyPluginConfig   # the @Configuration; omit for a c
 # The LOWEST SPI level whose types you use (the newest type decides): ">=0.4.0" PluginSettings/PluginInfo/
 # PluginLifecycle; ">=0.5.0" PluginSiteFiles, Sites, RequestContext, AccessCheck, Messages, SitePages, anonymous
 # routes, siteData; ">=0.6.0" ContentCatalogView, ContentChanges, SiteEventListener, @ConsoleScreen; ">=1.0.0"
-# HeadContext.origin(); ">=1.1.0" PluginSettings.appSecret; ">=1.2.0" PluginSettings.savedApp. A plugin loads on every 1.x kernel at or above the floor
+# HeadContext.origin(); ">=1.1.0" PluginSettings.appSecret; ">=1.2.0" PluginSettings.savedApp; ">=1.3.0" SecondFactor, OneTimeCodes, ExternalSignIn. A plugin loads on every 1.x kernel at or above the floor
 # it declares; a kernel below it BLOCKS the plugin with a reason. A plugin with a mainClass MUST declare a floor >= 0.4.0: without one it is
 # blocked as "built for the pre-1.0 plugin contract" (a code-less library plugin is exempt).
 requiresSpi: ">=0.6.0"
@@ -577,6 +577,8 @@ In-memory fakes with the kernel's input rules, so plugin tests need no kernel an
 | `FakeSiteServices` | `Sites`, `RequestContext` (`.current(id)`), `AccessCheck` (`.grant(key)`), `Messages` (`.message(…)`), `SitePages` (`.page(…)`, `.nextInstall(outcome)`, `.installs()`) |
 | `FakeContentCatalog` | `ContentCatalogView`: `.entry(…)`, `.page(…)`, `.route(…)`, `.refreshed()` |
 | `EventDispatch(pluginId, ownSourceKeys)` | delivers lifecycle/settings/page/catalog events to your listeners in the kernel's phase order with its isolation, and **is** your `ContentChanges` (refusing what the kernel refuses; `.announced()`) |
+| `FakeCodes` | `SecondFactor` (`.activated()`, `.refusing()`) and `OneTimeCodes` (`.nextStep()`, `.unavailable()`); the right code is `FakeCodes.RIGHT` (testkit `1.8.0`) |
+| `FakeSignIn` | `ExternalSignIn`: `.offering(id, name)`, `.as(person)`, `.failing(outcome)`, `.unreachable()`, `.onHosts(…)`, and `answer(start)` / `refusal(start)`, the query that comes back (testkit `1.8.0`) |
 
 Wire your `mainClass` in a plain `AnnotationConfigApplicationContext` with these beans registered to prove the wiring
 uses services only; drive a `@ConsoleScreen` controller with a standalone `MockMvc`. Add a test that scans your
@@ -700,6 +702,14 @@ the rows from your own endpoint with `Cache-Control: no-store` (the guestbook's 
 **Testing.** Unit-test your guards with a stub `Databases`; test your SQL against real servers on both products (the
 guestbook's `GuestbookStoreRealServerTest` wires the database plugin's classes to throwaway PostgreSQL and MariaDB
 containers), and run the whole plugin in a real Runway (`runway-demo-database/scripts/verify-against-host.sh`).
+
+### 7.15 `SecondFactor`, `OneTimeCodes` and `ExternalSignIn` (1.3.0)
+
+`SecondFactor.confirm(code)` asks the person signed in to the console for a code before something serious. `OneTimeCodes`
+gives accounts your plugin keeps a second factor of their own, and `ExternalSignIn` signs their owners in through an identity
+provider. Each leaves you work that the kernel cannot do (limiting attempts, deciding who may be a member, the cookie that
+carries the sign-in): read *Asking for a second factor* and *Signing members in through a provider* in the kernel's
+[`docs/PLUGIN-DEVELOPMENT.md`](../../docs/PLUGIN-DEVELOPMENT.md), and §4.14 to §4.16 of the demo's walkthrough.
 
 ---
 

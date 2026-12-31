@@ -5,8 +5,8 @@ it — plugins and any first-party extension — and the rules by which it may e
 author relies on when they build against a released `runway-spi` and expect their jar to keep loading on a
 later Runway.
 
-> **Status: in force from SPI `1.0.0` (Runway `1.0.0`).** The surface below — 56 types in three packages — is
-> **frozen**: from here it changes only additively, within the `1.x` line, by the rules in this document. It includes
+> **Status: in force from SPI `1.0.0` (Runway `1.0.0`).** The surface below — 56 types in three packages at `1.0.0`, 64 at
+> `1.3.0` — is **frozen**: it changes only additively, within the `1.x` line, by the rules in this document. It includes
 > the service tier (SPI `0.4.0`–`0.6.0`) through which a plugin reaches the host instead of importing host-internal
 > classes. From `1.0.0` the kernel **enforces** the contract at load time: a plugin built for the pre-1.0 contract,
 > one that links a kernel class, and one that breaks the Spring-context rules are each **blocked** with a reason on
@@ -26,9 +26,9 @@ the site's content and URLs, change events, the current request's site, permissi
 console screens — is in the tables below. A plugin that needs something else has found a gap in the SPI; it is
 added (additively) in a 1.x MINOR, never reached around.
 
-## The surface (SPI `1.0.0`)
+## The surface (SPI `1.3.0`)
 
-"Since" is the SPI version that introduced the type; every type is part of the `1.0.0` contract regardless.
+"Since" is the SPI version that introduced the type; every type up to `1.0.0` is part of the `1.0.0` contract.
 
 ### Extension axes — interfaces a plugin implements, collected by type
 
@@ -62,6 +62,9 @@ contribution, a host-coupled seam that is not part of the 1.0 contract (see "Wha
 | `service.ContentCatalogView` (+ `model.CatalogEntry`, `model.LocalizedUrl`) | 0.6.0 | kernel singleton | the site's published content surface with the URLs the host computed (the same addresses the `<head>`, the sitemap and llms.txt use) |
 | `service.ContentChanges` | 0.6.0 | plugin-scoped | announce that its own content changed (evicts routing, listings, sitemap and search on every node; notifies listeners) |
 | `service.SiteEventListener` (+ `model.SiteLifecycleEvent`, `model.SettingsChange`, `model.CatalogChange`) | 0.6.0 | callback | site lifecycle, its **own** settings saves, every change that may reshape the content surface — phased, after the kernel's caches, outside every host lock, with the item's URLs before and after |
+| `service.SecondFactor` | 1.3.0 | kernel singleton | asks the signed-in person for a code of their two-factor sign-in before something serious; the host counts wrong codes and no secret reaches the plugin |
+| `service.OneTimeCodes` (+ `model.CodeSetup`) | 1.3.0 | plugin-scoped | codes from an authenticator app for the plugin's own accounts: a sealed secret to store, its QR code, checking a code, recovery codes |
+| `service.ExternalSignIn` (+ `model.SignInProvider`, `SignInStart`, `SignInResult`, `ExternalIdentity`) | 1.3.0 | plugin-scoped | sign-in through an identity provider for the plugin's own accounts: the host keeps the secret and checks the answer, the plugin learns who the person is |
 | `service.ConsoleScreen` | 0.6.0 | annotation | a plugin `@Controller` that renders inside the console shell, with no host class |
 
 A plugin-scoped service is bound to the plugin **whose own jar the injecting class came from**, never to an id the
@@ -77,8 +80,9 @@ additive rules below apply to them unchanged.
 `PageMeta`, `PageView`, `Provenance`, `RenderFragment`, `Route`, `RouteRequest`, `RouteResponse`, `SeoTags`, `SiteRef`,
 `SiteView`, `SurfacePosture`, `WidgetView` (0.1–0.3); `SettingsView`, `PluginInfo` (0.4.0); `FileEntry`,
 `StarterPage`, `InstallResult` (0.5.0); `CatalogEntry`, `LocalizedUrl`, `SiteLifecycleEvent`, `SettingsChange`,
-`CatalogChange` (0.6.0). Two interfaces: `BackupReader`, `BackupWriter`. Enums: `Realm`, `Severity`, and the nested
-`InstallResult.Outcome`, `CatalogChange.Cause`, `SiteLifecycleEvent.Kind`, `SiteEventListener.Phase`.
+`CatalogChange` (0.6.0); `CodeSetup`, `SignInProvider`, `SignInStart`, `SignInResult`, `ExternalIdentity` (1.3.0). Two interfaces: `BackupReader`, `BackupWriter`. Enums: `Realm`, `Severity`, and the nested
+`InstallResult.Outcome`, `CatalogChange.Cause`, `SiteLifecycleEvent.Kind`, `SiteEventListener.Phase`, `SecondFactor.Result`,
+`SignInResult.Outcome`.
 
 ### What `1.0.0` itself changed
 
@@ -110,6 +114,21 @@ additive rules below apply to them unchanged.
   lets a plugin check settings before that restart: the database plugin's connection test uses it. It is a `default`
   method answering empty, so an implementation written against `1.1.0` still compiles. A plugin that calls it
   declares `requiresSpi: ">=1.2.0"`.
+
+### What `1.3.0` added
+
+- **`SecondFactor`**: a plugin's console screen asks the signed-in person for a code of their two-factor sign-in before
+  something serious. `active()` says whether they have one, `confirm(code)` checks what they typed. Two-factor sign-in is
+  optional unless the operator requires it, so a plugin decides what to do for someone who has none (`NOT_ACTIVE`).
+- **`OneTimeCodes`** and **`CodeSetup`**: codes from an authenticator app for accounts a plugin keeps itself. The secret
+  is sealed with the platform's key and tied to the plugin. **Limiting wrong codes stays the plugin's job.**
+- **`ExternalSignIn`**, with **`SignInProvider`**, **`SignInStart`**, **`SignInResult`** and **`ExternalIdentity`**: sign-in
+  through an identity provider (OpenID Connect) that the operator offers a site's plugins, for accounts a plugin keeps itself.
+  The return address to register at a provider is the plugin's `returnUrl` with `?sso=<provider id>` added by the host.
+  **Deciding who may be a member, and limiting attempts, stay the plugin's job.** `SignInResult.Outcome` may gain constants:
+  treat an unknown one as a failure.
+
+A plugin that uses any of them declares `requiresSpi: ">=1.3.0"`.
 
 ## The compatibility rules (in force from `1.0.0`)
 
@@ -242,6 +261,9 @@ on-disk data layout, the backup format, metric names and public paths are covere
 
 - Depend on `runway-spi` (`provided`) and `runway-spi-testkit` (`test`) — never on `runway-app`. Declare
   `requiresSpi` with the lowest version whose additions you use (the evolution log on `RunwaySpi.VERSION`).
+- **The testkit follows the same additive rules**: within `1.x` its public classes and methods stay, so tests written against
+  them keep compiling. What a fake answers may become stricter where it accepted what the kernel refuses; a test that then
+  fails has found a plugin that fails on a server.
 - **Where the jars come from.** No Maven repository serves them: every kernel release on
   the releases page (<https://g.quest.mx/quest/runway/releases>) attaches `runway-spi-<ver>.jar`, `runway-spi-testkit-<ver>.jar`,
   their sources jars and their (standalone) poms, all listed in the release's `SHA256SUMS`. Verify them, install
@@ -249,8 +271,8 @@ on-disk data layout, the backup format, metric names and public paths are covere
   `mx.quest:runway-spi:<ver>`. The exact commands are in [PLUGIN-DEVELOPMENT.md](PLUGIN-DEVELOPMENT.md) §3,
   *Getting the jars*.
 - **Artifact version ≠ SPI level.** The Maven version of `runway-spi` is the **kernel release** it came from
-  (`1.0.0`); the contract level it carries is `RunwaySpi.VERSION` (`1.0.0`). Several kernel releases carry one
-  SPI level, and a later `1.x` artifact may still be SPI `1.0.0`. This commitment, `requiresSpi:` and the loader all
+  (`1.8.0`); the contract level it carries is `RunwaySpi.VERSION` (`1.3.0`). Several kernel releases carry one
+  SPI level, so the two numbers differ. This commitment, `requiresSpi:` and the loader all
   speak in SPI levels; only your pom names the artifact version.
 - **Build against a released kernel version, never a `-SNAPSHOT`.** Your plugin's bytes depend on the SPI jar it
   compiled against (your jar embeds your pom, and `javac` inlines `RunwaySpi.VERSION`), so only an immutable,

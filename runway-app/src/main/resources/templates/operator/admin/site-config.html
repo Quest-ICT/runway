@@ -215,6 +215,32 @@
             </div>
         </div>
     </form>
+
+    <div class="card mb-3" id="cfg-signin">
+        <div class="card-header"><h3 class="card-title" id="cfg-l-signin">Sign-in to this console</h3></div>
+        <div class="card-body">
+                    <p class="text-secondary" id="cfg-signin-platform">The platform requires it on every site.</p>
+                    <form method="post" action="/__admin/config/sign-in" id="cfg-signin-form">
+                        <input id="cfg-signin-csrf" type="hidden" name="_csrf" value="">
+                        <p class="text-danger" id="cfg-signin-unreadable">The stored settings cannot be read.</p>
+                        <p class="text-warning" id="cfg-signin-nokey">This server cannot store the secrets.</p>
+                        <label class="form-check">
+                            <input class="form-check-input" type="checkbox" name="required" value="true" id="cfg-signin-required">
+                            <span class="form-check-label" id="cfg-signin-required-label">Require two-factor sign-in</span></label>
+                        <small class="form-hint d-block mb-3" id="cfg-signin-hint">Whoever does not have it sets it up at the next sign-in.</small>
+                        <label class="form-label" for="cfg-signin-days" id="cfg-signin-days-label">Days a browser is not asked for a code again</label>
+                        <input class="form-control w-auto" type="number" name="rememberDays" min="0" max="365" required id="cfg-signin-days">
+                        <small class="form-hint d-block" id="cfg-signin-days-hint">0 asks at every sign-in.</small>
+                        <button type="submit" class="btn btn-primary mt-3" id="cfg-signin-save">Save</button>
+                    </form>
+                    <div class="border-top mt-3 pt-3" id="cfg-sso">
+                        <div class="form-label" id="cfg-sso-title">Single sign-on</div>
+                        <p class="mb-1" id="cfg-sso-refused">This site refuses passwords.</p>
+                        <ul class="mb-1" id="cfg-sso-list"><li><span class="cfg-sso-name">Provider</span> <span class="cfg-sso-creates text-secondary">makes accounts</span></li></ul>
+                        <small class="form-hint" id="cfg-sso-hint">Only the platform's operators change this.</small>
+                    </div>
+        </div>
+    </div>
 </div>
 </body>
 </html>

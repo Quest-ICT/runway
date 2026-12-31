@@ -159,7 +159,7 @@ class PasswordRecoveryServiceTest {
     void resetAppSetsTheNewPasswordAndConsumesTheToken() {
         User u = user("u1", "admin", "boss@corp.com", true, Realm.APPLICATION);
         stored(u);
-        String token = tokens.issue(Realm.APPLICATION, null, "u1", "admin",
+        String token = tokens.issue(Realm.APPLICATION, null, "u1", "admin", false,
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
 
         assertEquals(ResetOutcome.OK, service.resetApp(token, "brand-new-pass"));
@@ -171,7 +171,7 @@ class PasswordRecoveryServiceTest {
 
     @Test
     void anApplicationTokenCannotResetInTheTenantRealm() {
-        String appToken = tokens.issue(Realm.APPLICATION, null, "u1", "admin",
+        String appToken = tokens.issue(Realm.APPLICATION, null, "u1", "admin", false,
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
         assertEquals(ResetOutcome.INVALID_TOKEN, service.resetTenant(appToken, "acme", "brand-new-pass"),
                 "an app grant is never honoured on a tenant reset");
@@ -183,7 +183,7 @@ class PasswordRecoveryServiceTest {
     void aTenantTokenIsHonouredOnlyOnItsOwnSite() {
         User u = user("s1", "editor", "ed@acme.com", true, Realm.TENANT);
         stored(u);
-        String token = tokens.issue(Realm.TENANT, "acme", "s1", "editor",
+        String token = tokens.issue(Realm.TENANT, "acme", "s1", "editor", false,
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
 
         assertEquals(ResetOutcome.INVALID_TOKEN, service.resetTenant(token, "other-site", "brand-new-pass"),
@@ -197,7 +197,7 @@ class PasswordRecoveryServiceTest {
         User master = new User("m1", "owner", "ENC:old", "owner", "owner@acme.com", true, true, Realm.TENANT, Set.of(),
                 List.of("acme"));
         records.put("m1", master); // not a sub-user
-        String token = tokens.issue(Realm.TENANT, "acme", "m1", "owner",
+        String token = tokens.issue(Realm.TENANT, "acme", "m1", "owner", true,
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
 
         assertEquals(ResetOutcome.OK, service.resetTenant(token, "acme", "brand-new-pass"));
@@ -219,6 +219,7 @@ class PasswordRecoveryServiceTest {
 
     private String link(String principalId, String site) {
         return tokens.issue(site == null ? Realm.APPLICATION : Realm.TENANT, site, principalId, principalId,
+                records.get(principalId) != null && records.get(principalId).master(),
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
     }
 
@@ -327,7 +328,7 @@ class PasswordRecoveryServiceTest {
         assertEquals(ResetOutcome.INVALID_TOKEN, svc.resetApp("bogus", "N3w-Passw0rd!"));
         verify(activity, never()).record(anyString(), anyString(), anyString());
 
-        String token = tokens.issue(Realm.APPLICATION, null, "u1", "admin",
+        String token = tokens.issue(Realm.APPLICATION, null, "u1", "admin", false,
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
         assertEquals(ResetOutcome.OK, svc.resetApp(token, "N3w-Passw0rd!"));
         ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
@@ -340,7 +341,7 @@ class PasswordRecoveryServiceTest {
     void aCompletedTenantResetIsJournaledToItsSite() {
         var siteLog = Mockito.mock(mx.quest.runway.log.SiteLogService.class);
         stored(user("s1", "editor", "ed@acme.com", true, Realm.TENANT));
-        String token = tokens.issue(Realm.TENANT, "acme", "s1", "editor",
+        String token = tokens.issue(Realm.TENANT, "acme", "s1", "editor", false,
                 PasswordRecoveryService.TOKEN_TTL, System.currentTimeMillis());
         assertEquals(ResetOutcome.OK, audited(null, siteLog).resetTenant(token, "acme", "N3w-Passw0rd!"));
         verify(siteLog).audit(eq("acme"), eq("editor"), eq("recovery.completed"), anyString());

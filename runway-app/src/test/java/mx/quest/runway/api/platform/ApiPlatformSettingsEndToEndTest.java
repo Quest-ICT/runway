@@ -288,7 +288,7 @@ class ApiPlatformSettingsEndToEndTest {
         assertThat(patch(plain, "/__api/v1/app/settings", "{\"nodeName\":\"n1\"}").statusCode())
                 .as("the other settings need only CONFIGURE_PLATFORM").isEqualTo(200);
 
-        String link = recoveryTokens.issue(Realm.APPLICATION, null, "app-op", "operator",
+        String link = recoveryTokens.issue(Realm.APPLICATION, null, "app-op", "operator", false,
                 java.time.Duration.ofHours(1), System.currentTimeMillis());
         assertThat(patch(writer, "/__api/v1/app/settings?dryRun=true", account).statusCode()).isEqualTo(200);
         assertThat(recoveryTokens.peek(link, System.currentTimeMillis())).as("a dry run revokes nothing").isPresent();

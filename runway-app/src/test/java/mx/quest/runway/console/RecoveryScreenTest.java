@@ -130,7 +130,7 @@ class RecoveryScreenTest {
 
     @Test
     void aValidResetLinkRendersTheForm() throws Exception {
-        String token = tokens.issue(Realm.APPLICATION, null, "op-user", "operator",
+        String token = tokens.issue(Realm.APPLICATION, null, "op-user", "operator", false,
                 java.time.Duration.ofHours(1), System.currentTimeMillis());
         mvc.perform(get("/app/reset").param("token", token))
                 .andExpect(status().isOk())
@@ -143,7 +143,7 @@ class RecoveryScreenTest {
 
     @Test
     void aPasswordMismatchReRendersWithoutError500() throws Exception {
-        String token = tokens.issue(Realm.APPLICATION, null, "op-user", "operator",
+        String token = tokens.issue(Realm.APPLICATION, null, "op-user", "operator", false,
                 java.time.Duration.ofHours(1), System.currentTimeMillis());
         // Exercises the dynamic message-key `#{'op.recovery.reset.err.' + ${error}}` render path.
         mvc.perform(post("/app/reset").with(csrf())
@@ -155,7 +155,7 @@ class RecoveryScreenTest {
     @Test
     void aValidResetChangesThePasswordAndRedirectsToLogin() throws Exception {
         String before = appUsers.findByPrincipalId("op-user").orElseThrow().passwordHash();
-        String token = tokens.issue(Realm.APPLICATION, null, "op-user", "operator",
+        String token = tokens.issue(Realm.APPLICATION, null, "op-user", "operator", false,
                 java.time.Duration.ofHours(1), System.currentTimeMillis());
         mvc.perform(post("/app/reset").with(csrf())
                         .param("token", token).param("password", "a-fresh-password").param("confirm", "a-fresh-password"))

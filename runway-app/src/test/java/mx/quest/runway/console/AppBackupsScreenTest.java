@@ -133,6 +133,29 @@ class AppBackupsScreenTest {
                 "as in the backup by default");
     }
 
+    /** A new site had no accounts to keep, so the note about a damaged file does not say to keep them. */
+    @Test
+    void aSiteCreatedFromDamagedSignInFilesIsToldWhatCanBeDoneThere() throws Exception {
+        java.nio.file.Path site = layout.siteDir("acme");
+        java.nio.file.Files.writeString(site.resolve("sso-links.yml"), "links: [{");
+        java.nio.file.Files.writeString(site.resolve("two-factor.yml"), "accounts: [{");
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try {
+            backups.backup("acme", baos);
+        } finally {
+            java.nio.file.Files.delete(site.resolve("sso-links.yml"));
+            java.nio.file.Files.delete(site.resolve("two-factor.yml"));
+        }
+        MockMultipartFile file = new MockMultipartFile("file", "acme.zip", "application/zip", baos.toByteArray());
+        mvc.perform(multipart("/__app/backups/create-site").file(file).session(sessionFor("admin")).with(csrf())
+                        .param("newId", "damaged").param("hosts", "damaged.test"))
+                .andExpect(flash().attribute("flash", Matchers.allOf(
+                        Matchers.containsString("put a good sso-links.yml"),
+                        Matchers.containsString("put a good two-factor.yml"),
+                        Matchers.containsString("create it again without the backup's accounts"),
+                        Matchers.not(Matchers.containsString("keep the site's accounts")))));
+    }
+
     /** The create form's "Hidden" choice starts the copy hidden although the archived site is visible. */
     @Test
     void aSiteCreatedHiddenFromTheFormStartsHidden() throws Exception {

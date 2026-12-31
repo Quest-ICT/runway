@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -15,6 +16,10 @@ import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 import mx.quest.runway.event.KernelEventOrder;
 import mx.quest.runway.site.SiteChangedEvent;
+import mx.quest.runway.storage.FileStamp;
+import mx.quest.runway.twofactor.ClusterGuard;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import mx.quest.runway.storage.StoreCache;
 import mx.quest.runway.storage.YamlStore;
 import mx.quest.runway.web.LogSafe;
@@ -46,13 +51,33 @@ public class UserStore {
     private static final Logger log = LoggerFactory.getLogger(UserStore.class);
 
     private final YamlStore yaml;
+    private final ClusterGuard cluster;
     /** The accounts with a reserved name already logged, so that each is said once. */
     private final Set<String> reported = ConcurrentHashMap.newKeySet();
-    private final StoreCache<String, UserFile> cache = new StoreCache<>(256);
+    private final StoreCache<String, Cached> cache = new StoreCache<>(256);
     private final ConcurrentMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
+    /** For one node, or a tool that runs without the server. */
     public UserStore(YamlStore yaml) {
+        this(yaml, ClusterGuard.singleNode());
+    }
+
+    @Autowired
+    public UserStore(YamlStore yaml, ObjectProvider<ClusterGuard> cluster) {
+        this(yaml, cluster.getIfAvailable(ClusterGuard::singleNode));
+    }
+
+    private UserStore(YamlStore yaml, ClusterGuard cluster) {
         this.yaml = Objects.requireNonNull(yaml, "yaml");
+        this.cluster = cluster;
+    }
+
+    /**
+     * The file's name for the grid's lock, the same on every node. A first sign-in through a provider writes these files too,
+     * on whichever node it lands, and must not undo what an administrator stores on another at the same moment.
+     */
+    private static String gridName(Path file) {
+        return "users|" + file.toAbsolutePath().normalize().getParent().getFileName() + "/" + file.getFileName();
     }
 
     /**
@@ -114,7 +139,7 @@ public class UserStore {
         User next;
         ReentrantLock lock = lockFor(file);
         lock.lock();
-        try {
+        try (ClusterGuard.Held held = cluster.hold(gridName(file))) {
             List<User> current = read(file).users();
             cache.invalidate(key(file)); // the change may read the store: it must see the file as it is
             User stored = current.stream().filter(user -> user.principalId().equals(principalId)).findFirst()
@@ -155,7 +180,7 @@ public class UserStore {
         Objects.requireNonNull(user, "user");
         ReentrantLock lock = lockFor(file);
         lock.lock();
-        try {
+        try (ClusterGuard.Held held = cluster.hold(gridName(file))) {
             List<User> current = read(file).users();
             Optional<User> previous = current.stream()
                     .filter(existing -> existing.principalId().equals(user.principalId())).findFirst();
@@ -182,18 +207,23 @@ public class UserStore {
 
     /**
      * Refuses {@code user} when it introduces a login name another principal of {@code current} holds, or one that reads
-     * as an API token's ({@link User#reservedUsername}).
+     * as an API token's or the server's ({@link User#reservedUsername}).
      */
     private static void requireFreeName(List<User> current, User previous, User user) {
         if (claimsNewName(Optional.ofNullable(previous), user) && User.reservedUsername(user.username())) {
-            throw new IllegalArgumentException("usernames starting with '" + User.RESERVED_USERNAME_PREFIX
-                    + "' are reserved for API tokens");
+            throw new IllegalArgumentException("a username cannot start with '" + User.RESERVED_USERNAME_PREFIX
+                    + "', nor be 'system' or 'cli': the audit log writes API tokens and the server itself that way");
         }
         if (claimsNewName(Optional.ofNullable(previous), user) && current.stream()
                 .anyMatch(other -> !other.principalId().equals(user.principalId())
-                        && other.username().equalsIgnoreCase(user.username()))) {
+                        && looksLike(other.username(), user.username()))) {
             throw new UsernameTakenException(user.username());
         }
+    }
+
+    /** The same name for {@link #findByUsername}, or one with the same lower-case form: earlier releases do not start with both. */
+    private static boolean looksLike(String one, String other) {
+        return one.equalsIgnoreCase(other) || one.toLowerCase(Locale.ROOT).equals(other.toLowerCase(Locale.ROOT));
     }
 
     /**
@@ -215,7 +245,7 @@ public class UserStore {
         }
         ReentrantLock lock = lockFor(file);
         lock.lock();
-        try {
+        try (ClusterGuard.Held held = cluster.hold(gridName(file))) {
             List<User> current = read(file).users();
             cache.invalidate(key(file)); // the check may read the store: it must see the file as it is
             current.stream().filter(user -> user.principalId().equals(principalId)).findFirst().ifPresent(check);
@@ -247,8 +277,22 @@ public class UserStore {
         cache.invalidate(key(file));
     }
 
+    /** A file's users, for as long as the file is the same one: another node of a cluster writes it too. */
     private UserFile cached(Path file) {
-        return cache.get(key(file), k -> read(file));
+        Cached known = cache.get(key(file), k -> load(file));
+        if (!known.stamp().isCurrent()) {
+            cache.invalidate(key(file));
+            known = cache.get(key(file), k -> load(file));
+        }
+        return known.users();
+    }
+
+    private Cached load(Path file) {
+        FileStamp stamp = FileStamp.of(file); // before the read: a write in between shows as a change
+        return new Cached(stamp, read(file));
+    }
+
+    private record Cached(FileStamp stamp, UserFile users) {
     }
 
     private UserFile read(Path file) {
@@ -256,8 +300,8 @@ public class UserStore {
             UserFile content = yaml.read(file, UserFile.class).orElseGet(UserFile::empty);
             for (User user : content.users()) {
                 if (User.reservedUsername(user.username()) && reported.add(key(file) + '|' + user.principalId())) {
-                    log.warn("the account '{}' in {} has a name reserved for API tokens: it keeps working, but in the "
-                            + "audit log it reads as a token. Give the person an account with another name",
+                    log.warn("the account '{}' in {} has a reserved name: it keeps working, but in the audit log it reads "
+                            + "as an API token or as the server itself. Give the person an account with another name",
                             LogSafe.value(user.username(), 80), file);
                 }
             }

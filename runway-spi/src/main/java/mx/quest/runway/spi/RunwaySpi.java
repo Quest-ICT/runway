@@ -82,6 +82,13 @@ public final class RunwaySpi {
      *       empty), the calling plugin's own app-level setting as saved now rather than as the running application
      *       started with it, so a plugin can check settings before the restart that applies them. A plugin that
      *       calls it declares {@code requiresSpi: ">=1.2.0"}.</li>
+     *   <li><b>1.3.0</b> — three services: {@link mx.quest.runway.spi.service.SecondFactor} (ask the signed-in person for a
+     *       code of their two-factor sign-in before something serious) and the plugin-scoped
+     *       {@link mx.quest.runway.spi.service.OneTimeCodes} with {@link mx.quest.runway.spi.model.CodeSetup} (codes from
+     *       an authenticator app for a plugin's own accounts) and {@link mx.quest.runway.spi.service.ExternalSignIn} with
+     *       {@code SignInProvider}, {@code SignInStart}, {@code SignInResult} and {@code ExternalIdentity} (sign-in through
+     *       an identity provider for those accounts). A plugin that uses any of them declares
+     *       {@code requiresSpi: ">=1.3.0"}.</li>
      * </ul>
      *
      * <p>Before 0.4.0: 0.3.4 added {@link HeadContributor#headInputs(String)} (a {@code default} method returning an empty list:
@@ -109,7 +116,7 @@ public final class RunwaySpi {
      * {@link mx.quest.runway.spi.model.WidgetView} (with the old-arity constructor kept). All additive and
      * binary-compatible (no existing member changed).
      */
-    public static final String VERSION = "1.2.0";
+    public static final String VERSION = "1.3.0";
 
     /**
      * The SPI version of the <b>running</b> kernel — unlike {@link #VERSION}, which the compiler inlines into the

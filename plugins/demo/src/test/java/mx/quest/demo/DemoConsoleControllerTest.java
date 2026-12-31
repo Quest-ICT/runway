@@ -31,6 +31,7 @@ import mx.quest.runway.spi.model.StarterPage;
 import mx.quest.runway.spi.service.ConsoleScreen;
 import mx.quest.runway.spi.service.SitePages;
 import mx.quest.runway.spi.testkit.EventDispatch;
+import mx.quest.runway.spi.testkit.FakeCodes;
 import mx.quest.runway.spi.testkit.FakeContentCatalog;
 import mx.quest.runway.spi.testkit.FakeSiteServices;
 import mx.quest.runway.spi.testkit.TempDirSiteFiles;
@@ -61,13 +62,15 @@ class DemoConsoleControllerTest {
     private DemoShowcaseStore showcase;
     private DemoActivity activity;
     private MockMvc mvc;
+    private TempDirSiteFiles files;
+    private final FakeCodes codes = new FakeCodes();
 
     @BeforeEach
     void setUp() throws IOException {
         Files.createDirectories(sites.resolve("acme"));
         kernel = new FakeSiteServices().site(SITE).current("acme");
         catalog = new FakeContentCatalog().site("acme");
-        TempDirSiteFiles files = new TempDirSiteFiles(sites, "runway-demo");
+        files = new TempDirSiteFiles(sites, "runway-demo");
         events = new EventDispatch("runway-demo", Set.of("runway-demo"));
         notes = new DemoNotesStore(files);
         showcase = new DemoShowcaseStore(files, events);
@@ -78,7 +81,8 @@ class DemoConsoleControllerTest {
 
     private MockMvc mvcFor(FakeSiteServices services) {
         DemoConsoleController controller = new DemoConsoleController(services, services, services, services,
-                catalog, notes, showcase, activity, new PluginInfo("runway-demo", "2.0.1", sites));
+                catalog, notes, showcase, activity, new PluginInfo("runway-demo", "2.0.1", sites), codes,
+                new DemoMemberStore(files, codes));
         return MockMvcBuilders.standaloneSetup(controller).build();
     }
 
@@ -188,7 +192,8 @@ class DemoConsoleControllerTest {
     @Test
     void everyInstallOutcomeHasWords() {
         DemoConsoleController controller = new DemoConsoleController(kernel, kernel, kernel, kernel, catalog, notes,
-                showcase, activity, new PluginInfo("runway-demo", "2.0.1", sites));
+                showcase, activity, new PluginInfo("runway-demo", "2.0.1", sites), codes,
+                new DemoMemberStore(files, codes));
         assertEquals("Demo page created at /demo and waiting in the review queue.", controller.describe(
                 new InstallResult(InstallResult.Outcome.PENDING_REVIEW, "/demo", List.of())));
         assertEquals("Demo page created at /demo as a draft: the quality checks blocked publishing."
@@ -211,7 +216,8 @@ class DemoConsoleControllerTest {
             }
         };
         DemoConsoleController controller = new DemoConsoleController(kernel, kernel, kernel, failing, catalog, notes,
-                showcase, activity, new PluginInfo("runway-demo", "2.0.1", sites));
+                showcase, activity, new PluginInfo("runway-demo", "2.0.1", sites), codes,
+                new DemoMemberStore(files, codes));
         MockMvcBuilders.standaloneSetup(controller).build().perform(post(BASE + "/install-page"))
                 .andExpect(flash().attribute(DemoConsoleController.FLASH_ERROR, "The demo page could not be installed."));
     }
@@ -235,5 +241,41 @@ class DemoConsoleControllerTest {
         mvc.perform(post(BASE + "/catalog/refresh"))
                 .andExpect(flash().attribute(DemoConsoleController.FLASH, "Content listing refreshed."));
         assertEquals(List.of("acme"), catalog.refreshed());
+    }
+
+    @Test
+    void deletingEveryNoteAsksForACodeFromSomeoneWhoHasTwoFactorSignIn() throws Exception {
+        notes.append("acme", "keep me", Note.ORIGIN_CONSOLE);
+        codes.activated();
+        assertTrue(screen(mvc.perform(get(BASE)).andReturn()).codeAsked());
+        for (String wrong : new String[] {"", "000000"}) {
+            mvc.perform(post(BASE + "/notes/clear").param("code", wrong)).andExpect(redirectedUrl(BASE));
+        }
+        mvc.perform(post(BASE + "/notes/clear"));
+        assertEquals(2, notes.count("acme"), "nothing was deleted");
+        mvc.perform(post(BASE + "/notes/clear").param("code", FakeCodes.RIGHT));
+        assertEquals(1, notes.count("acme"), "the welcome note is back");
+    }
+
+    @Test
+    void withoutTwoFactorSignInNobodyIsAsked() throws Exception {
+        notes.append("acme", "gone", Note.ORIGIN_CONSOLE);
+        assertFalse(screen(mvc.perform(get(BASE)).andReturn()).codeAsked());
+        mvc.perform(post(BASE + "/notes/clear"));
+        assertEquals(1, notes.count("acme"));
+    }
+
+    @Test
+    void theDemoMemberIsSetUpCheckedAndRemoved() throws Exception {
+        assertFalse(screen(mvc.perform(get(BASE)).andReturn()).member().exists());
+        mvc.perform(post(BASE + "/member/start")).andExpect(redirectedUrl(BASE));
+        assertTrue(screen(mvc.perform(get(BASE)).andReturn()).member().setup() != null);
+        mvc.perform(post(BASE + "/member/check").param("code", FakeCodes.RIGHT))
+                .andExpect(flash().attributeExists("runwayDemoRecovery"));
+        DemoConsoleController.Member member = screen(mvc.perform(get(BASE)).andReturn()).member();
+        assertTrue(member.active());
+        assertNull(member.setup(), "the secret is not shown again");
+        mvc.perform(post(BASE + "/member/remove"));
+        assertFalse(screen(mvc.perform(get(BASE)).andReturn()).member().exists());
     }
 }

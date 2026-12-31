@@ -18,9 +18,12 @@ import mx.quest.runway.spi.model.Realm;
  * @param username       the account's login name, for the reset page and audit logging (not sensitive — the
  *                       grant holder proved control of the account's recovery email)
  * @param expiresEpochMs the wall-clock instant (epoch millis) after which the grant is no longer valid
+ * @param superadmin     whether the account is a site superadmin, kept outside the site, or one of the site's own users. The
+ *                       link changes an account of that kind only, whatever ids the site's file holds by then;
+ *                       {@code null} (a link from before 1.8.0) counts as the site's own
  */
 public record RecoveryToken(String tokenHash, Realm realm, String siteId, String principalId, String username,
-                            long expiresEpochMs) {
+                            long expiresEpochMs, Boolean superadmin) {
 
     /** Whether this grant is still within its validity window relative to {@code nowEpochMs}. */
     public boolean isValidAt(long nowEpochMs) {

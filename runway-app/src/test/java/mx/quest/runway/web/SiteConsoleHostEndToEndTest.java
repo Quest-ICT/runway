@@ -80,6 +80,9 @@ class SiteConsoleHostEndToEndTest {
             page(dir, "index", "/", "HOME OF " + id);
             page(dir, "about", "/about", "ABOUT " + id);
             page(dir, "_404", null, "SITE 404 " + id);
+            // Addresses the consoles answer at, and where a page of an older release may be all the same.
+            page(dir, "out", "/logout", "SITE PAGE AT LOGOUT " + id);
+            page(dir, "back", "/login/sso/x", "SITE PAGE AT RETURN " + id);
             Files.writeString(dir.resolve("static/app.js"), "var x = 1;");
             Files.createDirectories(dir.resolve("static/doc"));
             Files.writeString(dir.resolve("static/doc/paper.pdf"), "pdf");
@@ -209,6 +212,21 @@ class SiteConsoleHostEndToEndTest {
             assertTrue(res.status() == 404 || res.status() == 400, path + " -> " + res.status());
             assertFalse(res.body().contains("ABOUT") || res.body().contains("SITE 404"), path + "\n" + res.body());
         }
+    }
+
+    /**
+     * Whatever is let through as the console's own surface and has no controller ends at the page controller: it must not
+     * answer with a page of the site, nor with the site's own error page, whose scripts would run as the signed-in manager.
+     */
+    @Test
+    void nothingOfTheSiteIsShownAtTheConsolesOwnAddressesEither() throws IOException {
+        for (String path : List.of("/logout", "/__nothing", "/__nothing/at/all", "/login/sso/x", "/login/sso/nobody",
+                "/login/sso/a/b", "/app/login/sso/x", "/%6Cogout", "/login/sso/x?state=1")) {
+            RawHttp.Response res = get("admin.shop.test", path);
+            assertFalse(res.body().contains("SITE"), path + " -> " + res.status() + "\n" + res.body());
+            assertTrue(res.status() == 404 || res.status() == 400 || res.status() == 302, path + " -> " + res.status());
+        }
+        assertFalse(get("plain.test", "/login/sso/x").body().contains("SITE PAGE"), "reserved on the site's own hosts too");
     }
 
     @Test

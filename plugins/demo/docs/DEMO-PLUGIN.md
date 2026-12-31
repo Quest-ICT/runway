@@ -7,10 +7,10 @@
 > shows them working.
 
 - **id** `runway-demo` · **install folder** `external/plugins/runway-demo/` · **Java package** `mx.quest.demo`
-- **version** `2.1.1` · **`requiresSpi`** `">=1.0.0"` · links **only** `mx.quest.runway.spi`
-- **jar** `runway-plugin-demo.jar` (thin: 18 top-level classes, nothing bundled) · **Maven artifactId**
+- **version** `2.2.0` · **`requiresSpi`** `">=1.3.0"` · links **only** `mx.quest.runway.spi`
+- **jar** `runway-plugin-demo.jar` (thin: this plugin's classes, nothing bundled) · **Maven artifactId**
   `runway-plugin-runway-demo` · **release zip** `runway-plugin-runway-demo-<version>.zip`
-- **Verified** live against the packaged kernel (§9) and by 84 unit tests with 21 mutation checks (§8).
+- **Verified** live against the packaged kernel (§9) and by unit tests, themselves checked by breaking the code (§8).
 
 ---
 
@@ -21,6 +21,7 @@
 | A generator `<meta>`, the plugin stylesheet and an inert analytics `<script>` in every page's `<head>` | visitors | `HeadContributor` + `PluginSettings` |
 | A notice callout at `data-widget="demo-notice/<instance>"` | visitors | `ContentWidget` + `PluginSettings` + `Messages.site` |
 | A "leave a message" form at `data-widget="demo-feedback/<instance>"`, posting without a CSRF token, with the site's CAPTCHA when it has one | visitors | `ContentWidget` + an **anonymous** `POST` route + `CaptchaService` |
+| `/demo/sign-in`, `/demo/sign-in/back` | visitors | `ExternalSignIn` |
 | `/demo/hello.txt`, `/demo/echo.json`, `/demo/notes.json` (permission-gated) | visitors / operators | `EndpointContributor` + `AccessCheck` + `Messages.site` |
 | SEO advice in the page editor (long title, no description, no `<h1>`) | site managers | `PageQualityCheck` + `PluginSettings` |
 | Per-site **notes** (operator notes, visitors' messages, a settings audit note), personal data | operators | `PluginSiteFiles` + `siteData.personal` |
@@ -40,7 +41,7 @@ demo/
 ├── plugin.yml                      the descriptor: floor, personal data, permissions, both settings schemas, menu, card
 ├── pom.xml                         runway-spi (+ runway-spi-testkit for tests) and platform libraries, all provided
 ├── CHANGELOG.md · README.md
-├── scripts/verify-against-host.sh  build → throwaway Runway → boot ACTIVE → 58 live checks
+├── scripts/verify-against-host.sh  build → throwaway Runway → boot ACTIVE → live checks
 ├── scripts/install-into.sh         copy the assembled plugin into an external/ tree
 ├── i18n/messages[_es].properties   console AND public text (add-only)
 ├── static/                         css/demo.css · js/demo-analytics.js · notes-help.html  (/__plugin/runway-demo/static/…)
@@ -57,6 +58,9 @@ demo/
     ├── DemoFeedbackWidget          ContentWidget "demo-feedback" (the anonymous form)
     ├── DemoMetaLengthCheck         PageQualityCheck
     ├── DemoEndpoints               EndpointContributor (3 GETs + the anonymous POST)
+    ├── DemoProviderSignIn          EndpointContributor + ExternalSignIn: /demo/sign-in
+    ├── DemoRateLimit               attempts per client address, for the routes anybody can call
+    ├── DemoMemberStore · DemoMember                PluginSiteFiles + OneTimeCodes: member.yml
     ├── DemoNotesStore · Note · NotesFile           PluginSiteFiles: notes.yml
     ├── DemoShowcaseStore · Showcase                PluginSiteFiles + ContentChanges: showcase.yml
     ├── DemoShowcaseSource          ContentSource + SiteEventListener (SOURCE)
@@ -187,7 +191,7 @@ decides; a menu entry's or card's `permission:` only hides UI (and must be the f
 
 ### 4.7 `Messages` — localized text for visitors and for operators
 
-*Where:* `Messages.site` in `DemoEndpoints.hello`, both widgets, the showcase title, the starter page title;
+*Where:* `Messages.site` in `DemoEndpoints.hello`, the pages of `DemoProviderSignIn`, both widgets, the showcase title, the starter page title;
 `Messages.console` for the console screen's flash messages.
 
 `site(siteId, locale, code, fallback, args…)` resolves the site's own bundle first, then every plugin's `i18n/`
@@ -317,6 +321,62 @@ way; the site manager turns the challenge on in the site's protection settings, 
 
 ---
 
+### 4.14 `SecondFactor` — is it really you?
+
+*(SPI 1.3.0.)* **Delete every note** cannot be undone, so `DemoConsoleController.clearNotes` asks for a code from someone who
+has two-factor sign-in. The field is shown when `active()`; the decision rests on `confirm(code)` alone, because `active()`
+is also `false` when nobody is signed in. The demo lets a person without two-factor sign-in go on (`NOT_ACTIVE`); an action that
+must have a second factor accepts `OK` only. The kernel counts wrong codes, writes them to the audit log and refuses after
+too many, so the plugin adds nothing.
+
+*Use it* before what cannot be undone or reaches many people: emptying a database, sending to every subscriber.
+
+### 4.15 `OneTimeCodes` — a second factor for my own accounts
+
+*(SPI 1.3.0.)* The **demo member** is an account the plugin keeps itself, in `member.yml`. The kernel makes the secret,
+draws the QR code and checks codes; `DemoMemberStore` does the rest, and a real plugin must do the same:
+
+| The plugin's job | In the demo |
+|---|---|
+| Limit wrong codes | after five in a row only a recovery code is accepted |
+| Use a code once | the step `verify` answers is stored under a lock and passed to the next `verify` |
+| Activate after a first code | the QR code is shown until then, never again |
+| Tell "cannot be read" from "wrong" | `readable(sealed)` first: with another server's key no code can be right |
+| Keep only hashes of recovery codes | `recoveryHash`, dropped when used |
+| Treat a damaged file as an error | never as "this member has no second factor" |
+
+The lock and the count of wrong codes are one server's. On a cluster two nodes could each accept the same code: a plugin meant
+for one keeps its accounts where every node sees the same lock, such as a database row or a lock file in the shared folder.
+
+The sealed secret is encrypted with the platform's key and tied to this plugin. The file holds an account, so it is declared
+personal: a transfer copy leaves it out.
+
+### 4.16 `ExternalSignIn` — my members sign in through a provider
+
+*(SPI 1.3.0.)* The operator sets up an identity provider on *Settings → Single sign-on* and ticks **The site's plugins may
+use it** for a site. `DemoProviderSignIn` then offers it at `/demo/sign-in`, sends the browser there, and greets whoever comes
+back at `/demo/sign-in/back`. The kernel adds `?sso=<provider id>` to that address, so that each provider has one of its own.
+Register it at the provider whole: `https://<the site's host>/demo/sign-in/back?sso=entra` for the provider `entra`. Microsoft
+Entra accepts a query in a redirect address only for work or school accounts, not for personal ones.
+
+The site must have that host in its list, or a base URL on it: the kernel sends nobody to an address that is not the site's. On
+a default site that has neither, every sign-in ends in "That provider cannot be used now", and the log says why.
+
+| The plugin's job | In the demo |
+|---|---|
+| Decide who may be a member | not shown: the demo keeps no account. `OK` proves an account at the provider and nothing more, and Google proves any Google account. The rules for new console accounts do not apply to plugins |
+| Keep the sealed state in the browser that started | a cookie named `__Host-runway-demo-sign-in` over https (`Secure; HttpOnly; SameSite=Lax; Path=/`, no `Domain`, ten minutes): browsers let no other host set it, while another site under the same domain could plant one with a plain name. The plain name is for http, in development |
+| Limit the attempts of one address | `DemoRateLimit` on both routes: each may make the kernel ask the provider, and the request waits, up to about 10 seconds to begin and 30 to finish |
+| Log why a sign-in cannot begin | the exception's message, with the site and the provider; the visitor reads "cannot be used now" |
+| Take a damaged cookie for none | the visitor may start again |
+| Use it once | the cookie is deleted on the way back, whatever the outcome |
+| Know a person by issuer **and** subject | the demo shows both. At Microsoft Entra the subject changes with the client id |
+| Never match by name or e-mail address | a provider may pass on an address nobody checked |
+| Treat an outcome it does not know as a failure | the `default` branch |
+
+The kernel keeps the provider's secret, talks to it and checks the answer. The plugin never sees a token, and nobody can be
+signed in to a console this way.
+
 ## 5. The axes (pure functions of their inputs)
 
 | Axis | Class | Notes |
@@ -324,7 +384,7 @@ way; the site manager turns the challenge on in the site's protection settings, 
 | `HeadContributor` | `DemoAnalyticsHead` | `@Order(200)`; returns `""`, never `null`; `headInputs` names `plugins/runway-demo.yml` so a settings change moves the page `ETag`; emits plain `<script src>` (the kernel stamps the CSP nonce) |
 | `ContentWidget` | `DemoNoticeWidget`, `DemoFeedbackWidget` | anchor `<div id="…" data-widget="<key>/<instance>">`; `RenderFragment.empty()` to stay silent; reads only its view (the query, the path) |
 | `PageQualityCheck` | `DemoMetaLengthCheck` | an `ERROR` blocks publishing on Enforced/Reviewed sites — the demo's `h1.missing` is an `ERROR` on purpose |
-| `EndpointContributor` | `DemoEndpoints` | exact paths, tenant realm; `RouteRequest` carries locale, query, form, lowercase headers, `clientIp`, `origin` |
+| `EndpointContributor` | `DemoEndpoints`, `DemoProviderSignIn` | exact paths, tenant realm; `RouteRequest` carries locale, query, form, lowercase headers, `clientIp`, `origin` |
 | `ContentSource` | `DemoShowcaseSource` | §4.10 |
 
 A throwing axis is contained by the kernel (empty head/widget output served `no-store`, a `500` for an endpoint)
@@ -366,7 +426,7 @@ and counted on the plugins screen.
 
 ## 8. Tests
 
-`mvn verify` runs 84 tests over `runway-spi-testkit` (no kernel, no Spring Boot):
+`mvn verify` runs the tests over `runway-spi-testkit` (no kernel, no Spring Boot):
 
 | Class | Covers |
 |---|---|
@@ -375,10 +435,12 @@ and counted on the plugins screen.
 | `DemoShowcaseTest` | publish/unpublish announce through `EventDispatch`, the source's refs/body/resolve, `updatedAt`, the TTL backstop, eviction on a replayed change and on wholesale events only, the kernel's refusal from inside a callback |
 | `DemoActivityTest` | own vs other plugins' settings, `local`, URLs before/after, the bound, wholesale drops, failures contained |
 | `DemoConsoleControllerTest` | the screen and each action through MockMvc: the shell model, opening the screen writes no file, 404 on the app console, every flash, `EDIT_PAGES`, every install outcome, a failed install, the path check, refresh |
+| `DemoProviderSignInTest` | the way to a provider and back, the cookie's name and attributes over https and http, a planted or damaged cookie, an answer on another provider's address, every outcome, a provider that does not answer, a foreign host, the rate limit, Spanish |
+| `DemoMemberStoreTest` | the member's codes: activation, a code used once, the limit on wrong ones, recovery codes, a secret that cannot be read |
 | `DemoTemplatesTest` | every `POST` action has a form carrying the CSRF field; no link points at an action; no repeated id; every selector matches |
 | `DemoPluginConfigTest` | wiring from SPI fakes alone, bean names, forbidden Spring types, the controller's gates and mappings, template bean references, descriptor (floor, version, personal data, menu, secrets), i18n, **the compiled classes link no `mx.quest.runway` class outside `.spi`**, the removed classes are gone |
 
-Mutation-checked: 21 deliberate breaks (the `local` gate, each eviction, each announcement, the honeypot, the CAPTCHA, the rate
+Mutation-checked: deliberate breaks (the `local` gate, each eviction, each announcement, the honeypot, the CAPTCHA, the rate
 limit boundary, the permission gates, body-only fields, a missing `@PreAuthorize`, the notes bound, the
 personal-data declaration, the TTL boundary, escaping, the open-redirect guard, a form's CSRF field, an
 unprefixed bean name, the clamp) — each makes a test fail.
@@ -392,18 +454,17 @@ export JAVA_HOME=<a JDK 25>
 cd demo && mvn verify
 #   target/runway-demo/                             the install-ready folder
 #   target/runway-plugin-runway-demo-<version>.zip  the archive the management UI upload expects (byte-reproducible)
-JAVA_HOME=/path/to/jdk-25 HOST_JAR=…/runway-app-1.0.0-exec.jar VERIFY_TMPDIR=… VERIFY_LOG_DIR=… scripts/verify-against-host.sh
+JAVA_HOME=/path/to/jdk-25 HOST_JAR=…/runway-app-<version>-exec.jar VERIFY_TMPDIR=… VERIFY_LOG_DIR=… scripts/verify-against-host.sh
 ```
 
 The first build downloads its Maven dependencies, and needs the `runway-spi` jars installed in `~/.m2` as the
 [authoring guide §2](../../docs/PLUGIN-AUTHORING-GUIDE.md#2-prerequisites) describes.
 
-The verify script never runs `mvn install`. Its result for 2.1.1, against Runway 1.1.0: **58 passed, 0 failed**.
-From the host log:
+The verify script never runs `mvn install`, and ends with `RESULT: … passed, 0 failed`. From the host log of a run:
 
 ```
 plugins: 1 registered, 0 blocked
-runway-demo 2.1.1 started — install dir …/plugins/runway-demo; built against SPI 1.0.0, running on SPI 1.1.0
+runway-demo <version> started — install dir …/plugins/runway-demo; built against SPI 1.3.0, running on SPI 1.3.0
 runway-demo settings changed for site 'default': audit note appended (now 4 notes)
 transfer export: blanked 1 secret value(s) in runway-demo.yml: [analytics.site-token]
 ```

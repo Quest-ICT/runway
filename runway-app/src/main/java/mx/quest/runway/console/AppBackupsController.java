@@ -10,6 +10,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import mx.quest.runway.backup.BackupService;
 import mx.quest.runway.backup.BackupService.StoredBackup;
 import mx.quest.runway.backup.UnsupportedBackupFormatException;
@@ -311,11 +312,41 @@ public class AppBackupsController {
         return message("op.appbackups.restored", "Site restored.") + notes(messages, report);
     }
 
+    /** The report's warnings a person is told on the screen, in this order, each with its message. */
+    private static final Map<String, String> NOTES = notes();
+
+    /** Those that say it otherwise of a site just created, which had no accounts to keep. */
+    private static final Map<String, String> NEW_SITE_NOTES = Map.of(
+            BackupService.TWO_FACTOR_DAMAGED, "op.restore.twoFactor.damagedNewNote",
+            BackupService.LINKS_DAMAGED, "op.restore.links.damagedNewNote");
+
+    private static Map<String, String> notes() {
+        Map<String, String> notes = new java.util.LinkedHashMap<>();
+        notes.put(BackupService.NO_ACCOUNTS_LEFT, "op.restore.users.noneLeftNote");
+        notes.put(BackupService.SUPERADMINS_LEFT_OUT, "op.restore.users.superadminsNote");
+        notes.put(BackupService.SUPERADMINS_UNCHECKED, "op.restore.users.superadminsUncheckedNote");
+        notes.put(BackupService.TWO_FACTOR_LOST, "op.restore.twoFactor.lostNote");
+        notes.put(BackupService.TWO_FACTOR_DAMAGED, "op.restore.twoFactor.damagedNote");
+        notes.put(BackupService.TWO_FACTOR_OLDER, "op.restore.twoFactor.olderNote");
+        notes.put(BackupService.TWO_FACTOR_UNREADABLE, "op.restore.twoFactor.unreadableNote");
+        notes.put(BackupService.TWO_FACTOR_NOT_REQUIRED, "op.restore.twoFactor.notRequiredNote");
+        notes.put(BackupService.LINKS_LEFT_OUT, "op.restore.links.leftOutNote");
+        notes.put(BackupService.LINKS_BROUGHT, "op.restore.links.broughtNote");
+        notes.put(BackupService.LINKS_DAMAGED, "op.restore.links.damagedNote");
+        notes.put(BackupService.LINKS_LOST, "op.restore.links.lostNote");
+        notes.put(BackupService.LINK_AGAIN, "op.restore.links.againNote");
+        notes.put(BackupService.NO_WAY_IN, "op.restore.users.noWayInNote");
+        notes.put(BackupService.STRICT_POLICY_OFF, "op.restore.strict.offNote");
+        notes.put(BackupService.STRICT_POLICY_ON, "op.restore.strict.onNote");
+        return notes;
+    }
+
     /**
      * What a person should know at once about a restore or create, as sentences after its confirmation, each with a space
      * before it (empty when there is nothing): the site ends up hidden from search engines, or was hidden and is visible
-     * again; it has no accounts left; its strict policy went on or off. The archive decided each, and each is easy to
-     * miss.
+     * again; it has no accounts left; its accounts lost their second factor, or cannot use it on this server, or the site no
+     * longer requires one; its links to sign-in providers changed, or somebody has no way in; its strict policy went on or
+     * off. The archive decided each, and each is easy to miss.
      */
     static String notes(MessageSource messages, mx.quest.runway.backup.RestoreReport report) {
         if (report == null) {
@@ -329,15 +360,12 @@ public class AppBackupsController {
                 keys.add("op.restore.searchEngines.hiddenNote");
             }
         }
-        if (report.warnings().contains(BackupService.NO_ACCOUNTS_LEFT)) {
-            keys.add("op.restore.users.noneLeftNote");
-        }
-        if (report.warnings().contains(BackupService.STRICT_POLICY_OFF)) {
-            keys.add("op.restore.strict.offNote");
-        }
-        if (report.warnings().contains(BackupService.STRICT_POLICY_ON)) {
-            keys.add("op.restore.strict.onNote");
-        }
+        boolean created = report.routing() != null && "new".equals(report.routing().mode());
+        NOTES.forEach((warning, key) -> {
+            if (report.warnings().contains(warning)) {
+                keys.add(created ? NEW_SITE_NOTES.getOrDefault(warning, key) : key);
+            }
+        });
         StringBuilder out = new StringBuilder();
         keys.forEach(key -> out.append(' ').append(messages.getMessage(key, null, key,
                 LocaleContextHolder.getLocale())));

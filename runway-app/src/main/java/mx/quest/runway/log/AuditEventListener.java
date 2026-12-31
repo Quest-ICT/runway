@@ -3,7 +3,6 @@ package mx.quest.runway.log;
 import jakarta.servlet.http.HttpServletRequest;
 import mx.quest.runway.site.SiteResolver;
 import mx.quest.runway.web.ClientIp;
-import mx.quest.runway.web.RequestPaths;
 import org.springframework.context.event.EventListener;
 import org.springframework.security.authentication.event.AbstractAuthenticationFailureEvent;
 import org.springframework.security.authentication.event.AuthenticationSuccessEvent;
@@ -63,11 +62,7 @@ public class AuditEventListener {
 
     private static boolean isAppRealmRequest() {
         HttpServletRequest request = currentRequest();
-        if (request == null) {
-            return false;
-        }
-        String path = RequestPaths.normalized(request);
-        return AppAuditEventListener.APP_LOGIN_PATH.equals(path) || AppAuditEventListener.APP_LOGOUT_PATH.equals(path);
+        return request != null && AppAuditEventListener.isOperators(request);
     }
 
     private static HttpServletRequest currentRequest() {

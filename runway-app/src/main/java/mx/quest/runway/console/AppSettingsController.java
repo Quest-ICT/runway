@@ -64,6 +64,7 @@ public class AppSettingsController {
     private final SystemOperations system;
     private final MessageSource messages;
     private final HostSettings host;
+    private final mx.quest.runway.ops.signin.SignInOperations signIn;
 
     private static final String COMPRESSION_ENABLED = PlatformSettingsOperations.COMPRESSION_ENABLED;
     private static final String BROTLI_ENABLED = PlatformSettingsOperations.BROTLI_ENABLED;
@@ -74,7 +75,8 @@ public class AppSettingsController {
                                  CompressionFilter compression, PlatformSettingsOperations settings,
                                  SystemOperations system,
                                  @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                                 HostSettings host) {
+                                 HostSettings host, mx.quest.runway.ops.signin.SignInOperations signIn) {
+        this.signIn = signIn;
         this.host = host;
         this.system = system;
         this.messages = messages;
@@ -90,6 +92,7 @@ public class AppSettingsController {
     public String form(Authentication authentication, Model model) {
         platformAuthority.require(authentication);
         populate(model, platform.get());
+        model.addAttribute("signIn", signIn.platform(ConsoleCallers.platform(authentication)));
         model.addAttribute("mailChangedBy", platform.get().mailChangedBy());
         model.addAttribute("mailAccountShown", PlatformSettingsOperations.mailFingerprint(platform.get().smtp()));
         model.addAttribute("isSuperadmin", authentication.getPrincipal() instanceof RunwayUserDetails self
@@ -142,6 +145,26 @@ public class AppSettingsController {
                             + " was cleared because the server it is sent to changed: enter it again.");
         } catch (OperationException refused) {
             redirect.addFlashAttribute("error", refused.getMessage());
+        }
+        return "redirect:/__app/settings";
+    }
+
+    /** Sets who must have a second factor, and how long a browser is remembered on this console. */
+    @PostMapping("/__app/settings/sign-in")
+    public String saveSignIn(@RequestParam(defaultValue = "false") boolean required,
+                             @RequestParam(defaultValue = "false") boolean requiredOnSites,
+                             @RequestParam(required = false) Long rememberDays, Authentication authentication,
+                             RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            signIn.editPlatform(ConsoleCallers.platform(authentication), Patch.of(required), Patch.of(requiredOnSites),
+                    Patch.of(rememberDays), Mode.APPLY);
+            redirect.addFlashAttribute("flash", messages.getMessage("op.signIn.saved", null,
+                    "Sign-in settings saved.", LocaleContextHolder.getLocale()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (java.io.UncheckedIOException e) {
+            redirect.addFlashAttribute("error", e.getMessage()); // a failed write: never a 500
         }
         return "redirect:/__app/settings";
     }

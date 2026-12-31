@@ -1,15 +1,10 @@
 package mx.quest.demo;
 
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 import mx.quest.runway.spi.CaptchaService;
 import mx.quest.runway.spi.EndpointContributor;
@@ -49,8 +44,7 @@ import tools.jackson.databind.json.JsonMapper;
  *       principal</b> ({@code AccessCheck.may} is {@code false} even for a signed-in administrator) and accepting only
  *       an {@code application/x-www-form-urlencoded} body. Keep your own abuse guards: here a honeypot field, a length
  *       cap, the site's CAPTCHA through {@link CaptchaService} when the site has configured one, and a per-address
- *       rate limit keyed by {@link RouteRequest#clientIp()} (the address after the kernel's trusted-proxy gate —
- *       never a header). Never use the flag for an action on something a signed-in user owns;
+ *       rate limit ({@link DemoRateLimit}). Never use the flag for an action on something a signed-in user owns;
  *       those are CSRF-checked {@code POST}s (the demo's console screen, {@link DemoConsoleController}).</li>
  * </ul>
  */
@@ -61,20 +55,16 @@ public class DemoEndpoints implements EndpointContributor {
     static final String NOTES_PATH = "/demo/notes.json";
     static final String FEEDBACK_PATH = "/demo/feedback";
     static final String PERMISSION = "runway-demo|manage-notes";
-    /** Feedback messages one client address may send per {@link #WINDOW_MILLIS}. */
+    /** Feedback messages one client address may send per {@link DemoRateLimit#WINDOW_MILLIS}. */
     static final int FEEDBACK_PER_WINDOW = 5;
-    static final long WINDOW_MILLIS = TimeUnit.MINUTES.toMillis(1);
-    /** Above this many tracked addresses, stale ones are swept (bounds the limiter's memory). */
-    private static final int MAX_TRACKED = 10_000;
 
     private final AccessCheck access;
     private final DemoNotesStore notes;
     private final Messages messages;
     private final PluginSettings settings;
     private final CaptchaService captcha;
-    private final LongSupplier clockMillis;
+    private final DemoRateLimit feedbackLimit;
     private final JsonMapper json = JsonMapper.builder().build();
-    private final ConcurrentMap<String, Deque<Long>> recentFeedback = new ConcurrentHashMap<>();
 
     public DemoEndpoints(AccessCheck access, DemoNotesStore notes, Messages messages, PluginSettings settings,
                          CaptchaService captcha) {
@@ -88,7 +78,7 @@ public class DemoEndpoints implements EndpointContributor {
         this.messages = messages;
         this.settings = settings;
         this.captcha = captcha;
-        this.clockMillis = clockMillis;
+        this.feedbackLimit = new DemoRateLimit(FEEDBACK_PER_WINDOW, clockMillis);
     }
 
     @Override
@@ -178,35 +168,11 @@ public class DemoEndpoints implements EndpointContributor {
         if (challenge.active() && !captcha.verify(siteId, formField(req, challenge.tokenField()), req.clientIp())) {
             return redirect(back, "captcha");
         }
-        if (!allow(req.clientIp())) {
+        if (!feedbackLimit.allow(req.clientIp())) {
             return redirect(back, "limited");
         }
         notes.append(siteId, message, Note.ORIGIN_VISITOR);
         return redirect(back, "thanks");
-    }
-
-    /** A sliding-window limit per gated client address; an unknown address shares one bucket (fail-safe). */
-    boolean allow(String clientIp) {
-        long now = clockMillis.getAsLong();
-        if (recentFeedback.size() > MAX_TRACKED) {
-            recentFeedback.entrySet().removeIf(e -> {
-                synchronized (e.getValue()) {
-                    return e.getValue().isEmpty() || now - e.getValue().peekLast() >= WINDOW_MILLIS;
-                }
-            });
-        }
-        Deque<Long> times = recentFeedback.computeIfAbsent(clientIp == null ? "unknown" : clientIp,
-                k -> new ArrayDeque<>());
-        synchronized (times) {
-            while (!times.isEmpty() && now - times.peekFirst() >= WINDOW_MILLIS) {
-                times.pollFirst();
-            }
-            if (times.size() >= FEEDBACK_PER_WINDOW) {
-                return false;
-            }
-            times.addLast(now);
-            return true;
-        }
     }
 
     private static String formField(RouteRequest req, String name) {

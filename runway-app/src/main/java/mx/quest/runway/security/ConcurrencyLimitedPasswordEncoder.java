@@ -43,6 +43,12 @@ public final class ConcurrencyLimitedPasswordEncoder implements PasswordEncoder 
 
     @Override
     public boolean matches(CharSequence rawPassword, String encodedPassword) {
+        if (encodedPassword == null || encodedPassword.isEmpty()) { // an account that signs in only through a provider
+            return withPermit(() -> { // costs a hash like any other, so that the time does not tell which accounts those are
+                delegate.encode(rawPassword);
+                return false;
+            });
+        }
         return withPermit(() -> delegate.matches(rawPassword, encodedPassword));
     }
 

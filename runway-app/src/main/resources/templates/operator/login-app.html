@@ -33,6 +33,12 @@
                 <div id="lg-captcha-error" class="alert alert-warning" role="alert">
                     <span id="lg-captcha-error-text">Captcha verification failed. Please try again.</span>
                 </div>
+                <div id="lg-expired" class="alert alert-warning" role="alert">
+                    <span id="lg-expired-text">The sign-in was not completed. Type your password again.</span>
+                </div>
+                <div id="lg-unavailable" class="alert alert-danger" role="alert">
+                    <span id="lg-unavailable-text">Two-factor sign-in cannot be checked on this server now. Ask an administrator to look at the server's log.</span>
+                </div>
                 <div id="lg-logout" class="alert alert-success" role="alert">
                     <span id="lg-logout-text">You have been signed out.</span>
                 </div>
@@ -42,7 +48,19 @@
                 <div id="lg-reset" class="alert alert-success" role="alert">
                     <span id="lg-reset-text">Your password has been reset. Please sign in.</span>
                 </div>
-                <form method="post" action="/app/login" autocomplete="off">
+                <div id="lg-sso-problem" class="alert alert-warning" role="alert">
+                    <span id="lg-sso-problem-text">The sign-in through the provider did not work.</span>
+                </div>
+                <form id="lg-sso-new" method="post" action="/app/login" class="alert alert-info d-block" autocomplete="off">
+                    <input class="lg-sso-csrf" type="hidden" name="_csrf" value="">
+                    <p id="lg-sso-new-text">No account here is linked to you yet. Do you want a new one?</p>
+                    <button type="submit" name="sso-create" value="1" class="btn btn-primary" id="lg-sso-new-yes">Make a new account</button>
+                </form>
+                <div id="lg-sso" class="mb-3">
+                    <a class="lg-sso-button btn btn-outline-secondary w-100 mb-2" href="/app/login?sso=provider" rel="nofollow">Continue with a provider</a>
+                    <div id="lg-sso-note" class="text-secondary small text-center mt-2">Only the server's superadmin signs in with a password here.</div>
+                </div>
+                <form id="lg-form" method="post" action="/app/login" autocomplete="off">
                     <input id="lg-csrf" type="hidden" name="_csrf" value="">
                     <!-- Honeypot: humans never see or fill this (off-screen, out of tab order); a form-filling
                          bot does, and the LoginFormGuard treats a non-blank value as a bot. name MUST equal

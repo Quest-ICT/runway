@@ -188,6 +188,10 @@ public class OperatorShellModel {
         //   • no secret-encryption key ⇒ NO secret (SMTP/CAPTCHA/plugin) setting can be stored at all;
         //   • no platform mail account ⇒ password recovery cannot send a link.
         // App realm only: a tenant manager can act on neither (both are platform config the operator owns).
+        // On a screen whose changes give somebody a way in: the card that asks for a code first (ConfirmationGate).
+        model.addAttribute("confirmAction", appRealm ? "/__app/account/confirm" : "/__admin/account/confirm");
+        model.addAttribute("confirmMinutes", mx.quest.runway.security.RecentConfirmation.LASTS.toMinutes());
+        model.addAttribute("confirmPage", ConfirmationGate.page(request, principal).orElse(null));
         model.addAttribute("secretKeyMissing", appRealm && !cipher.isAvailable());
         model.addAttribute("smtpMissing", appRealm && !mailer.isConfigured());
     }

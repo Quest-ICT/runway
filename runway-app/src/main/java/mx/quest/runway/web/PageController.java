@@ -114,8 +114,10 @@ public class PageController {
     public ResponseEntity<String> serve(HttpServletRequest request) {
         Site site = siteResolver.current().orElse(null);
         String path = request.getRequestURI();
-        if (site == null) {
-            // No tenant matched the host — there is no site to compose an error page from.
+        if (site == null || SiteConsoleHostFilter.onlyConsolesAnswer(request)) {
+            // No tenant matched the host — there is no site to compose an error page from. And where only the consoles
+            // answer, nothing of a site is ever shown, whatever the path and however it got here: a page, or the site's own
+            // error page, would run its scripts beside the console, as whoever is signed in there.
             return errorPages.render(null, Locale.ENGLISH, HttpStatus.NOT_FOUND);
         }
         Locale siteDefault = site.defaultLocale();

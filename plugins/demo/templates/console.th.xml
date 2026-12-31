@@ -47,6 +47,32 @@
     <attr sel="#rd-note-row//.rd-note-text" th:text="${n.text()}"/>
     <attr sel="#rd-note-row//.rd-note-at" th:text="${n.createdAt()}"/>
 
+    <!-- Delete every note (SecondFactor) -->
+    <attr sel="#rd-clear-title" th:text="#{runwaydemo.console.notes.clear}"/>
+    <attr sel="#rd-clear-desc" th:text="#{runwaydemo.console.notes.clear.desc}"/>
+    <attr sel="#rd-clear-code-field" th:if="${rd.codeAsked()}"/>
+    <attr sel="#rd-clear-code-label" th:text="#{runwaydemo.console.code.yours}"/>
+    <attr sel="#rd-clear-btn" th:text="#{runwaydemo.console.notes.clear}"/>
+
+    <!-- Demo member (OneTimeCodes). The QR code is the kernel's own markup, made of numbers only. -->
+    <attr sel="#rd-member-title" th:text="#{runwaydemo.console.member}"/>
+    <attr sel="#rd-member-desc" th:text="#{runwaydemo.console.member.desc}"/>
+    <attr sel="#rd-member-nokey" th:if="${!rd.member().available()}" th:text="#{runwaydemo.console.member.noKey}"/>
+    <attr sel="#rd-member-unreadable" th:if="${rd.member().unreadable()}" th:text="#{runwaydemo.console.member.unreadable}"/>
+    <attr sel="#rd-member-setup" th:if="${rd.member().setup() != null}"/>
+    <attr sel="#rd-member-qr" th:utext="${rd.member().setup().qrSvg()}" th:attr="aria-label=#{runwaydemo.console.member.qr}"/>
+    <attr sel="#rd-member-secret" th:text="${rd.member().setup().secret()}"/>
+    <attr sel="#rd-member-codes" th:if="${runwayDemoRecovery != null}"/>
+    <attr sel="#rd-member-codes-title" th:text="#{runwaydemo.console.member.codes}"/>
+    <attr sel="#rd-member-code" th:each="c : ${runwayDemoRecovery}" th:text="${c}" th:id="${null}"/>
+    <attr sel="#rd-member-check" th:if="${rd.member().exists()}"/>
+    <attr sel="#rd-member-label" th:text="#{runwaydemo.console.member.code}"/>
+    <attr sel="#rd-member-check-btn" th:text="#{runwaydemo.console.member.check}"/>
+    <attr sel="#rd-member-start" th:if="${rd.member().available() and !rd.member().exists()}"/>
+    <attr sel="#rd-member-start-btn" th:text="#{runwaydemo.console.member.start}"/>
+    <attr sel="#rd-member-remove" th:if="${rd.member().exists()}"/>
+    <attr sel="#rd-member-remove-btn" th:text="#{runwaydemo.console.member.remove}"/>
+
     <!-- Showcase (ContentSource + ContentChanges) -->
     <attr sel="#rd-show-title" th:text="#{runwaydemo.console.showcase}"/>
     <attr sel="#rd-show-desc" th:text="#{runwaydemo.console.showcase.desc}"/>

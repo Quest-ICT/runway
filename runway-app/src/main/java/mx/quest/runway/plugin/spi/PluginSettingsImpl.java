@@ -222,7 +222,8 @@ public final class PluginSettingsImpl implements PluginSettings {
             return Optional.empty();
         }
         try {
-            return Optional.of(cipher.decrypt(value));
+            String plain = cipher.decrypt(value);
+            return Optional.of(plain);
         } catch (RuntimeException failure) {
             // Never log the value or the cause's message (it may echo ciphertext); the type is enough to act on.
             warnOnce(warnKey, key, scope, "it could not be decrypted (" + failure.getClass().getSimpleName()

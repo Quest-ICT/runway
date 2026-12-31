@@ -76,6 +76,58 @@
             </div>
         </div>
 
+        <!-- SecondFactor: a code from the signed-in person before something that cannot be undone. The field is shown only
+             to someone who has two-factor sign-in; the controller decides on the answer, never on the field. -->
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header"><h3 class="card-title" id="rd-clear-title">Delete every note</h3></div>
+                <div class="card-body">
+                    <p class="text-secondary small" id="rd-clear-desc">Cannot be undone.</p>
+                    <form id="rd-clear-form" method="post" action="/__admin/runway-demo/notes/clear" class="m-0" autocomplete="off">
+                        <input class="rd-csrf" type="hidden" name="_csrf" value="">
+                        <div id="rd-clear-code-field" class="mb-2">
+                            <label class="form-label" for="rd-clear-code" id="rd-clear-code-label">Your code</label>
+                            <input class="form-control" id="rd-clear-code" name="code" type="text" maxlength="40"
+                                   autocomplete="one-time-code" spellcheck="false" required></div>
+                        <button type="submit" class="btn btn-outline-danger" id="rd-clear-btn">Delete every note</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
+        <!-- OneTimeCodes: a second factor for an account the plugin keeps itself. -->
+        <div class="col-md-6">
+            <div class="card">
+                <div class="card-header"><h3 class="card-title" id="rd-member-title">Demo member</h3></div>
+                <div class="card-body">
+                    <p class="text-secondary small" id="rd-member-desc">An account of the plugin's own.</p>
+                    <p class="text-warning" id="rd-member-nokey">No secret key.</p>
+                    <p class="text-danger" id="rd-member-unreadable">Unreadable.</p>
+                    <div id="rd-member-setup" class="mb-3">
+                        <div id="rd-member-qr" role="img" aria-label="QR code"></div>
+                        <code id="rd-member-secret" class="user-select-all text-break">SECRET</code>
+                    </div>
+                    <div id="rd-member-codes" class="mb-3"><p class="mb-1" id="rd-member-codes-title">Recovery codes</p>
+                        <code class="d-block" id="rd-member-code">AAAA-BBBB-CCCC-DDDD</code></div>
+                    <form id="rd-member-check" method="post" action="/__admin/runway-demo/member/check" class="mb-2" autocomplete="off">
+                        <input class="rd-csrf" type="hidden" name="_csrf" value="">
+                        <label class="form-label" for="rd-member-input" id="rd-member-label">The member's code</label>
+                        <input class="form-control mb-2" id="rd-member-input" name="code" type="text" maxlength="40"
+                               autocomplete="off" spellcheck="false" required>
+                        <button type="submit" class="btn btn-outline-primary" id="rd-member-check-btn">Check the code</button>
+                    </form>
+                    <form id="rd-member-start" method="post" action="/__admin/runway-demo/member/start" class="m-0">
+                        <input class="rd-csrf" type="hidden" name="_csrf" value="">
+                        <button type="submit" class="btn btn-outline-primary" id="rd-member-start-btn">Set up a member</button>
+                    </form>
+                    <form id="rd-member-remove" method="post" action="/__admin/runway-demo/member/remove" class="m-0">
+                        <input class="rd-csrf" type="hidden" name="_csrf" value="">
+                        <button type="submit" class="btn btn-sm btn-outline-danger" id="rd-member-remove-btn">Remove the member</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+
         <!-- ContentSource + ContentChanges: the showcase page. -->
         <div class="col-md-6">
             <div class="card">

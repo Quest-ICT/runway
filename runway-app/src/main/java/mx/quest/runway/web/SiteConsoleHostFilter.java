@@ -162,6 +162,12 @@ public class SiteConsoleHostFilter extends OncePerRequestFilter {
         return origin + request.getRequestURI() + (query == null ? "" : "?" + query);
     }
 
+    /** Whether {@code request} came in on an address where nothing of a site may be shown. */
+    static boolean onlyConsolesAnswer(HttpServletRequest request) {
+        return request.getAttribute(SiteContextFilter.CONSOLE_HOST_ATTRIBUTE) != null
+                || request.getAttribute(NO_PAGES_ATTRIBUTE) != null;
+    }
+
     /** The kernel's own surface: both consoles (the platform's was judged by {@link ConsoleHostFilter}) and {@code /__…}. */
     private static boolean kernelPath(String path) {
         return path != null

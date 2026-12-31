@@ -35,6 +35,12 @@
                     <!-- Persistent platform-misconfiguration warnings (app realm only; NOT dismissible — they
                          stay until fixed). Set by OperatorShellModel from SecretCipher.isAvailable() /
                          PlatformMailer.isConfigured(). -->
+                    <div id="op-2f-unreadable" class="alert alert-danger" role="alert">
+                        <span id="op-2f-unreadable-text">two-factor data unreadable</span>
+                    </div>
+                    <div id="op-links-unreadable" class="alert alert-danger" role="alert">
+                        <span id="op-links-unreadable-text">provider links unreadable</span>
+                    </div>
                     <div id="op-warn-secret" class="alert alert-warning" role="alert">
                         <i class="fa-solid fa-triangle-exclamation me-2"></i><span id="op-warn-secret-text">No encryption key is configured.</span>
                     </div>
@@ -43,6 +49,16 @@
                         <a id="op-warn-smtp-link" href="/__app/settings" class="alert-link">Platform settings</a>
                     </div>
                 </div>
+                <form id="op-confirm" method="post" action="/__app/account/confirm" class="card card-sm mb-3" autocomplete="off">
+                    <div class="card-body d-flex flex-wrap align-items-center gap-2">
+                        <input id="op-confirm-csrf" type="hidden" name="_csrf" value="">
+                        <input id="op-confirm-back" type="hidden" name="back" value="">
+                        <label class="mb-0 me-2" for="op-confirm-code" id="op-confirm-label">Changes on this screen need a code first.</label>
+                        <input id="op-confirm-code" name="code" type="text" class="form-control w-auto" size="20" maxlength="40" required
+                               autocomplete="one-time-code" spellcheck="false" placeholder="Code">
+                        <button type="submit" class="btn btn-primary" id="op-confirm-send">Confirm</button>
+                    </div>
+                </form>
                 <section id="op-work"><!-- the page's content fragment is pulled in here --></section>
             </div>
         </main>

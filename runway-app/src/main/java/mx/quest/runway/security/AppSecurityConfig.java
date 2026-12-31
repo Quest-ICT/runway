@@ -68,7 +68,8 @@ public class AppSecurityConfig {
                                              TrustedDeviceIssuer trustedDeviceIssuer,
                                              RequestAuthorizers requestAuthorizers,
                                              PrometheusScrapeAuthFilter scrapeAuthFilter,
-                                             PreAuthBodyLimit preAuthBodyLimit) throws Exception {
+                                             PreAuthBodyLimit preAuthBodyLimit,
+                                             SecondFactorSignIns secondFactors, SsoSignIns ssoSignIns) throws Exception {
         DaoAuthenticationProvider provider = new DaoAuthenticationProvider(appUsers);
         provider.setPasswordEncoder(passwordEncoder);
         AccountStatusChecks.verifyPasswordFirst(provider); // a suspended account costs a hash like any other
@@ -81,6 +82,10 @@ public class AppSecurityConfig {
 
         HttpSessionCsrfTokenRepository csrfRepository = new HttpSessionCsrfTokenRepository();
         csrfRepository.setSessionAttributeName(APP_CSRF_TOKEN_KEY); // realm-private CSRF token (see the constant)
+        SecondFactorSignIn secondFactor = secondFactors.application(contextRepository, csrfRepository);
+        SsoSignIn sso = ssoSignIns.application(secondFactor);
+        TrustedDeviceSuccessHandler signedIn = new TrustedDeviceSuccessHandler(trustedDeviceIssuer,
+                ProtectionScope.Realm.APPLICATION, null, "/__app");
 
         // The realm's paths have one definition (AppRealmPaths), shared with every filter that exempts or guards the
         // application realm, so this matcher and those filters cannot drift apart.
@@ -91,10 +96,15 @@ public class AppSecurityConfig {
                 // handed the signed-in body limit. Same-anchor filters keep registration order.
                 .addFilterBefore(new AccountStateFilter(
                                 principal -> appUserStore.findByPrincipalId(principal.principalId()),
+                                secondFactor::enrolmentId, sso::over,
                                 contextRepository),
                         CsrfFilter.class)
                 // Not signed in: the body is held to the pre-authentication budget before the CSRF check reads it.
                 .addFilterBefore(preAuthBodyLimit.filter(), CsrfFilter.class)
+                // The way to a provider and back, on the sign-in path itself.
+                .addFilterBefore(new SsoFilter(sso), UsernamePasswordAuthenticationFilter.class)
+                // The code step of the sign-in: before the password form's own honeypot and CAPTCHA.
+                .addFilterBefore(new SecondFactorFilter(secondFactor), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new LoginProtectionFilter("/app/login", loginAttemptGate, loginFormGuard,
                                 ProtectionScope.Realm.APPLICATION, null),
                         UsernamePasswordAuthenticationFilter.class)
@@ -106,9 +116,9 @@ public class AppSecurityConfig {
                 // A monitoring system may scrape /actuator/prometheus with a bearer token (when configured);
                 // this establishes the ROLE_METRICS_SCRAPE authority the rule below permits. Inert with no token.
                 .addFilterBefore(scrapeAuthFilter, UsernamePasswordAuthenticationFilter.class)
-                .authenticationProvider(provider)
+                .authenticationProvider(secondFactor.provider(provider))
                 .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers("/app/login").permitAll()
+                        .requestMatchers("/app/login", AppRealmPaths.PROVIDER_RETURN_PREFIX + "/*").permitAll()
                         // Self-service password recovery is public (a user is by definition not signed in).
                         .requestMatchers("/app/forgot-password", "/app/reset").permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
@@ -134,9 +144,9 @@ public class AppSecurityConfig {
                         .loginProcessingUrl("/app/login")
                         // Same always-redirect-to-/__app as defaultSuccessUrl(…, true), but via a success handler
                         // so a "remember this device" cookie can be minted before the redirect (CAPTCHA skip).
-                        .successHandler(new TrustedDeviceSuccessHandler(trustedDeviceIssuer,
-                                ProtectionScope.Realm.APPLICATION, null, "/__app"))
-                        .failureUrl("/app/login?error"))
+                        .successHandler(signedIn)
+                        // Also where a right password goes on to the code step (SecondFactorSignIn).
+                        .failureHandler(secondFactor.failureHandler(signedIn::rememberDevice)))
                 .logout(logout -> logout
                         .logoutUrl("/app/logout")
                         .logoutSuccessUrl("/app/login?logout")

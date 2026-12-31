@@ -1,5 +1,7 @@
 package mx.quest.runway.crypto;
 
+import java.util.Optional;
+
 /**
  * Symmetric encryption of stored secrets (AES-256-GCM) in the tagged {@code ENC(<base64>)} form — the kernel
  * service the settings code uses to encrypt {@code secret}-typed settings on save and to decrypt them on read.
@@ -31,6 +33,26 @@ public interface SecretCipher {
      * fails to decrypt (wrong key / corrupt ciphertext).
      */
     String decrypt(String value);
+
+    /**
+     * Encrypts {@code text} for one purpose: only {@link #open} with the same purpose reads it. For what the kernel itself
+     * writes and must be able to trust, such as a second factor's secret or a sign-in under way. {@link #encrypt} is for
+     * settings, whose text somebody types: without the purpose, a site administrator could have any text encrypted there
+     * and use the result in another place.
+     *
+     * @throws IllegalStateException if no master key is configured
+     */
+    default String seal(String purpose, String text) {
+        throw new UnsupportedOperationException("this cipher does not seal");
+    }
+
+    /**
+     * What {@link #seal} was given; empty when {@code sealed} was not sealed with this key for this purpose. That includes
+     * every value of {@link #encrypt}, and {@link #decrypt} in turn refuses a sealed one.
+     */
+    default Optional<String> open(String purpose, String sealed) {
+        throw new UnsupportedOperationException("this cipher does not seal");
+    }
 
     /** Whether {@code value} is in the tagged {@code ENC(...)} form (so it is an encrypted secret). */
     boolean isEncrypted(String value);

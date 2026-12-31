@@ -188,4 +188,28 @@ class YamlStoreTest {
         assertFalse(YamlStore.isSetAside("plugins/protection.yml"));
         assertFalse(YamlStore.isSetAside("a.yml.malformed-x/logo.png"));
     }
+
+    /** Past the parser's own limit of three million characters, which a large site's accounts reach. */
+    @Test
+    void aLargeFileIsReadBack(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("large.yml");
+        List<String> roles = java.util.Collections.nCopies(50_000, "x".repeat(100));
+        store.write(file, new Person("Ada", 36, roles));
+        assertTrue(Files.size(file) > 4_000_000);
+        assertEquals(50_000, store.read(file, Person.class).orElseThrow().roles().size());
+    }
+
+    /** A document that could not be read back is refused, and the file goes on being read as it was. */
+    @Test
+    void whatCouldNotBeReadBackIsNotWritten(@TempDir Path dir) throws IOException {
+        Path file = dir.resolve("huge.yml");
+        store.write(file, new Simple("before", 1));
+        List<String> roles = java.util.Collections.nCopies(Yaml.MAX_CODE_POINTS / 100_000 + 1, "x".repeat(100_000));
+        IOException refused = assertThrows(IOException.class, () -> store.write(file, new Person("Ada", 36, roles)));
+        assertTrue(refused.getMessage().contains("huge.yml"), refused.getMessage());
+        assertEquals(new Simple("before", 1), store.read(file, Simple.class).orElseThrow());
+        try (var left = Files.list(dir)) {
+            assertEquals(List.of(file), left.toList(), "the unfinished file is gone");
+        }
+    }
 }

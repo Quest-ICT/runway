@@ -122,8 +122,8 @@ public class WizardService {
             throw new IllegalArgumentException("the default site's administrator username and password are required");
         }
         if (User.reservedUsername(username) || User.reservedUsername(siteAdminUsername)) {
-            throw new IllegalArgumentException("usernames starting with '" + User.RESERVED_USERNAME_PREFIX
-                    + "' are reserved for API tokens");
+            throw new IllegalArgumentException("a username cannot start with '" + User.RESERVED_USERNAME_PREFIX
+                    + "', nor be 'system' or 'cli': the audit log writes API tokens and the server itself that way");
         }
 
         // Seed (or install) the default site AND its tenant superadmin BEFORE committing the application

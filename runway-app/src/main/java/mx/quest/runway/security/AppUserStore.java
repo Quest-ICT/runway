@@ -160,16 +160,21 @@ public class AppUserStore {
         }
     }
 
+    /**
+     * Compares as {@link UserStore#findByUsername} does (upper and lower case one character at a time). Two names it tells
+     * apart can have the same lower-case form ('İ' becomes 'i' and a combining dot), and must not stop the start.
+     */
     private static void requireUniqueUsernames(List<User> all) {
-        java.util.Set<String> seen = new java.util.HashSet<>();
+        java.util.Set<String> seen = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (User user : all) {
-            if (!seen.add(user.username().toLowerCase(java.util.Locale.ROOT))) {
+            if (!seen.add(user.username())) {
                 throw new IllegalStateException("duplicate username in app-users.yml: '" + user.username() + "'");
             }
         }
     }
 
-    private boolean isPinned(String principalId) {
+    /** Whether this is the pinned superadmin's id ({@code runway.security.app-master-id}). */
+    public boolean isPinned(String principalId) {
         String pin = properties.getAppMasterId();
         return pin != null && !pin.isBlank() && pin.equals(principalId);
     }

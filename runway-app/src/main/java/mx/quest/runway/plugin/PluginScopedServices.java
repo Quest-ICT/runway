@@ -10,9 +10,17 @@ import mx.quest.runway.plugin.spi.PluginSettingsImpl;
 import mx.quest.runway.plugin.spi.PluginSiteFilesImpl;
 import mx.quest.runway.spi.model.PluginInfo;
 import mx.quest.runway.spi.service.ContentChanges;
+import mx.quest.runway.site.SiteStore;
+import mx.quest.runway.spi.service.ExternalSignIn;
+import mx.quest.runway.spi.service.OneTimeCodes;
+import mx.quest.runway.sso.ExternalSignInImpl;
+import mx.quest.runway.sso.OidcClient;
+import mx.quest.runway.sso.SsoSecrets;
+import mx.quest.runway.sso.SsoSettingsStore;
 import mx.quest.runway.spi.service.PluginSettings;
 import mx.quest.runway.spi.service.PluginSiteFiles;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.twofactor.OneTimeCodesImpl;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.InjectionPoint;
@@ -28,7 +36,7 @@ import org.springframework.core.env.Environment;
 
 /**
  * The factories behind the <b>plugin-scoped</b> SPI services ({@link PluginSettings}, {@link PluginSiteFiles},
- * {@link ContentChanges}, {@link PluginInfo}): each is
+ * {@link ContentChanges}, {@link OneTimeCodes}, {@link ExternalSignIn}, {@link PluginInfo}): each is
  * a prototype bean resolved from the {@link InjectionPoint}, bound to the plugin <b>whose own jar the injecting
  * class was loaded from</b> ({@link PluginOwnership}) — never to an id the plugin passes in, so no plugin can name
  * another. The facade is built once per plugin and cached, so every injection point of one plugin shares it.
@@ -62,6 +70,8 @@ public class PluginScopedServices {
     private final Map<String, PluginSettings> settings = new ConcurrentHashMap<>();
     private final Map<String, PluginSiteFiles> siteFiles = new ConcurrentHashMap<>();
     private final Map<String, PluginInfo> infos = new ConcurrentHashMap<>();
+    private final Map<String, OneTimeCodes> codes = new ConcurrentHashMap<>();
+    private final Map<String, ExternalSignIn> signIns = new ConcurrentHashMap<>();
     private final Map<String, ContentChanges> contentChanges = new ConcurrentHashMap<>();
 
     /**
@@ -150,6 +160,25 @@ public class PluginScopedServices {
                 "kernel code publishes ContentChangedEvent through its ApplicationEventPublisher");
         return contentChanges.computeIfAbsent(plugin.id(), id -> new ContentChangesImpl(id, registry::getObject,
                 ownership::pluginIdOf, events));
+    }
+
+    /** {@link OneTimeCodes} bound to the injecting plugin: what it seals, no other plugin can use. */
+    @Bean
+    @Scope(BeanDefinition.SCOPE_PROTOTYPE)
+    public OneTimeCodes oneTimeCodes(InjectionPoint injectionPoint) {
+        LoadedPlugin plugin = owner(injectionPoint, OneTimeCodes.class,
+                "kernel code checks console accounts through TwoFactorService");
+        return codes.computeIfAbsent(plugin.id(), id -> new OneTimeCodesImpl(id, cipher));
+    }
+
+    /** {@link ExternalSignIn} bound to the injecting plugin: a sign-in one plugin starts, no other can finish. */
+    @Bean
+    @Scope(BeanDefinition.SCOPE_PROTOTYPE)
+    public ExternalSignIn externalSignIn(InjectionPoint injectionPoint, SsoSettingsStore providers, SsoSecrets secrets,
+                                         OidcClient client, SiteStore sites) {
+        LoadedPlugin plugin = owner(injectionPoint, ExternalSignIn.class,
+                "kernel code signs people in to the consoles through SsoSignIn");
+        return signIns.computeIfAbsent(plugin.id(), id -> new ExternalSignInImpl(id, providers, secrets, client, sites));
     }
 
     /** {@link PluginInfo} of the injecting plugin. */

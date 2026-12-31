@@ -52,7 +52,8 @@
 
   /*
    * Confirm guard on disruptive actions: any element with data-confirm="message" asks before proceeding.
-   * On a form's submit button it gates the submit; on a link it gates navigation.
+   * On a form's submit button it gates the submit; on a link it gates navigation. A checkbox with
+   * data-confirm-off="message" asks when its form is sent and it was on and is now off.
    */
   function wireConfirmGuards() {
     document.addEventListener("click", function (event) {
@@ -60,6 +61,16 @@
       if (!target) return;
       var message = target.getAttribute("data-confirm");
       if (message && !window.confirm(message)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    }, true);
+    document.addEventListener("submit", function (event) {
+      var refused = Array.prototype.some.call(event.target.elements, function (field) {
+        var message = field.getAttribute("data-confirm-off");
+        return message && field.defaultChecked && !field.checked && !window.confirm(message);
+      });
+      if (refused) {
         event.preventDefault();
         event.stopPropagation();
       }
@@ -130,6 +141,10 @@
    * is unavailable (an insecure origin), nothing is copied and the button is left as it was.
    */
   function wireCopyButtons() {
+    if (!navigator.clipboard) { // over plain http the browser offers no clipboard: no button that does nothing
+      document.querySelectorAll("[data-copy]").forEach(function (button) { button.hidden = true; });
+      return;
+    }
     document.addEventListener("click", function (event) {
       var button = event.target.closest("[data-copy]");
       if (!button || !navigator.clipboard) return;
@@ -145,7 +160,20 @@
     });
   }
 
+  /** A one-time code sent twice would be refused the second time, and the browser shows the second answer. */
+  function wireSubmitOnce() {
+    document.querySelectorAll("[data-submit-once]").forEach(function (button) {
+      button.form.addEventListener("submit", function () {
+        setTimeout(function () { button.disabled = true; }, 0);
+      });
+    });
+    window.addEventListener("pageshow", function () { // back from the next page, as the browser kept this one
+      document.querySelectorAll("[data-submit-once]").forEach(function (button) { button.disabled = false; });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
+    wireSubmitOnce();
     wirePasswordToggles();
     wireCopyButtons();
     labelCodeEditors();

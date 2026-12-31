@@ -246,13 +246,16 @@ class UsernameUniquenessTest {
     }
 
     @Test
-    void aNameThatReadsAsAnApiTokensIsRefusedForANewAccountAndKeptForAnOldOne(@TempDir Path tmp) throws Exception {
+    void aReservedNameIsRefusedForANewAccountAndKeptForAnOldOne(@TempDir Path tmp) throws Exception {
         Wiring w = wire(tmp);
-        for (String name : List.of("api:7Hq2mXv9Rk4p", " API:x", "Api:")) {
-            assertThrows(IllegalArgumentException.class, () -> w.siteUsers().save("acme", siteUser("u1", name)), name);
+        for (String name : List.of("api:7Hq2mXv9Rk4p", " API:x", "Api:", "system", "CLI ")) {
+            String said = assertThrows(IllegalArgumentException.class,
+                    () -> w.siteUsers().save("acme", siteUser("u1", name)), name).getMessage();
+            assertTrue(said.contains("'api:'") && said.contains("'system'") && said.contains("'cli'"), said);
             assertThrows(IllegalArgumentException.class, () -> w.masters().save(master("m1", name, "acme")), name);
         }
         w.siteUsers().save("acme", siteUser("u2", "apiary"));
+        w.siteUsers().save("acme", siteUser("u4", "systems"));
         User person = siteUser("u3", "ana");
         w.siteUsers().save("acme", person);
         assertThrows(IllegalArgumentException.class, () -> w.siteUsers().save("acme", renamed(person, "api:ana")));
@@ -263,5 +266,27 @@ class UsernameUniquenessTest {
         User old = w.siteUsers().findByUsername("beta", "api:old").orElseThrow();
         w.siteUsers().save("beta", old.withPasswordHash("$argon2id$new"));
         assertEquals("$argon2id$new", w.siteUsers().findByUsername("beta", "API:old").orElseThrow().passwordHash());
+    }
+
+    @Test
+    void anAccountCalledSystemFromBeforeTheRuleWorksAndTheLogSaysWhatItReadsAs(@TempDir Path tmp) throws Exception {
+        Wiring w = wire(tmp);
+        new YamlStore().write(w.layout().siteDir("beta").resolve("users.yml"),
+                new UserFile(List.of(siteUser("old", "system"))));
+        Logger logger = (Logger) LoggerFactory.getLogger(UserStore.class);
+        ListAppender<ILoggingEvent> said = new ListAppender<>();
+        said.start();
+        logger.addAppender(said);
+        try {
+            User old = w.siteUsers().findByUsername("beta", "system").orElseThrow();
+            w.siteUsers().save("beta", old.withPasswordHash("$argon2id$new"));
+            assertEquals("$argon2id$new", w.siteUsers().findByUsername("beta", "system").orElseThrow().passwordHash());
+            List<String> lines = said.list.stream().map(ILoggingEvent::getFormattedMessage)
+                    .filter(line -> line.contains("'system'")).toList();
+            assertEquals(1, lines.size(), lines.toString());
+            assertTrue(lines.get(0).contains("keeps working") && lines.get(0).contains("the server itself"), lines.get(0));
+        } finally {
+            logger.detachAppender(said);
+        }
     }
 }

@@ -1,8 +1,10 @@
 package mx.quest.runway.storage;
 
 import java.io.CharConversionException;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -112,7 +114,8 @@ public final class YamlStore {
      * Atomically writes {@code value} to {@code file}, serialized against other writers to the
      * same file in this process.
      *
-     * @throws IOException if the write fails
+     * @throws IOException if the write fails, or the document would be too long to be read back: the file then stays as
+     *                     it was, and goes on being read
      */
     public <T> void write(Path file, T value) throws IOException {
         Objects.requireNonNull(file, "file");
@@ -120,9 +123,46 @@ public final class YamlStore {
         ReentrantLock lock = lockFor(file);
         lock.lock();
         try {
-            AtomicFiles.write(file, out -> Yaml.write(out, value));
+            AtomicFiles.write(file, out -> Yaml.write(new Readable(out, file), value));
+        } catch (JacksonException failed) {
+            if (failed.getCause() instanceof IOException disk) { // Jackson reports it unchecked: callers expect the disk's
+                throw disk;
+            }
+            throw failed;
         } finally {
             lock.unlock();
+        }
+    }
+
+    /** Refuses to go on past the length {@link Yaml} reads; the unfinished file is then dropped. */
+    private static final class Readable extends FilterOutputStream {
+        private final Path file;
+        private long characters;
+
+        Readable(OutputStream out, Path file) {
+            super(out);
+            this.file = file;
+        }
+
+        @Override
+        public void write(int b) throws IOException {
+            count(b);
+            out.write(b);
+        }
+
+        @Override
+        public void write(byte[] bytes, int from, int length) throws IOException {
+            for (int i = from; i < from + length; i++) {
+                count(bytes[i]);
+            }
+            out.write(bytes, from, length);
+        }
+
+        private void count(int b) throws IOException {
+            if ((b & 0xC0) != 0x80 && ++characters > Yaml.MAX_CODE_POINTS) { // not the bytes that continue a character
+                throw new IOException(file.getFileName() + " would be longer than the " + Yaml.MAX_CODE_POINTS
+                        + " characters that can be read back, so it was not written");
+            }
         }
     }
 

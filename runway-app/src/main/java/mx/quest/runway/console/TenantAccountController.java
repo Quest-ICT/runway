@@ -44,12 +44,16 @@ public class TenantAccountController {
     private final LoginAttemptGate loginGate;
     private final MessageSource messages;
     private final WrongPasswordCounter wrongPasswords;
+    private final TwoFactorAccount twoFactor;
+    private final SsoAccount sso;
 
     public TenantAccountController(TenantMasterStore masters, SiteUserStore siteUsers, SiteResolver siteResolver,
                                    PasswordEncoder passwordEncoder, SiteLogService siteLog,
                                    LoginAttemptGate loginGate,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages,
-                                   WrongPasswordCounter wrongPasswords) {
+                                   WrongPasswordCounter wrongPasswords, TwoFactorAccount twoFactor, SsoAccount sso) {
+        this.sso = sso;
+        this.twoFactor = twoFactor;
         this.wrongPasswords = wrongPasswords;
         this.siteLog = siteLog;
         this.masters = masters;
@@ -61,7 +65,9 @@ public class TenantAccountController {
     }
 
     @GetMapping("/__admin/account")
-    public String form(Authentication authentication, Model model) {
+    public String form(Authentication authentication, Model model, HttpServletRequest request) {
+        twoFactor.show(AccountSupport.principal(authentication), model, request);
+        sso.show(AccountSupport.principal(authentication), console(), model, request);
         model.addAttribute("self", self(AccountSupport.principal(authentication)).user());
         model.addAttribute("accountAction", "/__admin/account");
         model.addAttribute("contentTemplate", "operator/account");
@@ -87,6 +93,99 @@ public class TenantAccountController {
         Self self = self(AccountSupport.principal(authentication));
         return AccountSupport.changeProfile(self.user(), displayName, recoveryEmail, currentPassword, checks(self),
                 journaled(self, "account.profile-changed"), redirect, request);
+    }
+
+    // ---- two-factor sign-in (TwoFactorAccount) -----------------------------------------------------------------
+
+    @PostMapping("/__admin/account/two-factor/start")
+    public String startTwoFactor(Authentication authentication, RedirectAttributes redirect, HttpServletRequest request) {
+        twoFactor.start(AccountSupport.principal(authentication), request, redirect);
+        return "redirect:/__admin/account#two-factor";
+    }
+
+    @PostMapping("/__admin/account/two-factor/cancel")
+    public String cancelTwoFactor(Authentication authentication, HttpServletRequest request) {
+        twoFactor.cancel(AccountSupport.principal(authentication), request);
+        return "redirect:/__admin/account#two-factor";
+    }
+
+    @PostMapping("/__admin/account/two-factor/on")
+    public String turnTwoFactorOn(@RequestParam(required = false) String currentPassword,
+                                  @RequestParam(required = false) String code, Authentication authentication,
+                                  RedirectAttributes redirect, HttpServletRequest request) {
+        return afterPassword(currentPassword, authentication, redirect, request,
+                person -> twoFactor.turnOn(person, code, request, redirect));
+    }
+
+    @PostMapping("/__admin/account/two-factor/move")
+    public String moveTwoFactor(@RequestParam(required = false) String currentPassword,
+                                @RequestParam(required = false) String code, Authentication authentication,
+                                RedirectAttributes redirect, HttpServletRequest request) {
+        return afterPassword(currentPassword, authentication, redirect, request,
+                person -> twoFactor.move(person, code, request, redirect));
+    }
+
+    @PostMapping("/__admin/account/two-factor/off")
+    public String turnTwoFactorOff(@RequestParam(required = false) String currentPassword,
+                                   @RequestParam(required = false) String code, Authentication authentication,
+                                   RedirectAttributes redirect, HttpServletRequest request) {
+        return afterPassword(currentPassword, authentication, redirect, request,
+                person -> twoFactor.turnOff(person, code, request, redirect));
+    }
+
+    @PostMapping("/__admin/account/two-factor/recovery-codes")
+    public String newRecoveryCodes(@RequestParam(required = false) String currentPassword,
+                                   @RequestParam(required = false) String code, Authentication authentication,
+                                   RedirectAttributes redirect, HttpServletRequest request) {
+        return afterPassword(currentPassword, authentication, redirect, request,
+                person -> twoFactor.newCodes(person, code, request, redirect));
+    }
+
+    @PostMapping("/__admin/account/two-factor/forget-browsers")
+    public String forgetBrowsers(Authentication authentication, RedirectAttributes redirect) {
+        twoFactor.guarded(redirect, () -> twoFactor.forgetBrowsers(AccountSupport.principal(authentication), redirect));
+        return "redirect:/__admin/account#two-factor";
+    }
+
+    // ---- sign-in providers (SsoAccount) -------------------------------------------------------------------------
+
+    @PostMapping("/__admin/account/sso/link")
+    public String linkProvider(@RequestParam(required = false) String provider,
+                               @RequestParam(required = false) String currentPassword,
+                               @RequestParam(required = false) String code, Authentication authentication,
+                               RedirectAttributes redirect, HttpServletRequest request) {
+        return afterPassword(currentPassword, authentication, redirect, request, "#sso",
+                person -> sso.link(person, console(), provider, code, request, redirect));
+    }
+
+    @PostMapping("/__admin/account/sso/unlink")
+    public String unlinkProvider(@RequestParam(required = false) String link, Authentication authentication,
+                                 RedirectAttributes redirect, HttpServletRequest request) {
+        return sso.unlink(AccountSupport.principal(authentication), console(), link, request, redirect)
+                ? "redirect:/login?logout" : "redirect:/__admin/account#sso";
+    }
+
+    private String console() {
+        return siteResolver.current().orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "no bound tenancy")).id();
+    }
+
+    private String afterPassword(String currentPassword, Authentication authentication, RedirectAttributes redirect,
+                                 HttpServletRequest request, java.util.function.Consumer<RunwayUserDetails> then) {
+        return afterPassword(currentPassword, authentication, redirect, request, "#two-factor", then);
+    }
+
+    private String afterPassword(String currentPassword, Authentication authentication, RedirectAttributes redirect,
+                                 HttpServletRequest request, String card,
+                                 java.util.function.Consumer<RunwayUserDetails> then) {
+        Self self = self(AccountSupport.principal(authentication));
+        String refused = AccountSupport.passwordRefused(AccountSupport.principal(authentication), self.user(),
+                currentPassword, checks(self), redirect, request);
+        if (refused != null) {
+            return refused.equals("redirect:/__admin/account") ? refused + card : refused; // else to the sign-in page
+        }
+        twoFactor.guarded(redirect, () -> then.accept(AccountSupport.principal(authentication)));
+        return "redirect:/__admin/account" + card;
     }
 
     /** The shared rules, with each wrong current password journaled in the site the request was made on. */

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -31,6 +32,8 @@ import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.PluginInfo;
 import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.spi.service.ExternalSignIn;
+import mx.quest.runway.spi.service.OneTimeCodes;
 import mx.quest.runway.spi.service.PluginSettings;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
@@ -46,9 +49,9 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * The SPI 0.4.0 service tier in a real boot: a plugin jar built at test time and loaded through the production loader
- * receives {@link PluginSettings} (constructor, field and {@code ObjectProvider} forms) and {@link PluginInfo} bound
- * to itself, its {@code PluginLifecycle} runs with its own {@link PluginInfo}, and — over a real Jetty — a throwing
+ * The plugin-scoped services in a real boot: a plugin jar built at test time and loaded through the production loader
+ * receives {@link PluginSettings} (constructor, field and {@code ObjectProvider} forms), {@link OneTimeCodes},
+ * {@link ExternalSignIn} and {@link PluginInfo} bound to itself, its {@code PluginLifecycle} runs with its own {@link PluginInfo}, and — over a real Jetty — a throwing
  * head contributor or widget leaves the page {@code 200}, {@code no-store}, without validators, and never {@code 304}.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -59,6 +62,8 @@ class PluginServiceTierIntegrationTest {
             import mx.quest.runway.spi.ContentWidget;
             import mx.quest.runway.spi.HeadContributor;
             import mx.quest.runway.spi.model.PluginInfo;
+            import mx.quest.runway.spi.service.ExternalSignIn;
+            import mx.quest.runway.spi.service.OneTimeCodes;
             import mx.quest.runway.spi.service.PluginSettings;
             import org.springframework.beans.factory.ObjectProvider;
             import org.springframework.beans.factory.annotation.Autowired;
@@ -69,6 +74,10 @@ class PluginServiceTierIntegrationTest {
                 @Autowired PluginInfo info;
                 @Bean public BetaProbe betaProbe(PluginSettings settings, ObjectProvider<PluginSettings> lazy) {
                     return new BetaProbe(settings, lazy, info);
+                }
+                @Bean public BetaMembers betaMembers(OneTimeCodes codes, ObjectProvider<OneTimeCodes> lazyCodes,
+                        ExternalSignIn signIn, ObjectProvider<ExternalSignIn> lazySignIn) {
+                    return new BetaMembers(codes, lazyCodes, signIn, lazySignIn);
                 }
                 @Bean public BetaLifecycle betaLifecycle() { return new BetaLifecycle(); }
                 @Bean public HeadContributor betaHead() { return new BetaHead(); }
@@ -91,6 +100,23 @@ class PluginServiceTierIntegrationTest {
                 public String lazyGreeting(String site) { return lazy.getObject().site(site).string("greeting", "code"); }
                 public String secret(String site) { return settings.secret(site, "smtpPassword").orElse("none"); }
                 public String info() { return info.id() + "@" + info.version(); }
+            }
+            """;
+
+    private static final String MEMBERS_SRC = """
+            package fixtures.plugin.beta;
+            import mx.quest.runway.spi.service.ExternalSignIn;
+            import mx.quest.runway.spi.service.OneTimeCodes;
+            import org.springframework.beans.factory.ObjectProvider;
+            public class BetaMembers {
+                public final OneTimeCodes codes; private final ObjectProvider<OneTimeCodes> lazyCodes;
+                public final ExternalSignIn signIn; private final ObjectProvider<ExternalSignIn> lazySignIn;
+                public BetaMembers(OneTimeCodes codes, ObjectProvider<OneTimeCodes> lazyCodes, ExternalSignIn signIn,
+                        ObjectProvider<ExternalSignIn> lazySignIn) {
+                    this.codes = codes; this.lazyCodes = lazyCodes; this.signIn = signIn; this.lazySignIn = lazySignIn;
+                }
+                public OneTimeCodes lazyCodes() { return lazyCodes.getObject(); }
+                public ExternalSignIn lazySignIn() { return lazySignIn.getObject(); }
             }
             """;
 
@@ -140,13 +166,14 @@ class PluginServiceTierIntegrationTest {
             PluginFixture.build(external.resolve("plugins"), "beta", """
                     id: beta
                     version: 2.3.4
-                    requiresSpi: ">=0.4.0"
+                    requiresSpi: ">=1.3.0"
                     mainClass: fixtures.plugin.beta.BetaConfig
                     siteSettings:
                       - { key: greeting, type: string, default: "hi" }
                       - { key: smtpPassword, type: secret }
                     """, Map.of("fixtures.plugin.beta.BetaConfig", CONFIG_SRC,
                     "fixtures.plugin.beta.BetaProbe", PROBE_SRC,
+                    "fixtures.plugin.beta.BetaMembers", MEMBERS_SRC,
                     "fixtures.plugin.beta.BetaLifecycle", LIFECYCLE_SRC,
                     "fixtures.plugin.beta.BetaHead", HEAD_SRC,
                     "fixtures.plugin.beta.BetaWidget", WIDGET_SRC));
@@ -176,6 +203,7 @@ class PluginServiceTierIntegrationTest {
                 true, true, Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
         registry.add("runway.storage.external", external::toString);
         registry.add("runway.security.app-master-id", () -> "app-master");
+        registry.add("runway.security.secret-key", () -> "a long enough secret key for a test");
     }
 
     @Autowired
@@ -228,10 +256,25 @@ class PluginServiceTierIntegrationTest {
     }
 
     @Test
+    void codesAndSignInsAreBoundToTheInjectingPluginInEveryInjectionForm() throws Exception {
+        assumeTrue(PluginFixture.compilerAvailable());
+        Object members = context.getBean("betaMembers");
+        OneTimeCodes codes = (OneTimeCodes) members.getClass().getField("codes").get(members);
+        OneTimeCodes lazyCodes = (OneTimeCodes) members.getClass().getMethod("lazyCodes").invoke(members);
+        assertTrue(lazyCodes.readable(codes.begin("Acme", "ana").sealedSecret()), "both forms are the same plugin's");
+        ExternalSignIn signIn = (ExternalSignIn) members.getClass().getField("signIn").get(members);
+        assertEquals(List.of(), signIn.providers("acme"), "no provider is set up");
+        assertThrows(IllegalStateException.class, () -> signIn.begin("acme", "idp", "http://localhost/back"));
+        assertSame(signIn, members.getClass().getMethod("lazySignIn").invoke(members));
+    }
+
+    @Test
     void aBareGetBeanHasNoInjectionPointAndFailsFast() {
         assumeTrue(PluginFixture.compilerAvailable());
         assertThrows(BeansException.class, () -> context.getBean(PluginSettings.class));
         assertThrows(BeansException.class, () -> context.getBean(PluginInfo.class));
+        assertThrows(BeansException.class, () -> context.getBean(OneTimeCodes.class));
+        assertThrows(BeansException.class, () -> context.getBean(ExternalSignIn.class));
     }
 
     @Test

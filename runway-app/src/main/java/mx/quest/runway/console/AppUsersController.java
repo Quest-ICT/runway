@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.users.ProviderLinks;
 import java.util.List;
 import mx.quest.runway.authz.Role;
 import mx.quest.runway.authz.RoleStore;
@@ -42,10 +43,15 @@ public class AppUsersController {
     private final RoleStore roleStore;
     private final AppUserOperations operations;
     private final MessageSource messages;
+    private final mx.quest.runway.ops.users.SecondFactors secondFactors;
+    private final ProviderLinks providerLinks;
 
     public AppUsersController(AppUserStore users, RunwaySecurityProperties security,
                              PlatformAuthority platformAuthority, RoleStore roleStore, AppUserOperations operations,
-                             @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+                             @Qualifier("operatorAwareMessageSource") MessageSource messages,
+                             mx.quest.runway.ops.users.SecondFactors secondFactors, ProviderLinks providerLinks) {
+        this.secondFactors = secondFactors;
+        this.providerLinks = providerLinks;
         this.users = users;
         this.security = security;
         this.platformAuthority = platformAuthority;
@@ -57,6 +63,14 @@ public class AppUsersController {
     @GetMapping
     public String list(Model model, Authentication authentication) {
         model.addAttribute("users", users.list());
+        model.addAttribute("twoFactorOn", secondFactors.activeAmong(null, users.list()));
+        model.addAttribute("providerLinked", providerLinks.linkedAmong(null, users.list()));
+        if (!secondFactors.readable(null)) { // the badges would say "nobody"
+            model.addAttribute("twoFactorUnreadable", true);
+        }
+        if (!providerLinks.readable(null)) {
+            model.addAttribute("providerLinksUnreadable", true);
+        }
         model.addAttribute("masterId", security.getAppMasterId());
         // The signed-in operator's own row offers no Suspend, no Delete and no tier change (the service refuses them).
         model.addAttribute("selfId", authentication != null
@@ -120,6 +134,37 @@ public class AppUsersController {
     public String resume(@PathVariable String principalId, Authentication authentication,
                          RedirectAttributes redirect) {
         return setEnabled(principalId, true, authentication, redirect);
+    }
+
+    /** Removes a user's second factor ({@link AppUserOperations#removeTwoFactor}): they lost phone and recovery codes. */
+    @PostMapping("/{principalId}/remove-two-factor")
+    public String removeTwoFactor(@PathVariable String principalId, Authentication authentication,
+                                  RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            redirect.addFlashAttribute("flash", message("op.users.twoFactorRemoved", operations.removeTwoFactor(
+                    ConsoleCallers.platform(authentication), principalId, Mode.APPLY).username()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (IllegalStateException | java.io.UncheckedIOException e) {
+            redirect.addFlashAttribute("error", e.getMessage()); // a failed write: never a 500
+        }
+        return "redirect:/__app/users";
+    }
+
+    @PostMapping("/{principalId}/remove-provider-links")
+    public String removeProviderLinks(@PathVariable String principalId, Authentication authentication,
+                                  RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            redirect.addFlashAttribute("flash", message("op.users.providerLinksRemoved", operations.removeProviderLinks(
+                    ConsoleCallers.platform(authentication), principalId, Mode.APPLY).username()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (IllegalStateException | java.io.UncheckedIOException e) {
+            redirect.addFlashAttribute("error", e.getMessage()); // a failed write: never a 500
+        }
+        return "redirect:/__app/users";
     }
 
     private String setEnabled(String principalId, boolean enabled, Authentication authentication,

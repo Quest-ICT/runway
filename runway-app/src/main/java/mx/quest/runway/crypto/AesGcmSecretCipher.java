@@ -7,6 +7,7 @@ import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.Optional;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
@@ -76,6 +77,16 @@ public class AesGcmSecretCipher implements SecretCipher {
 
     @Override
     public String encrypt(String plaintext) {
+        return encrypt(plaintext, null);
+    }
+
+    /** The purpose is authenticated with the text (GCM's associated data), so it cannot be taken for another. */
+    @Override
+    public String seal(String purpose, String text) {
+        return encrypt(text, purposeBytes(purpose));
+    }
+
+    private String encrypt(String plaintext, byte[] purpose) {
         if (key == null) {
             throw new IllegalStateException("no secret key configured (runway.security.secret-key)");
         }
@@ -87,6 +98,9 @@ public class AesGcmSecretCipher implements SecretCipher {
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.ENCRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, nonce));
+            if (purpose != null) {
+                cipher.updateAAD(purpose);
+            }
             byte[] sealed = cipher.doFinal(plaintext.getBytes(StandardCharsets.UTF_8));
             byte[] out = new byte[NONCE_BYTES + sealed.length];
             System.arraycopy(nonce, 0, out, 0, NONCE_BYTES);
@@ -103,6 +117,29 @@ public class AesGcmSecretCipher implements SecretCipher {
         if (value == null || key == null || !isTagged(value)) {
             return value;
         }
+        return decrypt(value, null);
+    }
+
+    @Override
+    public Optional<String> open(String purpose, String sealed) {
+        if (sealed == null || key == null || !isTagged(sealed)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(decrypt(sealed, purposeBytes(purpose)));
+        } catch (IllegalArgumentException | IllegalStateException notSealedHereForThis) {
+            return Optional.empty();
+        }
+    }
+
+    private static byte[] purposeBytes(String purpose) {
+        if (purpose == null || purpose.isEmpty()) {
+            throw new IllegalArgumentException("a sealed text needs a purpose");
+        }
+        return purpose.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String decrypt(String value, byte[] purpose) {
         String body = value.substring(PREFIX.length(), value.length() - SUFFIX.length());
         byte[] in;
         try {
@@ -116,6 +153,9 @@ public class AesGcmSecretCipher implements SecretCipher {
         try {
             Cipher cipher = Cipher.getInstance(TRANSFORMATION);
             cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(TAG_BITS, in, 0, NONCE_BYTES));
+            if (purpose != null) {
+                cipher.updateAAD(purpose);
+            }
             byte[] plain = cipher.doFinal(in, NONCE_BYTES, in.length - NONCE_BYTES);
             String text = new String(plain, StandardCharsets.UTF_8);
             Arrays.fill(plain, (byte) 0);

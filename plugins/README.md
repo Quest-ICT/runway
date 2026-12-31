@@ -2,8 +2,8 @@
 
 This folder holds **Runway plugin projects**. Each plugin is a **standalone project** (its own build) that
 compiles against the Runway SPI only (`mx.quest:runway-spi`, plus `runway-spi-testkit` for its tests) from the local Maven repository and deploys as a
-folder under a Runway install's `external/plugins/<id>/`. The contract is **SPI `1.1.0`** (Runway `1.1.0`; every `1.0.0`
-plugin still loads): the kernel blocks a plugin that links its internal classes. The SPI jars are not yet published to a Maven repository — see the authoring
+folder under a Runway install's `external/plugins/<id>/`. The contract is **SPI `1.3.0`** (Runway `1.8.0`; plugins built for
+`1.0` to `1.2` still load): the kernel blocks a plugin that links its internal classes. The SPI jars are not yet published to a Maven repository — see the authoring
 guide, §2.
 
 Each Runway release on the releases page (<https://g.quest.mx/quest/runway/releases>) carries the zips of these

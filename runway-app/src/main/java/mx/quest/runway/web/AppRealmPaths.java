@@ -34,6 +34,9 @@ public final class AppRealmPaths {
     public static final List<String> CONSOLE_ROUTES =
             List.of("/app/login", "/app/logout", "/app/forgot-password", "/app/reset");
 
+    /** Under it, one path per provider, where the providers send the browser back ({@code SsoSignIn}). */
+    public static final String PROVIDER_RETURN_PREFIX = "/app/login/sso";
+
     private AppRealmPaths() {
     }
 
@@ -45,7 +48,7 @@ public final class AppRealmPaths {
     public static String[] securityMatchers() {
         return Stream.concat(
                         Stream.of(CONSOLE_PREFIX + "/**"),
-                        Stream.concat(CONSOLE_ROUTES.stream(), Stream.of(ACTUATOR_PREFIX + "/**")))
+                        Stream.concat(CONSOLE_ROUTES.stream(), Stream.of(PROVIDER_RETURN_PREFIX + "/*", ACTUATOR_PREFIX + "/**")))
                 .toArray(String[]::new);
     }
 
@@ -61,7 +64,14 @@ public final class AppRealmPaths {
      * console-host restriction ({@link ConsoleHostFilter}) guards.
      */
     public static boolean isOperatorConsole(String path) {
-        return path != null && (inNamespace(path, CONSOLE_PREFIX) || CONSOLE_ROUTES.contains(path));
+        return path != null && (inNamespace(path, CONSOLE_PREFIX) || CONSOLE_ROUTES.contains(path)
+                || isProviderReturn(path, PROVIDER_RETURN_PREFIX));
+    }
+
+    /** Whether {@code path} is a provider's return address: one segment below the prefix, as the security chains match it. */
+    static boolean isProviderReturn(String path, String prefix) {
+        return path.startsWith(prefix + "/") && path.length() > prefix.length() + 1
+                && path.indexOf('/', prefix.length() + 1) < 0;
     }
 
     /** {@code prefix} itself or a path under it — never a sibling that merely starts with the same characters. */

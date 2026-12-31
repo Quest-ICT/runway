@@ -21,10 +21,29 @@
     <attr sel="#lg-reverify-text" th:text="#{op.login.reverify}"/>
     <attr sel="#lg-captcha-error" th:if="${param.captcha != null}"/>
     <attr sel="#lg-captcha-error-text" th:text="#{op.login.captcha}"/>
+    <attr sel="#lg-expired" th:if="${param.expired != null}"/>
+    <attr sel="#lg-expired-text" th:text="#{op.login.expired}"/>
+    <attr sel="#lg-unavailable" th:if="${param.unavailable != null}"/>
+    <attr sel="#lg-unavailable-text" th:text="#{op.login.unavailable}"/>
     <attr sel="#lg-logout" th:if="${param.logout != null}"/>
     <attr sel="#lg-logout-text" th:text="#{op.login.loggedOut}"/>
     <attr sel="#lg-reset" th:if="${param.reset != null}"/>
     <attr sel="#lg-reset-text" th:text="#{op.login.reset}"/>
+
+    <!-- Single sign-on: a link per provider (a form could not go on to the provider under form-action 'self'). -->
+    <attr sel="#lg-sso-problem" th:if="${ssoProblem != null}"/>
+    <attr sel="#lg-sso-problem-text" th:text="#{${ssoProblem}}"/>
+    <!-- Before a rule makes an account: whoever has one already links that one instead. -->
+    <attr sel="#lg-sso-new" th:if="${ssoNewAccount != null}"/>
+    <attr sel="#lg-sso-new-text" th:text="${ssoRequired} ? #{op.login.sso.new.required(${ssoNewAccount})} : #{op.login.sso.new(${ssoNewAccount})}"/>
+    <attr sel="#lg-sso-new-yes" th:text="#{op.login.sso.new.yes}" th:attr="value=${ssoNewAccountId}"/>
+    <attr sel=".lg-sso-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#lg-sso" th:if="${ssoButtons != null and !ssoButtons.isEmpty()}"/>
+    <attr sel="#lg-sso/a" th:each="b : ${ssoButtons}" th:attr="href=@{/login(sso=${b.id})}"
+          th:text="#{op.login.sso(${b.name})}"/>
+    <attr sel="#lg-sso-note" th:if="${ssoRequired}" th:text="#{op.login.sso.required.site}"/>
+    <attr sel="#lg-form" th:if="${ssoRequired == null or !ssoRequired}"/>
 
     <attr sel="#lg-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>

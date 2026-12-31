@@ -754,8 +754,8 @@ public class SiteOperations {
                     "superadmin.username", Map.of());
         }
         if (User.reservedUsername(username)) {
-            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`: "
-                    + "the audit log writes API tokens that way.", "superadmin.username", Map.of())
+            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`, "
+                    + "nor be `system` or `cli`: the audit log writes API tokens and the server itself that way.", "superadmin.username", Map.of())
                     .withConsoleMessage("op.users.error.reservedName");
         }
         if (masters.findByUsername(username).isPresent()) {

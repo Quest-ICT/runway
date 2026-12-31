@@ -28,7 +28,7 @@ class K3RecordsTest {
 
     @Test
     void theSpiIsAtOneZero() {
-        assertEquals("1.2.0", RunwaySpi.VERSION);
+        assertEquals("1.3.0", RunwaySpi.VERSION);
     }
 
     // --- LocalizedUrl ----------------------------------------------------------------------------------------

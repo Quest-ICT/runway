@@ -76,12 +76,15 @@ public class TenantBackupsController {
     private final mx.quest.runway.backup.BackupProperties policy;
     private final mx.quest.runway.platform.PlatformSettingsStore platform;
     private final SiteLogService siteLog;
+    private final mx.quest.runway.sso.SsoSettingsStore providers;
 
     public TenantBackupsController(SiteResolver siteResolver, BackupService backups, TenantAuthority tenantAuthority,
                                    @Qualifier("operatorAwareMessageSource") MessageSource messages,
                                    mx.quest.runway.backup.BackupProperties policy,
                                    mx.quest.runway.platform.PlatformSettingsStore platform, SiteLogService siteLog,
-                                   mx.quest.runway.web.UploadLimits uploadLimits) {
+                                   mx.quest.runway.web.UploadLimits uploadLimits,
+                                   mx.quest.runway.sso.SsoSettingsStore providers) {
+        this.providers = providers;
         this.uploadLimits = uploadLimits;
         this.siteLog = siteLog;
         this.platform = platform;
@@ -114,6 +117,8 @@ public class TenantBackupsController {
         // Restore is destructive + master-only; hide its affordances from a non-master (the controller still enforces).
         boolean admin = tenantAuthority.isTenantAdmin(authentication, site.id());
         model.addAttribute("canRestore", admin);
+        // Said on the form: whoever restores may be signed out before the note about it could be read.
+        model.addAttribute("passwordsRefused", providers.current().requiredOn(site.id()));
         // A full backup carries password hashes and plugin secrets: its download buttons are an administrator's
         // (the routes re-enforce it); a delegated MANAGE_BACKUPS holder sees the transfer copy instead.
         model.addAttribute("canDownloadFull", admin);

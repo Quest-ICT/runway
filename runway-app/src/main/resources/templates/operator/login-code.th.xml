@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<thlogic>
+    <!-- The second step of both consoles' sign-in (SignInPrompt): a code, or setting up the second factor. -->
+    <attr sel="html" th:lang="${#locale.toLanguageTag()}"/>
+    <attr sel="body" th:classappend="${loginPath == '/login'} ? 'border-success' : 'border-primary'"/>
+    <attr sel="#lg-title" th:text="${prompt.setup == null} ? #{op.code.title} : #{op.code.setup.title}"/>
+    <attr sel="#lg-brand" th:text="${consoleName}"/>
+    <attr sel="#lc-heading" th:text="${prompt.setup == null} ? #{op.code.title} : #{op.code.setup.title}"/>
+
+    <attr sel="#lc-wrong" th:if="${param.code != null and param.code[0] == 'wrong'}"/>
+    <attr sel="#lc-wrong-text" th:text="#{op.code.wrong}"/>
+    <attr sel="#lc-refused" th:if="${param.code != null and param.code[0] == 'refused'}"/>
+    <attr sel="#lc-refused-text" th:text="#{op.code.refused}"/>
+    <attr sel="#lc-unreadable" th:if="${param.code != null and param.code[0] == 'unreadable'}"/>
+    <attr sel="#lc-unreadable-text" th:text="#{op.code.unreadable}"/>
+    <attr sel="#lc-locked" th:if="${param.locked != null}"/>
+    <attr sel="#lc-locked-text" th:text="#{op.login.locked}"/>
+
+    <attr sel="#lc-ask" th:if="${prompt.setup == null}" th:text="#{op.code.ask(${prompt.username})}"/>
+    <attr sel="#lc-setup" th:if="${prompt.setup != null}"/>
+    <attr sel="#lc-setup-why" th:text="#{op.code.setup.why(${prompt.username})}"/>
+    <attr sel="#lc-setup-scan" th:text="#{op.code.setup.scan}"/>
+    <!-- Drawn by the server from its own data (QrSvg): only numbers go into the markup. -->
+    <attr sel="#lc-qr" th:utext="${prompt.setup.qrSvg}" th:attr="aria-label=#{op.code.setup.qr}"/>
+    <attr sel="#lc-manual" th:text="#{op.code.setup.manual}"/>
+    <attr sel="#lc-secret" th:text="${prompt.setup.secret}"/>
+    <attr sel="#lc-setup-type" th:text="#{op.code.setup.type}"/>
+
+    <attr sel="#lc-form" th:attr="action=${loginPath}"/>
+    <attr sel="#lc-restart-form" th:attr="action=${loginPath}"/>
+    <attr sel=".lc-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#lc-code-label" th:text="#{op.code.label}"/>
+    <!-- The setup page starts at its title: the field, further down, takes the focus only when a code alone is asked. -->
+    <attr sel="#lc-code" th:autofocus="${prompt.setup == null}" th:attr="aria-describedby=${prompt.setup == null ? 'lc-hint' : 'lc-setup-type'}"/>
+    <attr sel="#lc-hint" th:if="${prompt.setup == null}" th:text="#{op.code.recoveryHint}"/>
+    <attr sel="#lc-remember" th:if="${prompt.rememberDays gt 0}"/>
+    <attr sel="#lc-remember-label" th:text="#{op.code.remember(${prompt.rememberDays})}"/>
+    <attr sel="#lc-submit" th:text="#{op.code.submit}"
+          th:classappend="${loginPath == '/login'} ? 'btn-success' : 'btn-primary'"/>
+    <attr sel="#lc-restart" th:text="#{op.code.restart}"/>
+
+    <attr sel="#lg-langswitch" th:if="${operatorLanguages != null and operatorLanguages.size() gt 1}"/>
+    <attr sel="#lg-langswitch/a" th:each="l : ${operatorLanguages}"
+          th:attr="href=@{/__ui-lang(lang=${l},to=${loginPath})},aria-current=${l == uiLocale ? 'true' : null}"
+          th:text="#{'op.lang.' + ${l}}"
+          th:classappend="${l == uiLocale} ? 'fw-bold text-primary' : 'text-secondary'"/>
+
+    <attr sel="script" th:attr="nonce=${cspNonce}"/>
+    <attr sel="#as-favicon" th:attr="href='/__assets/runway.svg?v=' + ${assetVersion}"/>
+    <attr sel="#as-tabler-css" th:attr="href='/__assets/vendor/tabler.min.css?v=' + ${assetVersion}"/>
+    <attr sel="#as-fa-css" th:attr="href='/__assets/vendor/fontawesome/css/all.min.css?v=' + ${assetVersion}"/>
+    <attr sel="#as-chrome-css" th:attr="href='/__assets/runway-chrome.css?v=' + ${assetVersion}"/>
+    <attr sel="#as-logo" th:src="'/__assets/runway.svg?v=' + ${assetVersion}"/>
+    <attr sel="#as-tabler-js" th:src="'/__assets/vendor/tabler.min.js?v=' + ${assetVersion}"/>
+    <attr sel="#as-chrome-js" th:src="'/__assets/runway-chrome.js?v=' + ${assetVersion}"/>
+</thlogic>

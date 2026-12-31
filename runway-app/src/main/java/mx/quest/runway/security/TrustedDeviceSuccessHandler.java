@@ -54,12 +54,17 @@ public final class TrustedDeviceSuccessHandler implements AuthenticationSuccessH
     @Override
     public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse response,
                                         Authentication authentication) throws IOException, ServletException {
+        rememberDevice(request, response);
+        delegate.onAuthenticationSuccess(request, response, authentication);
+    }
+
+    /** Gives the browser the "remember this device" cookie when the password form asked for it. Never throws. */
+    void rememberDevice(HttpServletRequest request, HttpServletResponse response) {
         try {
             issuer.rememberIfRequested(request, response, scope());
         } catch (RuntimeException e) {
             // Fail-safe: a cookie-issuance fault must never break the login redirect.
         }
-        delegate.onAuthenticationSuccess(request, response, authentication);
     }
 
     /** The realm + resolved-site scope for this success, mirroring {@link LoginProtectionFilter#scope()}. */

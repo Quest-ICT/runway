@@ -29,6 +29,7 @@ import mx.quest.runway.ops.Patch;
 import mx.quest.runway.security.AppUserStore;
 import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.User;
+import mx.quest.runway.twofactor.AccountRef;
 import mx.quest.runway.security.UsernameTakenException;
 import mx.quest.runway.spi.model.Realm;
 import org.slf4j.Logger;
@@ -71,10 +72,14 @@ public class AppUserOperations {
     private final AuthorizationAdminService admin;
     private final PasswordEncoder passwords;
     private final AppActivityLog activity;
+    private final SecondFactors secondFactors;
+    private final ProviderLinks providerLinks;
 
     public AppUserOperations(OperationGuard guard, PlatformUserAuthorityRules rules, AppUserStore users,
                              RoleStore roles, AuthorizationAdminService admin, PasswordEncoder passwords,
-                             AppActivityLog activity) {
+                             AppActivityLog activity, SecondFactors secondFactors, ProviderLinks providerLinks) {
+        this.secondFactors = secondFactors;
+        this.providerLinks = providerLinks;
         this.guard = guard;
         this.rules = rules;
         this.users = users;
@@ -96,7 +101,12 @@ public class AppUserOperations {
             @Schema(description = "Whether this is the pinned application superadmin, which can be neither deleted, "
                     + "suspended nor re-tiered.") boolean pinned,
             @Schema(description = "Whether the caller may act on this user (the bounded-authority rule).")
-            boolean manageable) {
+            boolean manageable,
+            @Schema(description = "Whether the account has two-factor sign-in; `null` when that cannot be read.",
+                    nullable = true) Boolean twoFactor,
+            @Schema(description = "Whether the account is linked to a sign-in provider (single sign-on); `null` when that "
+                    + "cannot be read.", nullable = true) Boolean providerLinked) {
+
     }
 
     /** Every platform user, by username. */
@@ -153,8 +163,8 @@ public class AppUserOperations {
                     "username", Map.of());
         }
         if (User.reservedUsername(name)) {
-            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`: "
-                    + "the audit log writes API tokens that way.", "username", Map.of())
+            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`, "
+                    + "nor be `system` or `cli`: the audit log writes API tokens and the server itself that way.", "username", Map.of())
                     .withConsoleMessage("op.users.error.reservedName");
         }
         if (input.password() == null || input.password().isBlank()) {
@@ -330,6 +340,47 @@ public class AppUserOperations {
     }
 
     /**
+     * Removes an account's links to sign-in providers, for someone whose account at the provider is no longer theirs. The
+     * sessions made through them end on their next request. Needs what {@link #removeTwoFactor} needs. Never
+     * the caller's own (for a token: its issuer's).
+     */
+    public AppUserView removeProviderLinks(Caller caller, String id, Mode mode) {
+        requireWriter(caller, true);
+        User target = reachable(caller, id);
+        providerLinks.requireSomeoneElse(caller, target);
+        AccountRef account = AccountRef.platform(target.principalId());
+        providerLinks.requireLinked(account, Realm.APPLICATION);
+        if (mode.applies()) {
+            providerLinks.remove(account, Realm.APPLICATION);
+            activity.record(caller.auditActor(), "appuser.provider-links-removed", caller.withAuditDetail(target.username()));
+        }
+        return view(caller, target);
+    }
+
+    /**
+     * Removes a user's second factor, for someone who lost their phone and their recovery codes: from then on their
+     * password alone is enough, or they set it up again where it is required. Their open sessions end on their next
+     * request, and they are told by mail. Needs {@code SET_CREDENTIALS} as well for a token. Never the caller's own (for a
+     * token: its issuer's) nor the pinned superadmin's ({@code --reset-superadmin-two-factor} on the server).
+     */
+    public AppUserView removeTwoFactor(Caller caller, String id, Mode mode) {
+        requireWriter(caller, true);
+        User target = reachable(caller, id);
+        if (rules.isPinned(target.principalId())) {
+            throw refused("pinnedTwoFactor", "the application superadmin's two-factor sign-in is removed only on the server, "
+                    + "with --reset-superadmin-two-factor", Kind.FORBIDDEN);
+        }
+        secondFactors.requireSomeoneElse(caller, target);
+        AccountRef account = AccountRef.platform(target.principalId());
+        secondFactors.requireActive(account);
+        if (mode.applies()) {
+            secondFactors.remove(account, target);
+            activity.record(caller.auditActor(), "appuser.two-factor-removed", caller.withAuditDetail(target.username()));
+        }
+        return view(caller, target);
+    }
+
+    /**
      * Deletes a user; never the pinned superadmin, and never the caller's own account (for a token: its issuer, which
      * it cannot suspend either). Not reversible except by restoring a backup of the platform.
      */
@@ -342,6 +393,7 @@ public class AppUserOperations {
         if (caller.actingPerson().principalId().equals(target.principalId())) {
             throw refused("selfDelete", "you cannot delete your own account", Kind.CONFLICT);
         }
+        AppUserView gone = view(caller, target); // before its second factor and its links go too
         boolean deleted;
         try {
             deleted = mode.applies() && users.delete(target.principalId(),
@@ -350,11 +402,13 @@ public class AppUserOperations {
             throw notStored(failed);
         }
         if (deleted) {
+            secondFactors.forget(AccountRef.platform(target.principalId()));
+            providerLinks.forget(AccountRef.platform(target.principalId()), Realm.APPLICATION);
             // The id follows in brackets, so a later user re-created under the same name stays distinguishable.
             activity.record(caller.auditActor(), "appuser.deleted", caller.withAuditDetail(target.username()
                     + " (id " + target.principalId() + ")"));
         }
-        return view(caller, target);
+        return gone;
     }
 
     /**
@@ -443,7 +497,9 @@ public class AppUserOperations {
         String tier = user.roles().contains(Roles.SYSTEM_SUPERADMIN) ? Roles.SYSTEM_SUPERADMIN
                 : user.roles().stream().filter(TIERS::contains).findFirst().orElse("");
         return new AppUserView(user.principalId(), user.username(), user.displayName(), user.recoveryEmail(),
-                user.enabled(), tier, rules.isPinned(user.principalId()), rules.mayActOn(caller, user));
+                user.enabled(), tier, rules.isPinned(user.principalId()), rules.mayActOn(caller, user),
+                secondFactors.active(AccountRef.platform(user.principalId())),
+                providerLinks.linked(AccountRef.platform(user.principalId()), Realm.APPLICATION));
     }
 
     private static OperationException taken(String username) {

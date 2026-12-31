@@ -138,6 +138,17 @@ public class DemoNotesStore {
         }
     }
 
+    /** Deletes every note; the site shows the welcome note again. */
+    public void clear(String siteId) {
+        synchronized (lockFor(siteId)) {
+            try {
+                files.delete(siteId, FILE);
+            } catch (IOException e) {
+                throw new UncheckedIOException("deleting the runway-demo notes of site " + siteId, e);
+            }
+        }
+    }
+
     /** The number of notes the site shows (1, the unsaved welcome, for a site with none yet; as {@link #list}). */
     public int count(String siteId) {
         return list(siteId).size();

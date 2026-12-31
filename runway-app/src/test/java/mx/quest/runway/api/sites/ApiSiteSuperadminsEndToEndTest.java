@@ -16,6 +16,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import mx.quest.runway.api.ApiListener;
 import mx.quest.runway.api.token.ApiTokenService;
 import mx.quest.runway.log.AppActivityLog;
@@ -33,9 +34,14 @@ import mx.quest.runway.site.Site;
 import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.sso.SsoLinkStore;
+import mx.quest.runway.sso.SsoTestPeople;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.twofactor.AccountRef;
+import mx.quest.runway.twofactor.TwoFactorService;
+import mx.quest.runway.twofactor.TwoFactorTestCodes;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -61,7 +67,7 @@ class ApiSiteSuperadminsEndToEndTest {
         StorageLayout layout = StorageLayout.from(props);
         YamlStore yaml = new YamlStore();
         SiteStore sites = new SiteStore(layout, yaml);
-        for (String id : List.of("alpha", "bravo", "charlie")) {
+        for (String id : List.of("alpha", "bravo", "charlie", "delta", "echo")) {
             sites.save(new Site(id, id, List.of(id + ".test"), Locale.ENGLISH, List.of(Locale.ENGLISH), null,
                     SiteStatus.ACTIVE));
         }
@@ -70,6 +76,7 @@ class ApiSiteSuperadminsEndToEndTest {
                 Realm.APPLICATION, Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
         registry.add("runway.storage.external", () -> external.toString());
         registry.add("runway.security.app-master-id", () -> "app-master");
+        registry.add("runway.security.secret-key", () -> "a long platform key for the tests");
     }
 
     @Autowired
@@ -82,6 +89,10 @@ class ApiSiteSuperadminsEndToEndTest {
     private TenantMasterStore masters;
     @Autowired
     private AppActivityLog activity;
+    @Autowired
+    private TwoFactorService twoFactor;
+    @Autowired
+    private SsoLinkStore links;
     @MockitoSpyBean
     private SiteLogService siteLog;
 
@@ -195,7 +206,74 @@ class ApiSiteSuperadminsEndToEndTest {
         assertCode(send(manager, "GET", BASE + "/no-such-id", null), 404, "superadmin.not-found");
     }
 
+    /** A superadmin's is one for all their sites, so each of those sites' logs says that it was removed. */
+    @Test
+    void theirSecondFactorIsRemovedByWhoMaySetTheirPasswordAndIsLoggedOnEverySite() throws Exception {
+        String full = token("sa-2f", "MANAGE_TENANT_MASTERS", "SET_CREDENTIALS");
+        String id = onTwoSites(full, "phoneless");
+        AccountRef account = enrolled(id);
+        removal(full, id, "two-factor", "user.no-two-factor", "phoneless", () -> twoFactor.status(account).isPresent());
+    }
+
+    @Test
+    void theirProviderLinksAreRemovedByWhoMaySetTheirPasswordAndThatIsLoggedOnEverySite() throws Exception {
+        String full = token("sa-pl", "MANAGE_TENANT_MASTERS", "SET_CREDENTIALS");
+        String id = onTwoSites(full, "robbed");
+        AccountRef account = linked(id);
+        removal(full, id, "provider-links", "user.no-provider-link", "robbed",
+                () -> !links.of(account, Realm.TENANT).isEmpty());
+    }
+
+    private void removal(String full, String id, String what, String nothingThere, String name, BooleanSupplier there)
+            throws Exception {
+        String path = BASE + "/" + id + "/" + what;
+        assertCode(send(token("sa-blind-" + what, "MANAGE_TENANT_MASTERS"), "DELETE", path, null), 403, "SET_CREDENTIALS");
+        assertCode(send(token("sa-keys-" + what, "SET_CREDENTIALS"), "DELETE", path, null), 403, "MANAGE_TENANT_MASTERS");
+        assertThat(send(full, "DELETE", path + "?dryRun=true", null).statusCode()).isEqualTo(200);
+        assertThat(there.getAsBoolean()).as("refused, or only tried").isTrue();
+        assertThat(send(full, "DELETE", path, null).statusCode()).isEqualTo(200);
+        assertThat(there.getAsBoolean()).isFalse();
+        for (String site : List.of("delta", "echo")) {
+            assertSiteAudit(site, "master." + what + "-removed", name);
+        }
+        assertThat(activity.tail(50)).anyMatch(line -> line.contains("master." + what + "-removed") && line.contains(name));
+        assertCode(send(full, "DELETE", path, null), 409, nothingThere);
+    }
+
+    @Test
+    void aDeletedSuperadminLeavesNeitherASecondFactorNorALink() throws Exception {
+        String full = token("sa-gone", "MANAGE_TENANT_MASTERS", "SET_CREDENTIALS");
+        for (String site : List.of("delta", "echo")) {
+            idOf(send(full, "POST", BASE, create("stays-" + site, site)));
+        }
+        String id = onTwoSites(full, "leaver");
+        AccountRef account = enrolled(id);
+        linked(id);
+        assertThat(send(full, "DELETE", BASE + "/" + id, null).statusCode()).isEqualTo(200);
+        assertThat(twoFactor.status(account)).isEmpty();
+        assertThat(links.of(account, Realm.TENANT)).isEmpty();
+    }
+
     // --- helpers ---
+
+    /** On sites no other test counts the superadmins of. */
+    private String onTwoSites(String token, String name) throws Exception {
+        String id = idOf(send(token, "POST", BASE, create(name, "delta")));
+        assertThat(send(token, "POST", BASE + "/" + id + "/assign", "{\"siteId\":\"echo\"}").statusCode()).isEqualTo(200);
+        return id;
+    }
+
+    private AccountRef enrolled(String id) {
+        String secret = TwoFactorTestCodes.newSecret();
+        twoFactor.enable(AccountRef.platform(id), secret, TwoFactorTestCodes.current(secret)).orElseThrow();
+        return AccountRef.platform(id);
+    }
+
+    private AccountRef linked(String id) {
+        links.add(AccountRef.platform(id), Realm.TENANT, SsoTestPeople.person("https://login.example.com", id), false, 1)
+                .orElseThrow();
+        return AccountRef.platform(id);
+    }
 
     /** The line was written with {@code auditNow}, not queued, and is in the site's file without waiting for it. */
     private void assertSiteAudit(String site, String action, String detail) {

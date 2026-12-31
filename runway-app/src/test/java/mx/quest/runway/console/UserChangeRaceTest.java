@@ -136,11 +136,13 @@ class UserChangeRaceTest {
     }
 
     private AppUserOperations platform(Runnable otherChange) {
-        return new AppUserOperations(guard, platformRules, appUsers, roles, admin, during(otherChange), activity);
+        return new AppUserOperations(guard, platformRules, appUsers, roles, admin, during(otherChange), activity,
+                org.mockito.Mockito.mock(mx.quest.runway.ops.users.SecondFactors.class), org.mockito.Mockito.mock(mx.quest.runway.ops.users.ProviderLinks.class));
     }
 
     private SiteUserOperations site(Runnable otherChange) {
-        return new SiteUserOperations(guard, siteRules, siteUsers, masters, roles, admin, during(otherChange), siteLog);
+        return new SiteUserOperations(guard, siteRules, siteUsers, masters, roles, admin, during(otherChange), siteLog,
+                org.mockito.Mockito.mock(mx.quest.runway.ops.users.SecondFactors.class), org.mockito.Mockito.mock(mx.quest.runway.ops.users.ProviderLinks.class));
     }
 
     @Test

@@ -2,6 +2,7 @@ package mx.quest.runway.security;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.Set;
 import mx.quest.runway.metrics.PrometheusScrapeAuthFilter;
 import org.junit.jupiter.api.Test;
 
@@ -43,6 +44,13 @@ class SecurityFilterMetricNamesTest {
             "This class name is part of a production metric name (spring_security_filterchains_<Class>_*). "
             + "Renaming it renames those metrics and breaks dashboards and alert rules. If the rename is "
             + "intended, update this literal AND notify whoever owns the monitoring stack.";
+
+    /**
+     * Every filter of Runway's own on a security chain. {@code AppRealmSecurityTest} compares it with the chains as they
+     * are, so that a new filter, which is a new pair of metrics, is named here too.
+     */
+    static final Set<String> ALL = Set.of("AccountStateFilter", "ApiBodyLimitFilter", "ApiTokenFilter",
+            "LoginProtectionFilter", "PreAuthBodyLimitFilter", "PrometheusScrapeAuthFilter", "SecondFactorFilter", "SsoFilter");
 
     @Test
     void theLoginProtectionFilterKeepsItsMetricName() {

@@ -1,8 +1,8 @@
 package mx.quest.runway.mail;
 
+import mx.quest.runway.net.OutboundHttp;
 import jakarta.mail.MessagingException;
 import java.io.IOException;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -12,7 +12,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -50,8 +49,6 @@ public class OAuth2TokenClient {
 
     /** The longest token response read. Real ones are a few kilobytes. */
     static final int MAX_RESPONSE_BYTES = 64 * 1024;
-    /** How long to wait for the token endpoint to accept the connection. */
-    static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     /** How long the whole token exchange may take. */
     static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
     /** How long before expiry a cached token is replaced, at most. */
@@ -74,15 +71,12 @@ public class OAuth2TokenClient {
 
     @Autowired
     public OAuth2TokenClient() {
-        this(httpClient(), Clock.systemUTC());
+        this(OutboundHttp.client(), Clock.systemUTC());
     }
 
-    /** The client the application uses: bounded connect, and never a redirect. Package-visible for tests. */
+    /** A client like the application's: bounded connect, and never a redirect. For tests. */
     static HttpClient httpClient() {
-        return HttpClient.newBuilder()
-                .connectTimeout(CONNECT_TIMEOUT)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+        return OutboundHttp.newClient();
     }
 
     OAuth2TokenClient(HttpClient http, Clock clock) {
@@ -269,32 +263,10 @@ public class OAuth2TokenClient {
         if (blank(request.tokenUrl()) || blank(request.clientId()) || blank(request.clientSecret())) {
             throw new TokenException("OAuth2 sign-in needs a token endpoint, a client ID and a client secret");
         }
-        URI uri;
         try {
-            uri = new URI(request.tokenUrl().strip());
-        } catch (java.net.URISyntaxException e) {
-            throw new TokenException("the OAuth2 token endpoint is not a valid URL");
-        }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (uri.getHost() == null || uri.getRawUserInfo() != null || uri.getRawFragment() != null) {
-            throw new TokenException("the OAuth2 token endpoint must be a plain https URL with a host");
-        }
-        if (scheme.equals("https") || (scheme.equals("http") && isLoopback(uri.getHost()))) {
-            return uri;
-        }
-        throw new TokenException("the OAuth2 token endpoint must use https (http is accepted only on this "
-                + "machine's loopback address)");
-    }
-
-    private static boolean isLoopback(String host) {
-        String literal = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
-        if (literal.equalsIgnoreCase("localhost")) {
-            return true;
-        }
-        try {
-            return InetAddress.ofLiteral(literal).isLoopbackAddress(); // a literal only: never resolves DNS
-        } catch (IllegalArgumentException notALiteral) {
-            return false;
+            return OutboundHttp.secure(request.tokenUrl());
+        } catch (IllegalArgumentException refused) {
+            throw new TokenException("the OAuth2 token endpoint " + refused.getMessage());
         }
     }
 

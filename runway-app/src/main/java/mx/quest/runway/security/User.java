@@ -50,13 +50,18 @@ public record User(String principalId, String username, String passwordHash, Str
     public static final String RESERVED_USERNAME_PREFIX = "api:";
 
     /**
-     * Whether {@code username} would read as an API token's where only the actor's name is shown: in the audit log, or as
-     * who sent a page to review. No new account gets such a name. One that has it already keeps working, because
-     * refusing it here would lock its owner out; {@link UserStore} says so in the log.
+     * Whether {@code username} would read as an API token's, or as the server itself ({@code system}, {@code cli}), where
+     * only the actor's name is shown: in the audit log, or as who sent a page to review. No new account gets such a name.
+     * One that has it already keeps working, because refusing it here would lock its owner out; {@link UserStore} says so
+     * in the log.
      */
     public static boolean reservedUsername(String username) {
-        return username != null && username.strip().regionMatches(true, 0, RESERVED_USERNAME_PREFIX, 0,
-                RESERVED_USERNAME_PREFIX.length());
+        if (username == null) {
+            return false;
+        }
+        String read = username.replaceAll("\\p{Cf}", "").strip(); // as it looks: an invisible character changes nothing
+        return read.regionMatches(true, 0, RESERVED_USERNAME_PREFIX, 0, RESERVED_USERNAME_PREFIX.length())
+                || read.equalsIgnoreCase("system") || read.equalsIgnoreCase("cli");
     }
 
     public User {
@@ -101,6 +106,12 @@ public record User(String principalId, String username, String passwordHash, Str
     /** This identity with updated profile fields (display name + recovery email). */
     public User withProfile(String newDisplayName, String newRecoveryEmail) {
         return new User(principalId, username, passwordHash, newDisplayName, newRecoveryEmail, enabled, master, realm, roles, sites);
+    }
+
+    /** This identity as one of a site's own users: never a superadmin, and assigned to no other site. */
+    User asSiteUser() {
+        return !master && sites.isEmpty() ? this : new User(principalId, username, passwordHash, displayName,
+                recoveryEmail, enabled, false, realm, roles, List.of());
     }
 
     /**

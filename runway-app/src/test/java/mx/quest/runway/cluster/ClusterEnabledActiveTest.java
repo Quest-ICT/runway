@@ -1,12 +1,14 @@
 package mx.quest.runway.cluster;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.hazelcast.core.HazelcastInstance;
+import com.hazelcast.map.IMap;
 import com.hazelcast.topic.ITopic;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -15,18 +17,29 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import mx.quest.runway.event.ClusterReplay;
 import mx.quest.runway.platform.PlatformSettingsChangedEvent;
 import mx.quest.runway.platform.PlatformSettingsStore;
 import mx.quest.runway.security.PasswordEncoders;
 import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.Roles;
+import mx.quest.runway.security.SsoAccounts;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserStore;
 import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.sso.SsoLinkStore;
+import mx.quest.runway.sso.SsoSettingsStore;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.twofactor.AccountRef;
+import mx.quest.runway.twofactor.ClusterGuard;
+import mx.quest.runway.twofactor.TwoFactorService;
+import mx.quest.runway.twofactor.TwoFactorStore;
+import mx.quest.runway.twofactor.TwoFactorTestCodes;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -35,6 +48,7 @@ import org.springframework.session.MapSession;
 import org.springframework.session.SessionRepository;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * The positive counterpart to the two gating tests: with clustering enabled AND the platform ACTIVE (an
@@ -58,6 +72,7 @@ class ClusterEnabledActiveTest {
                         Set.of(Roles.SYSTEM_SUPERADMIN), List.of()));
         registry.add("runway.storage.external", external::toString);
         registry.add("runway.security.app-master-id", () -> "app-master"); // -> ACTIVE mode
+        registry.add("runway.security.secret-key", () -> "a long platform key for the tests");
 
         // Clustering ON, but on an ISOLATED single-member grid so the test never joins a real cluster and
         // never fights for a fixed port.
@@ -82,6 +97,16 @@ class ClusterEnabledActiveTest {
     private PlatformSettingsStore platform;
     @Autowired
     private StorageLayout layout;
+    @Autowired
+    private TwoFactorService twoFactor;
+    @Autowired
+    private TwoFactorStore codes;
+    @Autowired
+    private SsoLinkStore links;
+    @Autowired
+    private SsoSettingsStore sso;
+    @Autowired
+    private SsoAccounts accounts;
 
     @Test
     void theClusterBeansAreWiredAndTheSessionMapIsLive() {
@@ -141,5 +166,41 @@ class ClusterEnabledActiveTest {
         assertEquals("before", platform.get().defaultSiteId(), "this node's own change is already in the cache");
         ClusterReplay.run(() -> context.publishEvent(new PlatformSettingsChangedEvent()));
         assertEquals("after", platform.get().defaultSiteId());
+    }
+
+    /**
+     * Without this bean the stores and the code check fall back to a guard for one node, without a word. So it is not enough
+     * that the bean exists: a change must wait for a lock that somebody else in the grid holds.
+     */
+    @Test
+    void theSignInStoresAndTheCodesAskTheGrid() throws Exception {
+        assertThat(context.getBeansOfType(ClusterGuard.class).values()).singleElement()
+                .isInstanceOf(HazelcastClusterGuard.class);
+        IMap<String, Boolean> locks = hazelcast.getMap("runway-two-factor-locks");
+        List<String> files = List.of("two-factor.yml", SsoLinkStore.FILE, SsoSettingsStore.FILE);
+        files.forEach(locks::lock);
+        AccountRef nobody = AccountRef.platform("nobody");
+        List<CompletableFuture<Void>> changes = List.of(
+                CompletableFuture.runAsync(() -> codes.update(nobody, none -> none), Thread::startVirtualThread),
+                CompletableFuture.runAsync(() -> links.forget(nobody, Realm.APPLICATION), Thread::startVirtualThread),
+                CompletableFuture.runAsync(() -> sso.change(now -> now), Thread::startVirtualThread));
+        try {
+            assertThatThrownBy(() -> CompletableFuture.anyOf(changes.toArray(CompletableFuture[]::new))
+                    .get(700, TimeUnit.MILLISECONDS)).as("none is made meanwhile").isInstanceOf(TimeoutException.class);
+        } finally {
+            files.forEach(locks::unlock);
+        }
+        CompletableFuture.allOf(changes.toArray(CompletableFuture[]::new)).get(20, TimeUnit.SECONDS);
+
+        AccountRef root = AccountRef.platform("app-master");
+        String secret = TwoFactorTestCodes.newSecret();
+        twoFactor.enable(root, secret, TwoFactorTestCodes.current(secret)).orElseThrow();
+        TwoFactorTestCodes.forgetUsedCodes(codes, root);
+        int before = hazelcast.getMap("runway-two-factor-claims").size();
+        assertThat(twoFactor.verify(root, TwoFactorTestCodes.current(secret)).result().ok()).isTrue();
+        assertThat(hazelcast.getMap("runway-two-factor-claims").size()).as("the other nodes know the code was used")
+                .isEqualTo(before + 1);
+        assertThat(ReflectionTestUtils.getField(accounts, "cluster")).as("nor do two nodes make one person two accounts")
+                .isInstanceOf(HazelcastClusterGuard.class);
     }
 }

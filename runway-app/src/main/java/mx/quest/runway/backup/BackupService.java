@@ -1,5 +1,13 @@
 package mx.quest.runway.backup;
 
+import mx.quest.runway.crypto.SecretCipher;
+import mx.quest.runway.twofactor.Enrolment;
+import mx.quest.runway.sso.SsoLinkStore;
+import mx.quest.runway.sso.SsoSettings;
+import mx.quest.runway.sso.SsoSettingsStore;
+import mx.quest.runway.twofactor.SignInSettings;
+import mx.quest.runway.twofactor.SignInSettingsStore;
+import mx.quest.runway.twofactor.TwoFactorStore;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
@@ -24,6 +32,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Comparator;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
@@ -63,6 +72,7 @@ import mx.quest.runway.spi.RunwaySpi;
 import mx.quest.runway.spi.model.SiteRef;
 import mx.quest.runway.storage.PathSafety;
 import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserFile;
 import mx.quest.runway.storage.Yaml;
@@ -370,12 +380,24 @@ public class BackupService {
                     }
                     Site live = needsLive ? sites.find(siteId).orElseThrow(() -> new IOException("no site " + siteId))
                             : readableRecord(siteId);
+                    Set<String> suspended = suspended(bytesOf(staging.resolve(USERS_FILE)));
                     applyUsers(options.users(), staging, layout.siteDir(siteId));
                     if (existed) {
                         Path own = layout.siteDir(siteId);
                         // The warnings in the order the dry run gives them.
                         keepLogSettings(staging, own, warnings);
+                        if (options.users() != RestoreOptions.Users.KEEP) {
+                            leaveOutSuperadmins(staging, warnings);
+                            byte[] ownLinks = bytesOf(own.resolve(SsoLinkStore.FILE));
+                            byte[] offered = bytesOf(staging.resolve(SsoLinkStore.FILE));
+                            byte[] taken = linksTaken(options, ownLinks, offered);
+                            replace(staging.resolve(SsoLinkStore.FILE), offered, taken);
+                            warnAboutLinks(options, siteId, ownLinks, offered, taken,
+                                    bytesOf(staging.resolve(USERS_FILE)), suspended, warnings);
+                        }
                         warnIfNoAccountsLeft(options.users(), bytesOf(own.resolve(USERS_FILE)),
+                                bytesOf(staging.resolve(USERS_FILE)), warnings);
+                        warnAboutSignIn(options.users(), SignInFiles.in(own), SignInFiles.in(staging),
                                 bytesOf(staging.resolve(USERS_FILE)), warnings);
                         warnIfStrictPolicyChanges(bytesOf(own.resolve(CSP_SETTINGS)),
                                 bytesOf(staging.resolve(CSP_SETTINGS)), warnings);
@@ -621,8 +643,16 @@ public class BackupService {
         List<String> warnings = notInstalled(scan);
         warnIfLogSettingsDiffer(logSettings(layout.siteDir(siteId).resolve(LOG_SETTINGS)), logSettings(scan.logYaml()),
                 warnings);
+        if (options.users() != RestoreOptions.Users.KEEP) {
+            scan = scan.withUsers(withoutSuperadmins(scan.usersYaml(), warnings));
+            byte[] ownLinks = bytesOf(layout.siteDir(siteId).resolve(SsoLinkStore.FILE));
+            byte[] offered = scan.signIn().links();
+            warnAboutLinks(options, siteId, ownLinks, offered, linksTaken(options, ownLinks, offered), scan.usersYaml(),
+                    suspended(scan.usersYaml()), warnings);
+        }
         warnIfNoAccountsLeft(options.users(), bytesOf(layout.siteDir(siteId).resolve(USERS_FILE)), scan.usersYaml(),
                 warnings);
+        warnAboutSignIn(options.users(), SignInFiles.in(layout.siteDir(siteId)), scan.signIn(), scan.usersYaml(), warnings);
         warnIfStrictPolicyChanges(bytesOf(layout.siteDir(siteId).resolve(CSP_SETTINGS)), scan.cspYaml(), warnings);
         List<RestoreReport.Account> users = switch (options.users()) {
             case REPLACE -> archivedAccounts(scan, false, warnings);
@@ -699,12 +729,19 @@ public class BackupService {
         SiteHosts.requireUnclaimed(sites, newId, normalized);
         Scan scan = scan(in);
         List<String> warnings = notInstalled(scan);
+        if (users != RestoreOptions.Users.NONE) {
+            scan = scan.withUsers(withoutSuperadmins(scan.usersYaml(), warnings));
+            warnAboutNewSitesLinks(scan.signIn().links(), scan.usersYaml(), suspended(scan.usersYaml()), warnings);
+        }
         List<RestoreReport.Account> accounts = switch (users) {
             case REPLACE -> archivedAccounts(scan, false, warnings);
             case DISABLE -> accounts(parseUsers(scan.usersYaml()).stream().map(u -> u.withEnabled(false)).toList(),
                     warnings);
             case NONE, KEEP -> List.of();
         };
+        if (users != RestoreOptions.Users.NONE) {
+            warnIfCodesUnreadable(scan.signIn().twoFactor(), warnings);
+        }
         SearchEngines archived = scan.site().searchEngines();
         return report(newId, scan.manifest(), scan.stats(), true, lower(users), accounts, "new",
                 normalized, newSiteBaseUrl(scan.site().baseUrl(), takeBaseUrl, warnings), null, List.of(),
@@ -714,14 +751,28 @@ public class BackupService {
 
     /** What a dry run reads from an archive. */
     private record Scan(BackupManifest manifest, ArchivedSite site, byte[] siteYaml, byte[] usersYaml, byte[] logYaml,
-                        byte[] cspYaml, java.util.Set<String> pluginKeys,
+                        byte[] cspYaml, SignInFiles signIn, java.util.Set<String> pluginKeys,
                         ArchiveStats stats) {
+        Scan withUsers(byte[] users) {
+            return new Scan(manifest, site, siteYaml, users, logYaml, cspYaml, signIn, pluginKeys, stats);
+        }
+    }
+
+    /**
+     * A site's second factors, sign-in settings and links to providers as their files hold them; {@code null} where there is
+     * no file.
+     */
+    private record SignInFiles(byte[] twoFactor, byte[] settings, byte[] links) {
+        static SignInFiles in(Path siteDir) {
+            return new SignInFiles(bytesOf(siteDir.resolve(TwoFactorStore.FILE)),
+                    bytesOf(siteDir.resolve(SignInSettingsStore.FILE)), bytesOf(siteDir.resolve(SsoLinkStore.FILE)));
+        }
     }
 
     /**
      * Reads an archive once, in memory and under the per-entry cap, as {@link #stageAndSwap} does: the same format
      * gate, the same confinement check on site paths, the same validity rule. Only the manifest, {@code site.yml},
-     * {@code users.yml}, {@code log.yml} and {@code csp.yml} are kept; every other entry is counted and drained.
+     * {@code users.yml}, the sign-in files and links, {@code log.yml} and {@code csp.yml} are kept; every other entry is counted and drained.
      */
     private Scan scan(InputStream in) throws IOException {
         BackupManifest manifest = null;
@@ -729,6 +780,9 @@ public class BackupService {
         byte[] usersYaml = null;
         byte[] logYaml = null;
         byte[] cspYaml = null;
+        byte[] twoFactorYaml = null;
+        byte[] signInYaml = null;
+        byte[] linksYaml = null;
         java.util.Set<String> keys = new java.util.LinkedHashSet<>();
         int siteFiles = 0;
         int entries = 0;
@@ -752,13 +806,17 @@ public class BackupService {
                     String rel = name.substring(SITE_PREFIX.length());
                     PathSafety.resolveConfined(confinement, rel);   // the real restore refuses an escaping path
                     if (rel.equals("site.yml") || rel.equals(USERS_FILE) || rel.equals(LOG_SETTINGS)
-                            || rel.equals(CSP_SETTINGS)) {
+                            || rel.equals(CSP_SETTINGS) || rel.equals(TwoFactorStore.FILE)
+                            || rel.equals(SignInSettingsStore.FILE) || rel.equals(SsoLinkStore.FILE)) {
                         byte[] bytes = Zips.readBounded(zip, maxEntryBytes);
                         size = bytes.length;
                         switch (rel) {
                             case "site.yml" -> siteYaml = bytes;
                             case USERS_FILE -> usersYaml = bytes;
                             case CSP_SETTINGS -> cspYaml = bytes;
+                            case TwoFactorStore.FILE -> twoFactorYaml = bytes;
+                            case SignInSettingsStore.FILE -> signInYaml = bytes;
+                            case SsoLinkStore.FILE -> linksYaml = bytes;
                             default -> logYaml = bytes;
                         }
                     } else {
@@ -784,7 +842,8 @@ public class BackupService {
             throw new IOException("not a valid Runway site backup (missing manifest.yml or site content)");
         }
         siteRecord(siteYaml); // the real restore refuses what is not a site record
-        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, logYaml, cspYaml, keys,
+        return new Scan(manifest, parseArchivedSite(siteYaml), siteYaml, usersYaml, logYaml, cspYaml,
+                new SignInFiles(twoFactorYaml, signInYaml, linksYaml), keys,
                 new ArchiveStats(entries, total, largest));
     }
 
@@ -816,9 +875,10 @@ public class BackupService {
                         participants.find(key).isPresent() ? "offered" : "not-installed")).toList();
     }
 
-    /** The files that hold a site's people, roles and grants. */
+    /** The files that hold a site's people, their second factors, provider links, roles and grants, and what its sign-in asks. */
     private static final String USERS_FILE = "users.yml";
-    private static final List<String> ACCOUNT_FILES = List.of(USERS_FILE, "roles.yml", "permissions.yml");
+    private static final List<String> ACCOUNT_FILES = List.of(USERS_FILE, "roles.yml", "permissions.yml",
+            TwoFactorStore.FILE, SignInSettingsStore.FILE, SsoLinkStore.FILE);
 
     /** A check or change made on the staged site after validation and before the swap. */
     @FunctionalInterface
@@ -926,7 +986,351 @@ public class BackupService {
         }
     }
 
-    /** The strict policy is content's to bring (the archive's pages were written for it), but never silently. */
+    /** A restore's warning: accounts that had two-factor sign-in here have none in the archive. */
+    public static final String TWO_FACTOR_LOST = "one or more accounts had two-factor sign-in and have none now, as in the "
+            + "backup";
+    /** A restore's warning: a second factor was set up again, or its recovery codes changed, since the archive was made. */
+    public static final String TWO_FACTOR_OLDER = "one or more accounts are back to an earlier two-factor setup or an "
+            + "earlier list of recovery codes, as in the backup: what worked then works again, and newer codes may not";
+    /** A restore's or create's warning: the archive's second factors cannot be read at all. */
+    public static final String TWO_FACTOR_DAMAGED = "the backup's two-factor.yml cannot be read, so nobody whose account came "
+            + "with it can sign in to the site until it is repaired";
+    /** A restore's or create's warning: the archive's second factors were stored with another server's key. */
+    public static final String TWO_FACTOR_UNREADABLE = "the backup's two-factor sign-ins were stored with another server's "
+            + "secret key, so their codes are refused here: each person needs a recovery code, or an administrator removes "
+            + "their second factor";
+    /** A restore's warning: the archive switched the site's requirement off. */
+    public static final String TWO_FACTOR_NOT_REQUIRED = "this site required two-factor sign-in and does not now, as in "
+            + "the backup";
+
+    /** For a restore's warning about second factors this server cannot read; {@code null} in the bare test form. */
+    private SecretCipher secrets;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void useSecretCipher(SecretCipher cipher) {
+        this.secrets = cipher;
+    }
+
+    /**
+     * Second factors and what the sign-in asks travel with the accounts, so taking the archive's accounts can make the
+     * sign-in weaker, or lock people out. Neither is refused, and neither is silent.
+     */
+    private void warnAboutSignIn(RestoreOptions.Users users, SignInFiles own, SignInFiles archived, byte[] archivedUsers,
+                                 List<String> warnings) {
+        if (users == RestoreOptions.Users.KEEP) {
+            return;
+        }
+        boolean brought = users != RestoreOptions.Users.NONE;
+        List<Enrolment> coming = brought ? enrolments(archived.twoFactor()) : List.of();
+        List<String> covered = coming.stream().map(Enrolment::principalId).toList();
+        List<String> had = enrolments(own.twoFactor()).stream().map(Enrolment::principalId).toList();
+        try {
+            if (brought && parseUsers(archivedUsers).stream().map(User::principalId)
+                    .anyMatch(id -> had.contains(id) && !covered.contains(id))) {
+                warnings.add(TWO_FACTOR_LOST);
+            }
+        } catch (IOException unreadable) {
+            // The report says elsewhere that the accounts could not be read.
+        }
+        Map<String, Enrolment> now = new java.util.HashMap<>();
+        enrolments(own.twoFactor()).forEach(e -> now.put(e.principalId(), e));
+        // Another setup, or the same one with recovery codes that were used up or replaced since.
+        if (coming.stream().anyMatch(e -> now.containsKey(e.principalId())
+                && !(now.get(e.principalId()).id().equals(e.id())
+                        && now.get(e.principalId()).recovery().containsAll(e.recovery())))) {
+            warnings.add(TWO_FACTOR_OLDER);
+        }
+        if (brought) {
+            warnIfCodesUnreadable(archived.twoFactor(), warnings);
+        }
+        if (requires(own.settings()) && !(brought && requires(archived.settings()))) {
+            warnings.add(TWO_FACTOR_NOT_REQUIRED);
+        }
+    }
+
+    private void warnIfCodesUnreadable(byte[] archivedFile, List<String> warnings) {
+        if (archivedFile != null && !parses(archivedFile)) {
+            warnings.add(TWO_FACTOR_DAMAGED);
+            return;
+        }
+        List<Enrolment> coming = enrolments(archivedFile);
+        if (secrets != null && coming.stream().anyMatch(e -> !readable(e.secret()))) {
+            warnings.add(TWO_FACTOR_UNREADABLE);
+        }
+    }
+
+    private boolean readable(String secret) {
+        try {
+            return secrets.isAvailable() && secrets.isEncrypted(secret) && !secrets.isEncrypted(secrets.decrypt(secret));
+        } catch (RuntimeException otherKey) {
+            return false;
+        }
+    }
+
+    private static boolean parses(byte[] yaml) {
+        try {
+            return Yaml.read(new ByteArrayInputStream(yaml), TwoFactorStore.Accounts.class) != null;
+        } catch (RuntimeException damaged) {
+            return false;
+        }
+    }
+
+    private static List<Enrolment> enrolments(byte[] yaml) {
+        try {
+            TwoFactorStore.Accounts read = yaml == null || yaml.length == 0 ? null
+                    : Yaml.read(new ByteArrayInputStream(yaml), TwoFactorStore.Accounts.class);
+            return read == null ? List.of() : read.accounts();
+        } catch (RuntimeException unreadable) {
+            return List.of(); // the sign-in refuses such a file by itself
+        }
+    }
+
+    private static boolean requires(byte[] yaml) {
+        try {
+            SignInSettings read = yaml == null || yaml.length == 0 ? null
+                    : Yaml.read(new ByteArrayInputStream(yaml), SignInSettings.class);
+            return read != null && read.required();
+        } catch (RuntimeException unreadable) {
+            return true; // as the sign-in reads it
+        }
+    }
+
+    /** A site restore's warning: links in the archive that the site does not have now were not taken. */
+    public static final String LINKS_LEFT_OUT = "the backup's links to sign-in providers that this site does not have now "
+            + "were left out: only a restore made by the platform brings them back";
+    /** A platform restore's warning: the archive has links that the site does not. */
+    public static final String LINKS_BROUGHT = "the backup links one or more accounts to people at a sign-in provider that "
+            + "the site did not have linked, so those people can sign in with them: if a link was removed on purpose since "
+            + "the backup was made, remove it again";
+    /** A restore's warning: accounts that were linked to a provider here are not any more. */
+    public static final String LINKS_LOST = "one or more accounts were linked to a sign-in provider and are not now";
+    /** After {@link #LINKS_LOST}, where it is possible: the site takes passwords and one of those accounts has one. */
+    public static final String LINK_AGAIN = "whoever has a password for such an account can sign in with it and link the "
+            + "account again";
+    /** A restore's or create's warning: the archive's links cannot be read at all. */
+    public static final String LINKS_DAMAGED = "the backup's sso-links.yml cannot be read, so none of the site's own users can "
+            + "sign in to it through a provider until it is repaired";
+    /** A restore's or create's warning: accounts came that nobody can enter. */
+    public static final String NO_WAY_IN = "one or more accounts have no way in here now: they have no password, or this "
+            + "site refuses passwords, and no sign-in provider that is set up for the site knows them. Set the provider up for "
+            + "the site, with its rule for new accounts if they were made by one, or give them a password and let the site "
+            + "accept it";
+    /** A restore's or create's warning: records that no site may have were not taken. */
+    public static final String SUPERADMINS_LEFT_OUT = "one or more of the backup's users have the id of a site superadmin of "
+            + "this server, which no user of a site can have: they were left out";
+
+    /** A restore's or create's warning: nobody could tell whether the site may have every user it has now. */
+    public static final String SUPERADMINS_UNCHECKED = "the site superadmins' own file, site-users.yml, cannot be read, so "
+            + "the site's users could not be checked against it: until it is repaired nobody can sign in to a site, and "
+            + "then a user with the id of a site superadmin is ignored";
+
+    /** For the ways into the site; {@code null} in the bare test form, which has no providers. */
+    private SsoSettingsStore providers;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void useProviders(SsoSettingsStore store) {
+        this.providers = store;
+    }
+
+    /** The accounts that answer to a rule though nothing is linked to them; none when the file is damaged. */
+    private static List<String> bound(byte[] links) {
+        try {
+            return links == null || links.length == 0 ? List.of()
+                    : Yaml.read(new ByteArrayInputStream(links), SsoLinkStore.Links.class).bound();
+        } catch (RuntimeException damaged) {
+            return List.of();
+        }
+    }
+
+    /**
+     * The links to providers a restore takes. All of the archive's for the platform. For the site's own administrator, who
+     * may have written the archive, the site's own links that are in it too: nothing in a file they can edit then lets in
+     * somebody the site did not, or exempts an account made by a provider's rule from the rule.
+     */
+    private static byte[] linksTaken(RestoreOptions options, byte[] own, byte[] archived) {
+        if (!options.bySite()) {
+            return archived;
+        }
+        List<SsoLinkStore.Link> offered = links(archived);
+        List<SsoLinkStore.Link> taken = links(own).stream().filter(link -> has(offered, link)).toList();
+        List<String> bound = bound(own); // who answers to a rule is the site's word, too
+        if (taken.isEmpty() && bound.isEmpty()) {
+            return null;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Yaml.write(out, new SsoLinkStore.Links(taken, bound));
+        return out.toByteArray();
+    }
+
+    /** Whether {@code links} has the same person linked to the same account, made the same way. */
+    private static boolean has(List<SsoLinkStore.Link> links, SsoLinkStore.Link wanted) {
+        return links.stream().anyMatch(link -> link.issuer().equals(wanted.issuer())
+                && link.subject().equals(wanted.subject()) && link.realm() == wanted.realm()
+                && link.principalId().equals(wanted.principalId()) && link.created() == wanted.created());
+    }
+
+    private void warnAboutLinks(RestoreOptions options, String siteId, byte[] own, byte[] archived, byte[] taken,
+                                byte[] archivedUsers, Set<String> suspended, List<String> warnings) {
+        List<SsoLinkStore.Link> had = links(own);
+        List<SsoLinkStore.Link> coming = links(taken);
+        List<User> users;
+        try {
+            users = parseUsers(archivedUsers);
+        } catch (IOException unreadable) { // the report says so elsewhere
+            users = List.of();
+        }
+        Set<String> accounts = users.stream().map(User::principalId).collect(java.util.stream.Collectors.toSet());
+        boolean damaged = archived != null && !linksParse(archived);
+        boolean more = links(archived).stream().anyMatch(link -> accounts.contains(link.principalId()) && !has(had, link));
+        if (options.bySite() && (damaged || more)) {
+            warnings.add(LINKS_LEFT_OUT);
+        } else if (more) {
+            warnings.add(LINKS_BROUGHT);
+        } else if (damaged) {
+            warnings.add(LINKS_DAMAGED);
+        }
+        SsoSettings now = providers == null ? SsoSettings.NONE : providers.current();
+        List<SsoLinkStore.Link> lost = had.stream().filter(link -> accounts.contains(link.principalId())
+                && coming.stream().noneMatch(other -> other.principalId().equals(link.principalId()))).toList();
+        if (!lost.isEmpty()) {
+            warnings.add(LINKS_LOST);
+            Set<String> withPassword = users.stream().filter(user -> !user.passwordHash().isBlank())
+                    .map(User::principalId).collect(java.util.stream.Collectors.toSet());
+            if (!now.requiredOn(siteId) && lost.stream().anyMatch(link -> withPassword.contains(link.principalId())
+                    && now.signInOn(siteId).stream().anyMatch(provider -> provider.issuer().equals(link.issuer())))) {
+                warnings.add(LINK_AGAIN);
+            }
+        }
+        Set<String> notNew = new HashSet<>(suspended);
+        if (own == null || linksParse(own)) { // of a damaged file nobody can say whom it let in
+            notNew.addAll(withoutAWayIn(siteId, now, siteUsers(siteId), had));
+        }
+        if (!notNew.containsAll(withoutAWayIn(siteId, now, users, coming))) {
+            warnings.add(NO_WAY_IN);
+        }
+    }
+
+    /** The site's users as they are now; none when they cannot be read. */
+    private List<User> siteUsers(String siteId) {
+        try {
+            return readUsers(layout.siteDir(siteId).resolve(USERS_FILE));
+        } catch (IOException unreadable) {
+            return List.of();
+        }
+    }
+
+    /** The accounts that a {@code users.yml} says may not sign in: they are in nobody's way, linked or not. */
+    private static Set<String> suspended(byte[] usersYaml) {
+        try {
+            return parseUsers(usersYaml).stream().filter(user -> !user.enabled()).map(User::principalId)
+                    .collect(java.util.stream.Collectors.toSet());
+        } catch (IOException unreadable) {
+            return Set.of();
+        }
+    }
+
+    /** A new site is set up for no provider yet, whatever an earlier one with its id was. */
+    private static void warnAboutNewSitesLinks(byte[] archived, byte[] archivedUsers, Set<String> suspended,
+                                               List<String> warnings) {
+        if (archived != null && !linksParse(archived)) {
+            warnings.add(LINKS_DAMAGED);
+        }
+        try {
+            if (!suspended.containsAll(withoutAWayIn("", SsoSettings.NONE, parseUsers(archivedUsers), List.of()))) {
+                warnings.add(NO_WAY_IN);
+            }
+        } catch (IOException unreadable) {
+            // The report says elsewhere that the accounts could not be read.
+        }
+    }
+
+    /**
+     * The accounts nobody can enter, enabled or not. Accounts a provider's rule made have no password: where the provider is
+     * not set up they look like any other in the list.
+     */
+    private static Set<String> withoutAWayIn(String siteId, SsoSettings providers, List<User> users,
+                                             List<SsoLinkStore.Link> links) {
+        List<SsoSettings.Provider> offered = providers.signInOn(siteId);
+        boolean passwords = !providers.requiredOn(siteId);
+        Set<String> linked = links.stream().filter(link -> offered.stream().anyMatch(provider ->
+                        provider.issuer().equals(link.issuer()) && (!link.created()
+                                || provider.use(siteId).map(SsoSettings.Use::create).isPresent())))
+                .map(SsoLinkStore.Link::principalId).collect(java.util.stream.Collectors.toSet());
+        return users.stream().filter(user -> !(passwords && !user.passwordHash().isBlank())).map(User::principalId)
+                .filter(id -> !linked.contains(id)).collect(java.util.stream.Collectors.toSet());
+    }
+
+    private static boolean linksParse(byte[] yaml) {
+        try {
+            return Yaml.read(new ByteArrayInputStream(yaml), SsoLinkStore.Links.class) != null;
+        } catch (RuntimeException damaged) {
+            return false;
+        }
+    }
+
+    private static List<SsoLinkStore.Link> links(byte[] yaml) {
+        return yaml == null || !linksParse(yaml) ? List.of()
+                : Yaml.read(new ByteArrayInputStream(yaml), SsoLinkStore.Links.class).links();
+    }
+
+    /** Puts {@code after} in {@code file}, which holds {@code before}; {@code null} is no file. */
+    private static void replace(Path file, byte[] before, byte[] after) throws IOException {
+        if (after == null) {
+            Files.deleteIfExists(file);
+        } else if (after != before) {
+            Files.write(file, after);
+        }
+    }
+
+    private void leaveOutSuperadmins(Path staging, List<String> warnings) throws IOException {
+        Path file = staging.resolve(USERS_FILE);
+        byte[] before = bytesOf(file);
+        replace(file, before, withoutSuperadmins(before, warnings));
+    }
+
+    /**
+     * A {@code users.yml} without the records that have the id of one of this server's site superadmins: the site would not
+     * see them ({@link mx.quest.runway.security.SiteUserStore}), and a report must not list an account that is not there.
+     * The same bytes when there are none, or when they cannot be read.
+     */
+    private byte[] withoutSuperadmins(byte[] usersYaml, List<String> warnings) {
+        List<User> users;
+        try {
+            users = parseUsers(usersYaml);
+        } catch (IOException unreadable) {
+            return usersYaml;
+        }
+        if (users.isEmpty()) {
+            return usersYaml;
+        }
+        Set<String> superadmins = superadminIds(warnings);
+        List<User> kept = users.stream().filter(user -> !superadmins.contains(user.principalId())).toList();
+        if (kept.size() == users.size()) {
+            return usersYaml;
+        }
+        warnings.add(SUPERADMINS_LEFT_OUT);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Yaml.write(out, new UserFile(kept));
+        return out.toByteArray();
+    }
+
+    /**
+     * The ids of this server's site superadmins. None, and a warning, when their file cannot be read: a restore may be what
+     * repairs a site, and records with such an id do no harm meanwhile, because every read of the site's users fails until
+     * the file is repaired and leaves them out afterwards.
+     */
+    private Set<String> superadminIds(List<String> warnings) {
+        try {
+            return readUsers(TenantMasterStore.file(layout)).stream().map(User::principalId)
+                    .collect(java.util.stream.Collectors.toSet());
+        } catch (IOException unreadable) {
+            if (!warnings.contains(SUPERADMINS_UNCHECKED)) {
+                warnings.add(SUPERADMINS_UNCHECKED);
+            }
+            return Set.of();
+        }
+    }
+
     private static void warnIfStrictPolicyChanges(byte[] own, byte[] archived, List<String> warnings) {
         boolean before = SiteCspService.asksForStrict(own);
         if (before != SiteCspService.asksForStrict(archived)) {
@@ -1059,9 +1463,11 @@ public class BackupService {
     }
 
     /** The accounts in {@code file} for a report; an unreadable file is a warning, never a failed restore. */
-    private static List<RestoreReport.Account> reportedAccounts(Path file, List<String> warnings) {
+    private List<RestoreReport.Account> reportedAccounts(Path file, List<String> warnings) {
         try {
-            return accounts(readUsers(file), warnings);
+            List<User> users = readUsers(file);
+            Set<String> superadmins = users.isEmpty() ? Set.of() : superadminIds(warnings);
+            return accounts(users.stream().filter(user -> !superadmins.contains(user.principalId())).toList(), warnings);
         } catch (IOException | RuntimeException unreadable) {
             warnings.add("the site's users.yml could not be read, so its accounts are not listed");
             return List.of();
@@ -1070,12 +1476,13 @@ public class BackupService {
 
     /**
      * Accounts as a report shows them: username, tier and whether enabled; never a hash or an address. One whose name
-     * reads as an API token's is a warning: a restore brings a site's accounts back as they were, but no new account may
-     * have such a name.
+     * reads as an API token's or the server's is a warning: a restore brings a site's accounts back as they were, but no new
+     * account may have such a name.
      */
     private static List<RestoreReport.Account> accounts(List<User> users, List<String> warnings) {
         users.stream().map(User::username).filter(User::reservedUsername).forEach(name -> warnings.add("the account '"
-                + LogSafe.value(name, 80) + "' has a name reserved for API tokens: in the audit log it reads as one"));
+                + LogSafe.value(name, 80) + "' has a reserved name: in the audit log it reads as an API token or as the "
+                + "server itself"));
         return users.stream().map(u -> new RestoreReport.Account(u.username(), tier(u), u.enabled())).toList();
     }
 
@@ -1233,13 +1640,20 @@ public class BackupService {
             List<String> warnings = new ArrayList<>();
             // A new site starts its own logs.
             Staged staged = stageAndSwap(newId, in, false, warnings,
-                    (manifest, staging) -> applyUsers(users, staging, null), (source, staging) -> {
+                    (manifest, staging) -> { }, (source, staging) -> {
                         // The archive's record carries the SOURCE identity: the new one is written before the swap.
                         // Another site may have taken the id or a host while the upload was staged.
                         if (sites.exists(newId)) {
                             throw new IllegalStateException("a site with id '" + newId + "' already exists");
                         }
                         SiteHosts.requireUnclaimed(sites, newId, hosts);
+                        Set<String> suspended = suspended(bytesOf(staging.resolve(USERS_FILE)));
+                        applyUsers(users, staging, null);
+                        leaveOutSuperadmins(staging, warnings);
+                        SignInFiles signIn = SignInFiles.in(staging);
+                        warnAboutNewSitesLinks(signIn.links(), bytesOf(staging.resolve(USERS_FILE)), suspended,
+                                warnings);
+                        warnIfCodesUnreadable(signIn.twoFactor(), warnings);
                         String siteName = (name == null || name.isBlank()) ? source.name() : name.strip();
                         // The editorial level travels: a site that required review keeps requiring it in its copy. So
                         // does the search-engines setting: a copy of a hidden site starts hidden, and so does any copy
@@ -2251,6 +2665,8 @@ public class BackupService {
     /** Tenant files that never travel in a transfer archive, and why each one is dangerous to hand over. */
     private static boolean isWithheldFromTransfer(String rel) {
         return rel.equals("users.yml")            // sub-user records — including their password hashes
+                || rel.equals(TwoFactorStore.FILE) // their second factors
+                || rel.equals(SsoLinkStore.FILE)  // who they are at a sign-in provider
                 || rel.equals("permissions.yml")  // grants naming users the recipient will not have anyway
                 || rel.equals("bandwidth.csv")    // traffic history: the recipient's business, not theirs
                 || YamlStore.isSetAside(rel);     // a malformed settings file: its secrets cannot be told and blanked

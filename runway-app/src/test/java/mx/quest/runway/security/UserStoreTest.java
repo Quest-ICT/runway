@@ -150,7 +150,7 @@ class UserStoreTest {
     void onlyCreatesSaveAWholeUser() throws IOException {
         java.util.Set<String> creators = java.util.Set.of("UserStore.java", "AppUserStore.java", "SiteUserStore.java",
                 "TenantMasterStore.java", "TenantProvisioning.java", "WizardService.java", "AppUserOperations.java",
-                "SiteUserOperations.java");
+                "SiteUserOperations.java", "SsoAccounts.java");
         java.util.regex.Pattern save = java.util.regex.Pattern.compile("(?i)(users|masters)(\\.|::)save\\b");
         try (java.util.stream.Stream<Path> sources = Files.walk(Path.of("src/main/java"))) {
             for (Path source : sources.filter(path -> path.toString().endsWith(".java")).toList()) {
@@ -158,7 +158,9 @@ class UserStoreTest {
                 long saves = save.matcher(text).results().count();
                 String name = source.getFileName().toString();
                 assertTrue(saves == 0 || creators.contains(name), name + " saves a whole user record");
-                assertTrue(saves <= 1, name + " saves whole user records in more than its one create");
+                // A provider's rule makes a platform user or a site's: one create in each store.
+                assertTrue(saves <= (name.equals("SsoAccounts.java") ? 2 : 1),
+                        name + " saves whole user records in more than its one create");
             }
         }
     }

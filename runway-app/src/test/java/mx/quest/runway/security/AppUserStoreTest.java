@@ -138,4 +138,27 @@ class AppUserStoreTest {
         AppUserStore store = store(tmp, PIN);
         assertThrows(IllegalStateException.class, store::validate);
     }
+
+    /** Two names sign-in tells apart, though their lower-case forms are equal: a file that has both must still start. */
+    @Test
+    void namesThatOnlyLookAlikeDoNotStopTheStart(@TempDir Path tmp) throws Exception {
+        AppUserStore store = store(tmp, PIN);
+        store.save(master());
+        User dotted = named("a-1", "\u0130brahim@firma.example");
+        User plain = named("a-2", "i\u0307brahim@firma.example");
+        store.save(dotted);
+        assertThrows(UsernameTakenException.class, () -> store.save(plain), "a new one is refused");
+        new YamlStore().write(tmp.resolve("app-users.yml"), new UserFile(List.of(master(), dotted, plain)));
+        AppUserStore restarted = store(tmp, PIN);
+        restarted.validate();
+        assertEquals("a-2", restarted.findByUsername(plain.username()).orElseThrow().principalId());
+
+        new YamlStore().write(tmp.resolve("app-users.yml"), new UserFile(List.of(master(), named("a-3", "ROOT"))));
+        assertThrows(IllegalStateException.class, () -> store(tmp, PIN).validate(), "the same name twice still does");
+    }
+
+    private static User named(String id, String username) {
+        return new User(id, username, "$argon2id$h", username, "", true, false, Realm.APPLICATION,
+                Set.of(Roles.SYSTEM_OPERATOR), List.of());
+    }
 }

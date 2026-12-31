@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import java.time.Duration;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import java.util.Objects;
@@ -47,6 +48,9 @@ final class AccountSupport {
 
     /** Wrong current passwords in a row, in one session, before its sign-in is dropped (the login default). */
     static final int MAX_WRONG_PASSWORDS = 5;
+
+    /** For how long a sign-in through a provider stands in for the password of an account that has none. */
+    static final Duration SIGNED_IN_JUST_NOW = Duration.ofMinutes(15);
 
     /** The counter key prefix, followed by the session id, the realm and the principal id. */
     static final String WRONG_PASSWORDS_KEY = "runway.account.wrong-passwords|";
@@ -102,6 +106,9 @@ final class AccountSupport {
     static String changePassword(User self, String current, String newPassword, String confirm, Checks checks,
                                  Function<UnaryOperator<User>, Optional<User>> update, RedirectAttributes redirect,
                                  HttpServletRequest request) {
+        if (self.passwordHash().isEmpty()) {
+            return byAdministrator(checks, redirect);
+        }
         String refused = verifyCurrent(self, current, "op.account.error.currentNeeded",
                 "Enter your current password.", checks, redirect, request);
         if (refused != null) {
@@ -133,7 +140,8 @@ final class AccountSupport {
      * ({@link ConsoleUserService#withProfile}: a blank name falls back to the username, a non-blank email must be an
      * address). Changing the <b>recovery email</b> also needs the current password (limited, see the class
      * comment): it is where a password-reset link goes, so a borrowed or stolen session must not be able to point
-     * it elsewhere. The name alone needs none. Every failure is a flash error; nothing is saved then.
+     * it elsewhere; an account without a password cannot change it here. The name alone needs none. Every failure is a
+     * flash error; nothing is saved then.
      *
      * <p>After the save the requesting session is rebound to the new record, so the name in the top bar updates.
      *
@@ -151,6 +159,9 @@ final class AccountSupport {
             return back(checks);
         }
         boolean emailChanges = !self.recoveryEmail().equals(wanted.recoveryEmail());
+        if (emailChanges && self.passwordHash().isEmpty()) {
+            return byAdministrator(checks, redirect);
+        }
         if (emailChanges) {
             String refused = verifyCurrent(self, current, "op.account.profile.needsPassword",
                     "Enter your current password to change your recovery email.", checks, redirect, request);
@@ -189,6 +200,20 @@ final class AccountSupport {
         return applied.get() ? stored : Optional.empty();
     }
 
+    /**
+     * The current-password check, limited as for {@link #changePassword}, for a change of how the person signs in.
+     *
+     * @return {@code null} when {@code current} is right; otherwise the view to answer with
+     */
+    static String passwordRefused(RunwayUserDetails person, User self, String current, Checks checks,
+                                  RedirectAttributes redirect, HttpServletRequest request) {
+        if (self.passwordHash().isEmpty() && person.throughProviderWithin(SIGNED_IN_JUST_NOW)) {
+            return null; // an account without a password: having come from the provider just now is as good
+        }
+        return verifyCurrent(self, current, "op.account.error.currentNeeded", "Enter your current password.", checks,
+                redirect, request);
+    }
+
     /** {@code update} with {@code change}, running {@code record} once it changed the stored record. */
     static Optional<User> journaled(Function<UnaryOperator<User>, Optional<User>> update, UnaryOperator<User> change,
                                     Runnable record) {
@@ -202,6 +227,13 @@ final class AccountSupport {
             record.run();
         }
         return stored;
+    }
+
+    /** An account without a password has nothing to give before a change that needs the current one. */
+    private static String byAdministrator(Checks checks, RedirectAttributes redirect) {
+        redirect.addFlashAttribute("error", message(checks, "op.account.error.byAdmin",
+                "Your account has no password, so an administrator changes this for you."));
+        return back(checks);
     }
 
     private static String changedMeanwhile(Checks checks, RedirectAttributes redirect) {
@@ -218,6 +250,12 @@ final class AccountSupport {
      */
     private static String verifyCurrent(User self, String current, String blankKey, String blankFallback,
                                         Checks checks, RedirectAttributes redirect, HttpServletRequest request) {
+        if (self.passwordHash().isEmpty()) {
+            redirect.addFlashAttribute("error", message(checks, "op.account.error.noPassword",
+                    "Your account has no password. Sign out, sign in again through your provider, and do this within "
+                            + "15 minutes."));
+            return back(checks);
+        }
         if (current == null || current.isEmpty()) {
             redirect.addFlashAttribute("error", message(checks, blankKey, blankFallback));
             return back(checks);

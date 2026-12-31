@@ -37,7 +37,8 @@ class ApiCallConventionsTest {
             "/sites/{siteId}/users/{id}/suspend", "/sites/{siteId}/users/{id}/resume",
             "/app/site-superadmins/{id}/enable", "/app/site-superadmins/{id}/disable",
             "/app/site-templates/{id}/reset", "/app/kernel-settings/{key}/adopt",
-            "/sites/{siteId}/pages/{slug}/preview", "/sites/{siteId}/fragments/{name}/reload");
+            "/sites/{siteId}/pages/{slug}/preview", "/sites/{siteId}/fragments/{name}/reload",
+            "/app/sso/{id}/check");
 
     private static final Set<String> CHANGES_WITHOUT_A_DRY_RUN = Set.of(
             "POST /app/uploads", "PUT /app/uploads/{uploadId}", "POST /app/uploads/{uploadId}/complete",
@@ -48,7 +49,7 @@ class ApiCallConventionsTest {
             "POST /sites/{siteId}/pages/{slug}/submit", "POST /sites/{siteId}/pages/{slug}/withdraw",
             "POST /sites/{siteId}/pages/{slug}/reseed", "POST /sites/{siteId}/pages/{slug}/preview",
             "POST /sites/{siteId}/review/{slug}/return", "POST /sites/{siteId}/files/folders",
-            "POST /sites/{siteId}/fragments/{name}/reload");
+            "POST /sites/{siteId}/fragments/{name}/reload", "POST /app/sso/{id}/check");
 
     /** The calls of 1.4 and 1.5 with a record for a body, which keep accepting what they accepted. Nothing is added here. */
     private static final Set<String> LENIENT_BODIES = Set.of(

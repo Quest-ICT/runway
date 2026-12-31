@@ -208,9 +208,13 @@ public class ApiBackupsController {
     public record RestoreBody(
             @Schema(description = "A stored backup's name, from the list.") String backup,
             @Schema(description = "A completed upload of kind `backup`; deleted once the job ends.") String uploadId,
-            @Schema(description = "Required. What becomes of the site's people, roles and permissions: `replace` "
-                    + "(the archive's, as they were), `keep` (the site's own stay) or `disable` (the archive's, each "
-                    + "disabled until enabled).", requiredMode = Schema.RequiredMode.REQUIRED) String users,
+            @Schema(description = "Required. What becomes of the site's people, roles and permissions, and with them "
+                    + "of how they sign in (their two-factor sign-in, their links to sign-in providers, and whether "
+                    + "the site requires two-factor sign-in): `replace` (the archive's, as they were), `keep` (the "
+                    + "site's own stay) or `disable` (the archive's, each account disabled until enabled). Of the "
+                    + "archive's links to sign-in providers, a site token's restore takes only those the site has "
+                    + "now too; a platform token's takes all.",
+                    requiredMode = Schema.RequiredMode.REQUIRED) String users,
             @Schema(description = "Required of a platform token; ignored for a site token, whose restore always "
                     + "keeps the site's hosts, base URL, suspension and maintenance. `keep` (the site's hosts and base "
                     + "URL stay) or `archive` (the archive's, less hosts another site answers on now).")
@@ -237,7 +241,12 @@ public class ApiBackupsController {
             + "With `dryRun=true` the archive is read "
             + "once, nothing is changed, and the report answers at once. The site always keeps its logs and its log "
             + "settings, and one with script hosts its console address; the report's `warnings` say where the archive's "
-            + "differ, when the site is left with no accounts, and when its strict policy goes on or off. Platform: `RESTORE_SITES`, and "
+            + "differ, when the site is left with no accounts, and when its strict policy goes on or off. When the archive's "
+            + "accounts are taken they also say what that changes in signing in: a second factor lost, back to an "
+            + "earlier setup, stored with another server's key or unreadable; two-factor sign-in no longer required; "
+            + "links to sign-in providers lost, left out, brought back or unreadable; an enabled account that nobody can "
+            + "enter any more; a user left out for having a site superadmin's id, or that could not be checked for it. "
+            + "Read them in a dry run before a `replace`. Platform: `RESTORE_SITES`, and "
             + "`MANAGE_TENANCIES` too when `routing` is `archive` and the archive's base URL or, without one, first "
             + "host moves where the site's links point (for the default site, when it changes any host). Site: "
             + "`RESTORE_SITE`. Written to the log as `site.restored` with the choices.")
@@ -318,8 +327,9 @@ public class ApiBackupsController {
             @ArraySchema(schema = @Schema(description = "A host it answers on; a host belongs to one site only."))
             List<String> hosts,
             @Schema(description = "A completed upload of kind `backup`; deleted once the job ends.") String uploadId,
-            @Schema(description = "Required. `replace` (the archive's accounts, as they were), `disable` (each "
-                    + "disabled until enabled) or `none` (no accounts; its superadmins still reach it).",
+            @Schema(description = "Required. `replace` (the archive's accounts, as they were, with their two-factor "
+                    + "sign-in and their links to sign-in providers), `disable` (the same, each account disabled "
+                    + "until enabled) or `none` (no accounts; its superadmins still reach it).",
                     requiredMode = Schema.RequiredMode.REQUIRED) String users,
             @Schema(description = "`from-backup` (the default: the new site is visible or hidden as the archive "
                     + "records it) or `hidden` (the new site starts hidden from search engines whatever the archive "
@@ -331,7 +341,9 @@ public class ApiBackupsController {
     @Operation(summary = "Create a site from a backup", description = "Creates a new, independent site from an "
             + "uploaded archive of any site (a copy or a migration), as a job on the new site's lane. The archive's "
             + "routing is not used: the site answers on `hosts`, and takes the archive's base URL only when the token also "
-            + "holds `MANAGE_TENANCIES` (the report's `warnings` say so when it was left out). With `dryRun=true` nothing is created and the report "
+            + "holds `MANAGE_TENANCIES` (the report's `warnings` say so when it was left out). They also say when an enabled account has no way "
+            + "in: a new site uses no sign-in provider until the platform sets one up for it, and an account that a "
+            + "provider's rule made has no password. With `dryRun=true` nothing is created and the report "
             + "answers at once. Needs `CREATE_SITES`, and `SET_CREDENTIALS` unless `users` is `none` (the archive's "
             + "accounts arrive with its password hashes). Written to the activity log as `site.created-from-backup`.")
     @ApiResponse(responseCode = "202", description = "Queued; poll the job. Its report is a restore report.",

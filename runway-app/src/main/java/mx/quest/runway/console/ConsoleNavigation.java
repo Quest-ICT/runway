@@ -85,6 +85,7 @@ public class ConsoleNavigation {
             Entry.gated("settings", "settings", "/__app/settings", Gate.PLATFORM_ADMIN),
             Entry.gated("server-settings", "settings", "/__app/config/server", Gate.PLATFORM_ADMIN),
             Entry.gated("embed-hosts", "settings", "/__app/embed-hosts", Gate.PLATFORM_ADMIN),
+            Entry.gated("sso", "settings", "/__app/sso", Gate.PLATFORM_ADMIN),
             Entry.gated("api-tokens", "settings", "/__app/api-tokens", Gate.PLATFORM_ADMIN),
             Entry.open("about", "settings", "/__app/about"));
 

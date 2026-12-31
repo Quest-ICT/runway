@@ -2,7 +2,11 @@ package mx.quest.runway.console;
 
 import jakarta.servlet.http.HttpServletRequest;
 import mx.quest.runway.mail.PlatformMailer;
+import java.util.Optional;
 import mx.quest.runway.recovery.RecoveryLinks;
+import mx.quest.runway.security.SignInPrompt;
+import mx.quest.runway.security.SsoSignIns;
+import mx.quest.runway.sso.SsoSettings;
 import org.springframework.stereotype.Controller;
 import org.springframework.ui.Model;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,15 +27,25 @@ public class AppLoginController {
 
     private final PlatformMailer mailer;
     private final RecoveryLinks links;
+    private final SsoSignIns sso;
 
-    public AppLoginController(PlatformMailer mailer, RecoveryLinks links) {
+    public AppLoginController(PlatformMailer mailer, RecoveryLinks links, SsoSignIns sso) {
+        this.sso = sso;
         this.mailer = mailer;
         this.links = links;
     }
 
     @GetMapping("/app/login")
     public String login(Model model, HttpServletRequest request) {
+        Optional<SignInPrompt> prompt = SignInPrompt.of(request);
+        if (prompt.isPresent()) {
+            model.addAttribute("prompt", prompt.get());
+            model.addAttribute("loginPath", "/app/login");
+            model.addAttribute("consoleName", "Runway");
+            return SignInPrompt.VIEW;
+        }
         model.addAttribute("recoveryEnabled", mailer.isConfigured() && links.appBase(request).isPresent());
+        sso.show(model, SsoSettings.PLATFORM, request);
         return "operator/login-app";
     }
 }

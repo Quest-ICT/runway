@@ -87,7 +87,7 @@ public class ApiAppUsersController {
     @Schema(name = "AppUserCreateBody", description = "A new platform user.")
     public record CreateBody(
             @Schema(description = "The login name; free among the platform's users, ignoring case. It cannot start with "
-                    + "`api:`, which is how the audit log writes tokens.")
+                    + "`api:`, nor be `system` or `cli`: the audit log writes tokens and the server itself that way.")
             String username,
             @Schema(description = "The first password, chosen by the caller; stored only as a hash and never "
                     + "returned.", accessMode = Schema.AccessMode.WRITE_ONLY) String password,
@@ -239,6 +239,50 @@ public class ApiAppUsersController {
         Mode mode = Mode.of(dryRun);
         return once(caller, request, key, new ApiSitesController.Echo(body, mode),
                 () -> ResponseEntity.ok(operations.resetPassword(caller, id, body.password(), mode)));
+    }
+
+    @DeleteMapping(BASE + "/{id}/two-factor")
+    @Operation(summary = "Remove a platform user's two-factor sign-in", description = "For someone who lost their phone and their "
+            + "recovery codes. Their password alone is enough afterwards, or they set it up again where it is required. "
+            + "Their open sessions end on their next request, and they are told by mail when mail works. Never the pinned superadmin's, which no token reaches. Needs `MANAGE_APP_USERS` and `SET_CREDENTIALS`, and the user within reach. "
+            + "Written to the platform activity log as `appuser.two-factor-removed`.")
+    @ApiResponse(responseCode = "200", description = "Removed; the account.")
+    @ApiResponse(responseCode = "403", description = "`user.own-two-factor` (the token's issuer), "
+            + "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "There is no such account.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`user.no-two-factor`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.two-factor-unreadable`: the stored two-factor data could "
+            + "not be read or written; nothing was changed, and the server's log says why.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    public AppUserView removeTwoFactor(@Parameter(description = ID) @PathVariable String id,
+                                       @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
+                                       Authentication authentication) {
+        return operations.removeTwoFactor(caller(authentication), id, Mode.of(dryRun));
+    }
+
+    @DeleteMapping(BASE + "/{id}/provider-links")
+    @Operation(summary = "Remove a platform user's links to sign-in providers", description = "They can no longer sign in through a provider until they link "
+            + "their account again; an account without a password cannot sign in at all until it gets one. The sessions "
+            + "made through a provider end on their next request. Never the token's issuer's own. Needs `MANAGE_APP_USERS` and `SET_CREDENTIALS`, and the user within reach. "
+            + "Written to the platform activity log as `appuser.provider-links-removed`.")
+    @ApiResponse(responseCode = "200", description = "Removed; the account.")
+    @ApiResponse(responseCode = "403", description = "`user.own-provider-links` (the token's issuer), "
+            + "`user.beyond-authority`, or a missing permission.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "There is no such account.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "409", description = "`user.no-provider-link`.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "503", description = "`user.provider-links-unreadable`: the stored links could "
+            + "not be read or written; nothing was changed, and the server's log says why.",
+            content = @Content(mediaType = PROBLEM, schema = @Schema(implementation = ApiProblem.class)))
+    public AppUserView removeProviderLinks(@Parameter(description = ID) @PathVariable String id,
+                                       @Parameter(description = DRY_RUN) @RequestParam(required = false) Boolean dryRun,
+                                       Authentication authentication) {
+        return operations.removeProviderLinks(caller(authentication), id, Mode.of(dryRun));
     }
 
     @DeleteMapping(BASE + "/{id}")

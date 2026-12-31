@@ -12,8 +12,8 @@
     <attr sel="#ac-name" th:attr="value=${self.displayName()}"/>
     <attr sel="#ac-name-hint" th:text="#{op.account.displayName.hint}"/>
     <attr sel="#ac-l-email" th:text="#{op.account.recoveryEmail}"/>
-    <attr sel="#ac-email" th:attr="value=${self.recoveryEmail()}"/>
-    <attr sel="#ac-email-hint" th:text="#{op.account.recoveryEmail.hint}"/>
+    <attr sel="#ac-email" th:attr="value=${self.recoveryEmail()}" th:readonly="${!sso.hasPassword}"/>
+    <attr sel="#ac-email-hint" th:text="${sso.hasPassword} ? #{op.account.recoveryEmail.hint} : #{op.account.recoveryEmail.byAdmin}"/>
     <attr sel="#ac-l-profile-current" th:text="#{op.account.current}"/>
     <attr sel="#ac-profile-current-hint" th:text="#{op.account.profileCurrent.hint}"/>
     <attr sel="#ac-profile-save" th:text="#{op.account.saveProfile}"/>
@@ -25,4 +25,74 @@
     <attr sel="#ac-form" th:attr="action=${accountAction}"/>
     <attr sel="#ac-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <!-- Two-factor sign-in (TwoFactorAccount.Card) -->
+    <attr sel="#ac-2f-title" th:text="#{op.twoFactor.title}"/>
+    <attr sel="#ac-2f-new" th:if="${!twoFactor.newCodes.isEmpty()}"/>
+    <attr sel="#ac-2f-new-title" th:text="#{op.twoFactor.codes.title}"/>
+    <attr sel="#ac-2f-new-text" th:text="#{op.twoFactor.codes.text}"/>
+    <attr sel="#ac-2f-new-list/li" th:each="c : ${twoFactor.newCodes}"/>
+    <attr sel="#ac-2f-new-list/li/code" th:text="${c}"/>
+    <attr sel="#ac-2f-new-copy" th:text="#{op.twoFactor.codes.copy}"
+          th:attr="data-copy=${#strings.listJoin(twoFactor.newCodes, '&#10;')},data-copied=#{op.twoFactor.codes.copied}"/>
+    <attr sel="#ac-2f-unreadable" th:if="${twoFactor.unreadable}" th:text="#{op.twoFactor.unreadable}"/>
+    <attr sel="#ac-2f-off" th:if="${!twoFactor.on and !twoFactor.unreadable and twoFactor.setup == null}"/>
+    <attr sel="#ac-2f-off-text" th:text="#{op.twoFactor.off}"/>
+    <attr sel="#ac-2f-nokey" th:if="${!twoFactor.available}" th:text="#{op.twoFactor.noKey}"/>
+    <attr sel="#ac-2f-start-form" th:if="${twoFactor.available}" th:attr="action=${accountAction} + '/two-factor/start'"/>
+    <attr sel="#ac-2f-start" th:text="#{op.twoFactor.start}"/>
+    <attr sel="#ac-2f-setup" th:if="${twoFactor.setup != null}"/>
+    <attr sel="#ac-2f-scan" th:text="#{op.code.setup.scan}"/>
+    <!-- Drawn by the server from its own data (QrSvg): only numbers go into the markup. -->
+    <attr sel="#ac-2f-qr" th:utext="${twoFactor.setup.qrSvg}" th:attr="aria-label=#{op.code.setup.qr}"/>
+    <attr sel="#ac-2f-manual" th:text="#{op.code.setup.manual}"/>
+    <attr sel="#ac-2f-secret" th:text="${twoFactor.setup.secret}"/>
+    <attr sel="#ac-2f-on-form" th:attr="action=${accountAction} + '/two-factor/on'"/>
+    <attr sel="#ac-2f-on" th:text="${twoFactor.on} ? #{op.twoFactor.move.done} : #{op.twoFactor.start}"/>
+    <attr sel="#ac-2f-cancel-form" th:attr="action=${accountAction} + '/two-factor/cancel'"/>
+    <attr sel="#ac-2f-cancel" th:text="#{op.twoFactor.cancel}"/>
+    <attr sel="#ac-2f-active" th:if="${twoFactor.on and twoFactor.setup == null}"/>
+    <attr sel="#ac-2f-move-title" th:text="#{op.twoFactor.move.title}"/>
+    <attr sel="#ac-2f-move-text" th:text="#{op.twoFactor.move.text}"/>
+    <attr sel="#ac-2f-move-form" th:if="${twoFactor.available}" th:attr="action=${accountAction} + '/two-factor/move'"/>
+    <attr sel="#ac-2f-move" th:text="#{op.twoFactor.move}"/>
+    <attr sel="#ac-2f-badge" th:text="#{op.twoFactor.on}"/>
+    <attr sel="#ac-2f-since" th:text="#{op.twoFactor.since(${twoFactor.since})}"/>
+    <attr sel="#ac-2f-left" th:text="#{op.twoFactor.left(${twoFactor.recoveryLeft})}"/>
+    <attr sel="#ac-2f-forget-form" th:if="${twoFactor.browsers gt 0}" th:attr="action=${accountAction} + '/two-factor/forget-browsers'"/>
+    <attr sel="#ac-2f-browsers" th:text="#{op.twoFactor.browsers(${twoFactor.browsers})}"/>
+    <attr sel="#ac-2f-forget" th:text="#{op.twoFactor.forget}"/>
+    <attr sel="#ac-2f-codes-title" th:text="#{op.twoFactor.renew.title}"/>
+    <attr sel="#ac-2f-codes-text" th:text="#{op.twoFactor.renew.text}"/>
+    <attr sel="#ac-2f-codes-form" th:if="${twoFactor.available}" th:attr="action=${accountAction} + '/two-factor/recovery-codes'"/>
+    <attr sel="#ac-2f-codes" th:text="#{op.twoFactor.renew}"/>
+    <attr sel="#ac-2f-stop-title" th:text="#{op.twoFactor.stop}"/>
+    <attr sel="#ac-2f-stop-text" th:if="${!twoFactor.required}" th:text="#{op.twoFactor.stop.text}"/>
+    <attr sel="#ac-2f-required" th:if="${twoFactor.required}" th:text="#{op.twoFactor.isRequired}"/>
+    <attr sel="#ac-2f-off-form" th:if="${!twoFactor.required}" th:attr="action=${accountAction} + '/two-factor/off'"/>
+    <attr sel="#ac-2f-stop" th:text="#{op.twoFactor.stop}"/>
+    <attr sel=".ac-2f-l-current" th:text="#{op.account.current}"/>
+    <attr sel=".ac-2f-l-code" th:text="#{op.code.label}"/>
+    <attr sel=".ac-2f-code-hint" th:text="#{op.twoFactor.codeHint}"/>
+    <attr sel=".ac-2f-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <!-- Sign-in providers (SsoAccount.Card). An account made by a provider's rule has no password to ask for. -->
+    <attr sel=".ac-has-pass" th:if="${sso.hasPassword}"/>
+    <attr sel="#sso" th:if="${sso.shown() or ssoProblem != null}"/>
+    <attr sel="#ac-sso-title" th:text="#{op.sso.account.title}"/>
+    <attr sel="#ac-sso-linked" th:if="${ssoLinked}" th:text="#{op.sso.linked}"/>
+    <attr sel="#ac-sso-problem" th:if="${ssoProblem != null}" th:text="#{${ssoProblem}}"/>
+    <attr sel="#ac-sso-text" th:text="#{op.sso.account.text}"/>
+    <attr sel="#ac-sso-link" th:each="l : ${sso.links}" th:id="${null}" th:attr="action=${accountAction} + '/sso/unlink'"/>
+    <attr sel="#ac-sso-link//.ac-sso-link-id" th:attr="value=${l.id()}"/>
+    <attr sel="#ac-sso-link//.ac-sso-link-name" th:text="${l.as().isEmpty() ? l.provider() : l.provider() + ' (' + l.as() + ')'}"/>
+    <attr sel="#ac-sso-link//.ac-sso-link-since" th:text="#{op.sso.account.since(${l.since()})}"/>
+    <attr sel="#ac-sso-link//.ac-sso-unlink" th:text="#{op.sso.unlink}"
+          th:attr="data-confirm=${l.current()} ? #{op.sso.unlink.confirmEnds(${l.provider()})} : #{op.sso.unlink.confirm(${l.provider()})},aria-label=#{op.a11y.actionOn(#{op.sso.unlink},${l.provider()})}"/>
+    <attr sel="#ac-sso-ready" th:if="${sso.ready != null}" th:text="#{op.sso.account.go(${sso.ready.name()})}"
+          th:attr="href=@{${sso.loginPath}(sso=${sso.ready.id()},link=1)}"/>
+    <attr sel="#ac-sso-form" th:if="${sso.ready == null and !sso.offered.isEmpty()}" th:attr="action=${accountAction} + '/sso/link'"/>
+    <attr sel="#ac-sso-l-provider" th:text="#{op.sso.provider}"/>
+    <attr sel="#ac-sso-provider/option" th:each="p : ${sso.offered}" th:value="${p.id()}" th:text="${p.name()}"/>
+    <attr sel="#ac-sso-code-row" th:if="${twoFactor.on}"/>
+    <attr sel="#ac-sso-start" th:text="#{op.sso.link}"/>
 </thlogic>

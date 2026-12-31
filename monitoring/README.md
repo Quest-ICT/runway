@@ -106,12 +106,17 @@ spring_security_filterchains_LoginProtectionFilter_{before,after}_total
 spring_security_filterchains_PrometheusScrapeAuthFilter_{before,after}_total
 ```
 
+Those two are examples. Runway's other filters in these chains are `AccountStateFilter`, `PreAuthBodyLimitFilter`,
+`ApiTokenFilter`, `ApiBodyLimitFilter` and, since 1.8.0, `SsoFilter` and `SecondFactorFilter`. A release may add more, and
+Spring Security has its own.
+
 These are not names Runway chose, and they move when the class moves. **Renaming a security filter class
 renames these production metrics**, which reads to a disappearance detector as an outage. If you alert on
 series vanishing, exclude the `spring_security_filterchains_*` family, or accept that it will fire on an
 ordinary refactor.
 
-On the Runway side the names are pinned by a test (`SecurityFilterMetricNamesTest`) so a rename becomes a
+On the Runway side the names of `LoginProtectionFilter` and `PrometheusScrapeAuthFilter` are pinned by a test
+(`SecurityFilterMetricNamesTest`) so a rename becomes a
 deliberate decision rather than an accident — but the coupling is inherent to how Spring Security names these
 meters, so treat them as fragile identifiers regardless.
 

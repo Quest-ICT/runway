@@ -200,6 +200,10 @@ class TenantUserPermissionsTest {
                             "The username \"" + squat.trim() + "\" is already in use. Choose another one."));
         }
         assertFalse(exists("owner"), "no site user shadows the superadmin");
+        mvc.perform(post("/__admin/users/create").session(mgr).with(csrf()).param("username", "system")
+                        .param("password", "Shadow-Secret-123").param("tier", Roles.OPERATOR))
+                .andExpect(flash().attribute("error", "A username cannot start with api:, nor be system or cli: the audit "
+                        + "log writes API tokens and the server itself that way."));
         mvc.perform(post("/__admin/users/create").session(mgr).with(csrf()).param("username", "T1")
                         .param("password", "Shadow-Secret-123").param("tier", Roles.OPERATOR))
                 .andExpect(flash().attribute("error", "The username \"T1\" is already in use. Choose another one."));

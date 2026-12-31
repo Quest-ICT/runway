@@ -87,6 +87,9 @@ server:
       # runway.cluster.session-ttl, which feeds the Hazelcast sessions-map max-idle-seconds (Hazelcast, not the
       # container, then evicts idle sessions). Keep the two in step.
       timeout: 30m
+      cookie:
+        # No script may read the session's cookie: one on a site's public page could otherwise send it elsewhere.
+        http-only: true
   # Jetty's connection idle timeout, stated rather than left to Jetty's default (the same 30 s): it ends a read or a
   # write that cannot proceed for that long, which is what bounds a client reading a response slowly.
   # runway.http.min-request-data-rate ends a request body that keeps arriving too slowly to trip it. The request

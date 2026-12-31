@@ -40,14 +40,13 @@ import org.springframework.http.ResponseCookie;
  * lives in the cookie, not a server store), so it needs no cluster-replicated state; the trade-off is that an
  * outstanding cookie can only be invalidated by its own expiry or by rotating the master key.
  *
- * <p>Note (deliberate non-hardening): the cookie is sealed with {@link SecretCipher} under the same master key as
- * other stored secrets, with no crypto AAD/domain separation. This is not exploitable — a ciphertext from another
- * context (e.g. a stored SMTP password) would have to decrypt to exactly {@code REALM|siteId|<future-epoch>} to be
- * trusted, which it never will, and its contents are never attacker-chosen or readable — so the payload-format
- * re-check provides logical domain separation. AAD binding would add cryptographic domain separation but would
- * require widening the {@code SecretCipher} seam; the format check is sufficient here.
+ * <p>The cookie is sealed for this purpose alone ({@link SecretCipher#seal}): nothing else the platform's key encrypted, such as
+ * a secret somebody typed as a setting, is taken for one.
  */
 public final class TrustedDeviceService implements TrustedDeviceIssuer {
+
+    /** Sealed for this alone: no setting that somebody has encrypted can serve as a cookie. */
+    private static final String PURPOSE = "trusted device";
 
     /** The login-form field set when the user ticks "remember this device". Presence = opted in. */
     static final String REMEMBER_PARAM = "remember-device";
@@ -93,7 +92,7 @@ public final class TrustedDeviceService implements TrustedDeviceIssuer {
         long expiry = System.currentTimeMillis() + (long) rememberDays() * 86_400_000L;
         String sealed;
         try {
-            sealed = cipher.encrypt(scope.realm().name() + '|' + siteIdOf(scope) + '|' + expiry);
+            sealed = cipher.seal(PURPOSE, scope.realm().name() + '|' + siteIdOf(scope) + '|' + expiry);
         } catch (RuntimeException e) {
             return; // cipher fault — degrade to no cookie (CAPTCHA stays shown)
         }
@@ -116,14 +115,12 @@ public final class TrustedDeviceService implements TrustedDeviceIssuer {
             return false;
         }
         String raw = readCookie(request, cookieName(scope));
-        // Reject a value that is not our sealed ENC(...) form: SecretCipher.decrypt passes a non-tagged value
-        // through unchanged, so without this a client could forge a plaintext "APPLICATION||<future>" cookie.
-        if (raw == null || !cipher.isEncrypted(raw)) {
+        if (raw == null) {
             return false;
         }
         String payload;
         try {
-            payload = cipher.decrypt(raw); // GCM auth failure on any tamper ⇒ throws
+            payload = cipher.open(PURPOSE, raw).orElse(""); // empty when changed, or not written here
         } catch (RuntimeException e) {
             return false;
         }

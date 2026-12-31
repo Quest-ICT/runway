@@ -12,7 +12,7 @@ import mx.quest.runway.site.Site;
  * active, and from the platform its hosts, can leave a production site running on a development server's accounts and
  * routing until someone notices.
  *
- * @param users         what becomes of the site's people, roles and permissions
+ * @param users         what becomes of the site's people, roles and permissions, and of how they sign in
  * @param routing       whose hosts and base URL the restored site answers on
  * @param keepLiveState the restored site keeps its current suspended state and maintenance mode (a site-realm restore:
  *                      a site manager never lifts a platform suspension by restoring)
@@ -23,9 +23,18 @@ import mx.quest.runway.site.Site;
  *                      by throwing. Asked in a dry run too, and in a restore at the moment of the swap
  * @param fromSite      the other site the archive must be of, when its content is brought in on purpose ({@link
  *                      #fromOtherSite}); {@code null}: the archive must be of the site itself
+ * @param bySite        the site's own administrator asks, who may have written the archive: a link to a sign-in provider in
+ *                      it is taken only when the site has the same one now. Such a link lets somebody in even where the
+ *                      platform refuses passwords, and says whether the provider's rule must still admit them
  */
 public record RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines,
-                             BiConsumer<Site, Site> routingCheck, String fromSite) {
+                             BiConsumer<Site, Site> routingCheck, String fromSite, boolean bySite) {
+
+    /** Options of the platform's. */
+    public RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines,
+                          BiConsumer<Site, Site> routingCheck, String fromSite) {
+        this(users, routing, keepLiveState, searchEngines, routingCheck, fromSite, false);
+    }
 
     /** Options for an archive of the site itself: any other site's is refused. */
     public RestoreOptions(Users users, Routing routing, boolean keepLiveState, SearchEnginesChoice searchEngines,
@@ -121,7 +130,7 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
 
     /** A site manager's restore: routing, suspension and maintenance always stay as they are. */
     public static RestoreOptions site(Users users) {
-        return new RestoreOptions(users, Routing.KEEP, true);
+        return new RestoreOptions(users, Routing.KEEP, true, SearchEnginesChoice.FROM_BACKUP, null, null, true);
     }
 
     /**
@@ -138,11 +147,11 @@ public record RestoreOptions(Users users, Routing routing, boolean keepLiveState
 
     /** These options with the given search-engines choice ({@code null}: {@link SearchEnginesChoice#FROM_BACKUP}). */
     public RestoreOptions withSearchEngines(SearchEnginesChoice choice) {
-        return new RestoreOptions(users, routing, keepLiveState, choice, routingCheck, fromSite);
+        return new RestoreOptions(users, routing, keepLiveState, choice, routingCheck, fromSite, bySite);
     }
 
     /** These options with {@code check} deciding whether the archive's hosts and base URL may be taken. */
     public RestoreOptions withRoutingCheck(BiConsumer<Site, Site> check) {
-        return new RestoreOptions(users, routing, keepLiveState, searchEngines, check, fromSite);
+        return new RestoreOptions(users, routing, keepLiveState, searchEngines, check, fromSite, bySite);
     }
 }

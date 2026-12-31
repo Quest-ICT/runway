@@ -168,8 +168,19 @@ class PreAuthBodyLimitE2ETest {
         HttpRequest.BodyPublisher publisher = chunked
                 ? HttpRequest.BodyPublishers.ofInputStream(() -> new ByteArrayInputStream(bytes))
                 : HttpRequest.BodyPublishers.ofByteArray(bytes);
-        return client.send(HttpRequest.newBuilder(uri).header("Content-Type", contentType).method(method, publisher)
-                .build(), HttpResponse.BodyHandlers.ofString());
+        HttpRequest request = HttpRequest.newBuilder(uri).header("Content-Type", contentType).method(method, publisher)
+                .build();
+        // A refusal comes before the body is read, and the server closes: the JDK's client then sometimes reports that its
+        // write failed instead of the answer that was already there. Asked again; every test still needs the answer itself.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return client.send(request, HttpResponse.BodyHandlers.ofString());
+            } catch (IOException closedWhileWriting) {
+                if (attempt == 4) {
+                    throw closedWhileWriting;
+                }
+            }
+        }
     }
 
     private HttpResponse<String> post(HttpClient client, String path, String body) throws Exception {

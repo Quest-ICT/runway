@@ -1,5 +1,7 @@
 package mx.quest.runway.ops.sites;
 
+import mx.quest.runway.ops.users.ProviderLinks;
+import mx.quest.runway.spi.model.Realm;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -19,6 +21,8 @@ import mx.quest.runway.ops.Patch;
 import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.TenantProvisioning;
 import mx.quest.runway.security.User;
+import mx.quest.runway.twofactor.AccountRef;
+import mx.quest.runway.ops.users.SecondFactors;
 import mx.quest.runway.security.UsernameTakenException;
 import mx.quest.runway.site.SiteStore;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -48,10 +52,14 @@ public class SiteSuperadminOperations {
     private final ConsoleUserService users;
     private final AppActivityLog activity;
     private final SiteLogService siteLog;
+    private final SecondFactors secondFactors;
+    private final ProviderLinks providerLinks;
 
     public SiteSuperadminOperations(OperationGuard guard, TenantMasterStore masters, TenantProvisioning provisioning,
                                     SiteStore sites, PasswordEncoder passwords, ConsoleUserService users,
-                                    AppActivityLog activity, SiteLogService siteLog) {
+                                    AppActivityLog activity, SiteLogService siteLog, SecondFactors secondFactors, ProviderLinks providerLinks) {
+        this.secondFactors = secondFactors;
+        this.providerLinks = providerLinks;
         this.guard = guard;
         this.masters = masters;
         this.provisioning = provisioning;
@@ -78,25 +86,32 @@ public class SiteSuperadminOperations {
             @Schema(description = "The name shown in the console.") String displayName,
             @Schema(description = "The recovery address, or empty.") String email,
             @Schema(description = "May sign in.") boolean enabled,
-            @Schema(description = "The sites assigned.") List<String> sites) {
-        static SuperadminView of(User user) {
-            return new SuperadminView(user.principalId(), user.username(), user.displayName(), user.recoveryEmail(),
-                    user.enabled(), List.copyOf(user.sites()));
-        }
+            @Schema(description = "The sites assigned.") List<String> sites,
+            @Schema(description = "Whether the account has two-factor sign-in; `null` when that cannot be read.",
+                    nullable = true) Boolean twoFactor,
+            @Schema(description = "Whether the account is linked to a sign-in provider (single sign-on); `null` when that "
+                    + "cannot be read.", nullable = true) Boolean providerLinked) {
+    }
+
+    private SuperadminView view(User user) {
+        return new SuperadminView(user.principalId(), user.username(), user.displayName(), user.recoveryEmail(),
+                user.enabled(), List.copyOf(user.sites()),
+                secondFactors.active(AccountRef.platform(user.principalId())),
+                providerLinks.linked(AccountRef.platform(user.principalId()), Realm.TENANT));
     }
 
     /** Every site superadmin, by username. Needs {@code MANAGE_TENANT_MASTERS} or {@code VIEW_TENANCIES}. */
     public List<SuperadminView> list(Caller caller) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.MANAGE_TENANT_MASTERS, Permissions.VIEW_TENANCIES);
-        return masters.list().stream().sorted(Comparator.comparing(User::username)).map(SuperadminView::of).toList();
+        return masters.list().stream().sorted(Comparator.comparing(User::username)).map(this::view).toList();
     }
 
     /** One site superadmin. Needs {@code MANAGE_TENANT_MASTERS} or {@code VIEW_TENANCIES}. */
     public SuperadminView get(Caller caller, String id) {
         guard.requirePlatform(caller);
         guard.requireAny(caller, Permissions.MANAGE_TENANT_MASTERS, Permissions.VIEW_TENANCIES);
-        return SuperadminView.of(existing(id));
+        return view(existing(id));
     }
 
     /**
@@ -112,8 +127,8 @@ public class SiteSuperadminOperations {
                     "username", Map.of());
         }
         if (User.reservedUsername(name)) {
-            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`: "
-                    + "the audit log writes API tokens that way.", "username", Map.of())
+            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`, "
+                    + "nor be `system` or `cli`: the audit log writes API tokens and the server itself that way.", "username", Map.of())
                     .withConsoleMessage("op.users.error.reservedName");
         }
         if (password == null || password.isBlank()) {
@@ -131,7 +146,7 @@ public class SiteSuperadminOperations {
                 List.of(site));
         profileChecked(() -> ConsoleUserService.withProfile(draft, shown, mail));
         if (!mode.applies()) {
-            return SuperadminView.of(draft);
+            return view(draft);
         }
         User created;
         try {
@@ -142,7 +157,7 @@ public class SiteSuperadminOperations {
         }
         activity.record(caller.auditActor(), "master.created", caller.withAuditDetail(name + " @ " + site));
         siteLog.auditNow(site, caller.auditActor(), "master.assigned", caller.withAuditDetail(name));
-        return SuperadminView.of(created);
+        return view(created);
     }
 
     /** Changes a superadmin's display name and recovery address; an unset field keeps. Needs {@code MANAGE_TENANT_MASTERS}. */
@@ -161,7 +176,7 @@ public class SiteSuperadminOperations {
         if (mode.applies()) {
             activity.record(caller.auditActor(), "master.edited", caller.withAuditDetail(updated.username()));
         }
-        return SuperadminView.of(updated);
+        return view(updated);
     }
 
     /**
@@ -173,7 +188,7 @@ public class SiteSuperadminOperations {
         User user = existing(id);
         String site = existingSite(siteId);
         if (user.sites().contains(site)) {
-            return SuperadminView.of(user);
+            return view(user);
         }
         User updated;
         try {
@@ -193,7 +208,7 @@ public class SiteSuperadminOperations {
                     + site));
             siteLog.auditNow(site, caller.auditActor(), "master.assigned", caller.withAuditDetail(user.username()));
         }
-        return SuperadminView.of(updated);
+        return view(updated);
     }
 
     /** Takes a site away from a superadmin; refused when they are its only one. Needs {@code MANAGE_TENANT_MASTERS}. */
@@ -221,7 +236,7 @@ public class SiteSuperadminOperations {
                 siteLog.auditNow(site, caller.auditActor(), "master.unassigned", caller.withAuditDetail(user.username()));
             }
         }
-        return SuperadminView.of(updated);
+        return view(updated);
     }
 
     /**
@@ -232,7 +247,7 @@ public class SiteSuperadminOperations {
         requireWriter(caller, false);
         User user = existing(id);
         if (!mode.applies()) {
-            return SuperadminView.of(user.withEnabled(enabled));
+            return view(user.withEnabled(enabled));
         }
         User updated;
         try {
@@ -243,7 +258,7 @@ public class SiteSuperadminOperations {
         }
         activity.record(caller.auditActor(), enabled ? "master.resumed" : "master.suspended",
                 caller.withAuditDetail(user.username()));
-        return SuperadminView.of(updated);
+        return view(updated);
     }
 
     /**
@@ -268,7 +283,52 @@ public class SiteSuperadminOperations {
                 }
             }
         }
-        return SuperadminView.of(user);
+        return view(user);
+    }
+
+    /**
+     * Removes an account's links to sign-in providers, for someone whose account at the provider is no longer theirs. The
+     * sessions made through them end on their next request. Needs what {@link #removeTwoFactor} needs.
+     */
+    public SuperadminView removeProviderLinks(Caller caller, String id, Mode mode) {
+        requireWriter(caller, true);
+        User user = existing(id);
+        AccountRef account = AccountRef.platform(user.principalId());
+        providerLinks.requireLinked(account, Realm.TENANT);
+        if (mode.applies()) {
+            providerLinks.remove(account, Realm.TENANT);
+            activity.record(caller.auditActor(), "master.provider-links-removed", caller.withAuditDetail(user.username()));
+            for (String site : user.sites()) {
+                if (sites.exists(site)) {
+                    siteLog.auditNow(site, caller.auditActor(), "master.provider-links-removed",
+                            caller.withAuditDetail(user.username()));
+                }
+            }
+        }
+        return view(user);
+    }
+
+    /**
+     * Removes a superadmin's second factor, on every site they manage, for someone who lost their phone and their recovery
+     * codes ({@code AppUserOperations.removeTwoFactor}). Needs {@code MANAGE_TENANT_MASTERS} and {@code SET_CREDENTIALS}.
+     * Written to each of their sites' audit logs.
+     */
+    public SuperadminView removeTwoFactor(Caller caller, String id, Mode mode) {
+        requireWriter(caller, true);
+        User user = existing(id);
+        AccountRef account = AccountRef.platform(user.principalId());
+        secondFactors.requireActive(account);
+        if (mode.applies()) {
+            secondFactors.remove(account, user);
+            activity.record(caller.auditActor(), "master.two-factor-removed", caller.withAuditDetail(user.username()));
+            for (String site : user.sites()) {
+                if (sites.exists(site)) {
+                    siteLog.auditNow(site, caller.auditActor(), "master.two-factor-removed",
+                            caller.withAuditDetail(user.username()));
+                }
+            }
+        }
+        return view(user);
     }
 
     /** Deletes a superadmin; refused while they are any site's only one. Needs {@code MANAGE_TENANT_MASTERS}. */
@@ -278,14 +338,17 @@ public class SiteSuperadminOperations {
         for (String site : user.sites()) {
             requireNotSole(user, site);
         }
+        SuperadminView gone = view(user); // before its second factor and its links go too
         if (mode.applies()) {
             if (!masters.delete(user.principalId(), stored -> stored.sites().forEach(site -> requireNotSole(stored,
                     site)))) {
                 throw notFound(id);
             }
+            secondFactors.forget(AccountRef.platform(user.principalId()));
+            providerLinks.forget(AccountRef.platform(user.principalId()), Realm.TENANT);
             activity.record(caller.auditActor(), "master.deleted", caller.withAuditDetail(user.username()));
         }
-        return SuperadminView.of(user);
+        return gone;
     }
 
     // ---- helpers -------------------------------------------------------------------------------------------

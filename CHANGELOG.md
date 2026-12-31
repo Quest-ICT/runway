@@ -2,6 +2,135 @@
 
 All notable changes are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.8.0] — 2026-12-31
+
+_Two-factor sign-in with codes from an authenticator app, and single sign-on through Microsoft Entra ID, Google Workspace,
+Keycloak and other OpenID Connect providers, on both consoles and both optional. The plugin contract is SPI `1.3.0`: three
+services added, nothing changed for existing plugins. The demo plugin `2.2.0` uses them; the other published plugins are
+unchanged._
+
+### Upgrading — read this first
+
+**From `1.7.0`: a kernel upgrade, no flag, nothing to change by hand.** Coming from an older release, read the *Upgrading*
+part of each release in between first, then install this one directly. Nobody's sign-in changes until somebody turns two-factor
+sign-in on, or you set a sign-in provider up. Paths are the installer defaults (`/opt/runway`, `/opt/runway-data`).
+
+**1. Back up.** Take each site's backup (**Backups**) and copy `/opt/runway-data/external/` somewhere **outside**
+`external/plugins/`.
+
+**2. Upgrade the kernel.** On a cluster, stop every node first, upgrade them all, then start them. A node still on 1.7.0 answers
+with errors a browser that is signing in, or setting two-factor sign-in up, on a 1.8.0 node, and asks nobody for a code.
+
+```bash
+chmod +x runway-1.8.0.bin
+sudo ./runway-1.8.0.bin -y
+```
+
+The essential plugin moves with the kernel to `1.8.0`, so the installer refreshes it; expect these lines, once:
+
+```
+refreshing bundled plugin 'protection' from this release (it moves with the kernel; files you edited are backed up)
+plugin 'protection': plugin.yml replaced (the previous one kept as plugin.yml.bak, for a rollback)
+plugin 'protection': runway-plugin-protection.jar replaced (the previous one kept as runway-plugin-protection.jar.bak, for a rollback)
+keeping the bundled plugins in the release: /opt/runway-1.8.0/seed/ (the repair copy — Administration §12)
+```
+
+**3. Check.**
+- **About Runway** shows `1.8.0`, and on **Plugins** every row is *Loaded* and none *Blocked*; protection shows `1.8.0`.
+- Each site answers and its console signs in as before. People signed in during the upgrade sign in once more.
+
+What people may notice:
+- Password-reset links mailed to **site superadmins** before the upgrade no longer work: they ask for a new one. The first item
+  under *Security* says why, and how to find out whether that hole was used on your server.
+- Where the sign-in has a CAPTCHA, it is asked once more on browsers that had *Remember this device*.
+- Monitoring that watches for new or missing series sees two new families:
+  `spring_security_filterchains_SsoFilter_*` and `spring_security_filterchains_SecondFactorFilter_*`.
+
+**4. Before you use two-factor sign-in or single sign-on**, read Administration §9.2 or §9.3. For both,
+`runway.security.secret-key` must be set (the installer sets it) and the server's clock must be synchronized (`timedatectl`).
+- *Two-factor sign-in:* turn it on for your own account first, and keep the recovery codes. From then on the console asks you
+  for a code before changes that affect who has access.
+- *Single sign-on:* link your own account and sign in with it before you refuse passwords anywhere, and make sure that the
+  pinned superadmin's password works. `server.servlet.session.cookie.same-site`, if you set it, must not be `strict`.
+
+**5. Rollback**, if needed: `sudo bash runway-1.7.0.bin -y` puts 1.7.0 back, its protection files included (on a cluster, stop
+every node first). **1.7.0 knows neither: the password alone opens every account again**, also where you required a code or
+refused passwords, until you roll forward. People whose account was made by a sign-in provider's rule have no password, so they
+cannot sign in until an administrator gives them one. Read *Rolling back from 1.8.0* in Administration §15 first, also about
+restoring a site meanwhile.
+
+### Security
+
+- **A reset link could change a superadmin's password.** An administrator of one site who knew the internal id of a
+  superadmin managing other sites too could restore a backup holding a user with that id, and have a *Forgot your password?*
+  link for that user set the superadmin's password. It needed platform mail to be configured. Every release up to `1.7.0` has
+  it. A link now changes only the kind of account it was made for, and a user in a site's file who has a superadmin's id is
+  ignored, named in the server's log and removed at the next change of that site's users, and a restore leaves such a user out;
+  one that calls itself a superadmin is an ordinary user of the site. **Links mailed to site superadmins before the upgrade no
+  longer work: ask for a new one.**
+  **To find out whether it was used on your server**, if platform mail is configured: search the server's log for
+  `password reset via recovery for tenant-superadmin` and ask each superadmin named there whether they made that reset. A
+  name that is not a superadmin's is a sure sign of misuse; the right name proves nothing, because whoever did it chose the name. The same
+  reset is in that site's audit log as `recovery.completed`. A superadmin whose password stopped working is another sign. A
+  clean `users.yml` proves nothing either: the planted user has to be gone before the link works. The logs only reach as far
+  back as you keep them, so if in doubt set new passwords for the site superadmins; the upgrade does not change a password that
+  was set this way.
+- **A site's page could be shown on its console's own address.** A site can have a console address of its own (since `1.6.0`) so
+  that scripts on its public pages cannot act as the managers signed in to the console. A page with the address `/logout`, and
+  the site's own error page for an unknown address beginning with `/__`, were shown on the console's address all the same, with
+  their scripts. It takes somebody who may edit the site's pages, or a third party's script on them. `1.6.0` and `1.7.0` have
+  it, on sites with a console address of their own. Now nothing of a site is shown where only the consoles answer.
+- **The session cookie is `HttpOnly`.** A script on a page at the same address as a console, a third party's included, could
+  read the cookie of someone signed in there and send it elsewhere. With clustering on it was so already.
+
+### Added
+
+- **Two-factor sign-in.** On **Account** each person can turn it on: from then on the sign-in asks for a six-digit code from
+  their phone after the password. Ten recovery codes cover a lost phone. Off until someone turns it on (Administration §9.2).
+- **Requiring it**, for the platform's accounts, for every site's console, or by one site for its own. Whoever does not have it
+  sets it up at the next sign-in.
+- **Not asking again on the same browser** for a number of days, 30 as shipped, set for the platform console and for each
+  site; 0 asks at every sign-in.
+- **Another phone**: moving it to a new phone, also where it is required.
+- **Removing it for someone** who lost their phone, by whoever may reset their password; for the pinned superadmin,
+  `--reset-superadmin-two-factor` on the server.
+- **Single sign-on** through OpenID Connect providers, such as Microsoft Entra ID, Google Workspace and Keycloak, on
+  **Settings → Single sign-on**. Only the platform sets providers up and says which consoles use them; nothing is offered until
+  then (Administration §9.3). A person links their own account with their password, or a rule makes an account for whoever
+  is in a group you name at the provider. The sign-in page asks before it makes one.
+- **Refusing passwords** where single sign-on is used, for the platform console and for each site. Sessions opened with a
+  password end too. The pinned superadmin's password always works on the platform console.
+- **For plugins (SPI `1.3.0`)**: `SecondFactor` asks the signed-in person for a code before something serious;
+  `OneTimeCodes` offers authenticator-app codes, and `ExternalSignIn` sign-in through a provider, to accounts a plugin keeps
+  itself. The testkit's `FakeCodes` and `FakeSignIn` stand in for them and refuse what the host refuses.
+
+### Changed
+
+- From someone who has two-factor sign-in, the console asks for a code before a change that gives somebody a way in: accounts
+  and permissions, API tokens, restores, platform and server settings, a new site or its hosts, plugins and their settings. One code counts for 15 minutes.
+- A restore that takes the backup's accounts says when an account loses its second factor or goes back to an earlier one, when
+  the backup's codes cannot be checked on this server, and when the site's requirement ends with it. It also says when links
+  to sign-in providers were lost, left out, brought back or cannot be read, when an account has no way in, and when a user with
+  a superadmin's id was left out. A restore made by a site brings back only the links the site still has.
+- The CAPTCHA is asked once more on every browser that had *Remember this device*: cookies given before the upgrade no longer
+  count.
+- No new account can be named `system` or `cli`, which the logs use for the server itself. Existing ones keep working.
+- A change to the files of accounts, made by hand or by another node of a cluster, counts from the next request, without a
+  restart. While `external/site-users.yml` cannot be read, nobody can use a site's console, the site's own users included.
+- A settings or accounts file may have up to 32 Mi characters (about 3 million before), and one that would be longer is not
+  written.
+- Monitoring: two new metric families, `spring_security_filterchains_SsoFilter_*` and
+  `spring_security_filterchains_SecondFactorFilter_*`. They only count the requests that pass each filter.
+
+### Admin API
+
+- Added: `GET` and `PATCH` `/app/sign-in` and `/sites/{siteId}/sign-in`; `DELETE …/two-factor` for a platform user, a site user
+  and a site superadmin; the field `twoFactor` on those three.
+- Added: `/app/sso` (the sign-in providers: read, save, remove, check, and what the platform console or a site does with each);
+  `DELETE …/provider-links` for the same three kinds of account, and their field `providerLinked`.
+- Changed: a refusal about the type of a field inside a nested object names its full path, in the settings calls too:
+  `smtp.port`, `contact.email`, `compression.gzip`. Before, it named only `port`.
+
 ## [1.7.0] — 2026-12-30
 
 _A site can take the content of another site on purpose, for a development site and a production site with different ids.

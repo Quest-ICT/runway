@@ -174,4 +174,41 @@ class SuperadminPasswordResetTest {
     private static String text(ByteArrayOutputStream stream) {
         return stream.toString(StandardCharsets.UTF_8);
     }
+
+    @Test
+    void theSecondFactorIsRemovedOnItsOwnAndAPasswordResetLeavesItOn() throws IOException {
+        var props = new mx.quest.runway.storage.StorageProperties();
+        props.setExternal(external);
+        var store = new mx.quest.runway.twofactor.TwoFactorStore(mx.quest.runway.storage.StorageLayout.from(props),
+                new YamlStore());
+        String pin = users.list(external.resolve("app-users.yml")).stream().filter(User::master).findFirst().orElseThrow()
+                .principalId();
+        for (String id : List.of(pin, "someone-else")) {
+            store.update(mx.quest.runway.twofactor.AccountRef.platform(id), none -> new mx.quest.runway.twofactor
+                    .Enrolment(id, "e", "ENC(x)", List.of(), 1, 1, 0, 0, List.of()));
+        }
+        String before = Files.readString(external.resolve("app-users.yml"));
+        assertThat(removeTwoFactor((host, port) -> port == 18080)).as("a running server").isEqualTo(1);
+        assertThat(store.list(null)).hasSize(2);
+        assertThat(reset("Brand-new-1", false, (host, port) -> false)).isEqualTo(0);
+        assertThat(out.toString()).contains("--reset-superadmin-two-factor");
+        assertThat(store.list(null)).hasSize(2);
+        String afterReset = Files.readString(external.resolve("app-users.yml"));
+        assertThat(afterReset).isNotEqualTo(before);
+        assertThat(removeTwoFactor((host, port) -> false)).isEqualTo(0);
+        assertThat(store.list(null)).extracting(e -> e.principalId()).containsExactly("someone-else");
+        assertThat(Files.readString(external.resolve("app-users.yml"))).isEqualTo(afterReset);
+        assertThat(removeTwoFactor((host, port) -> false)).as("nothing left to remove").isEqualTo(0);
+        assertThat(SuperadminPasswordReset.requested(new String[] {"--reset-superadmin-two-factor"})).isTrue();
+
+        Files.writeString(external.resolve("two-factor.yml"), "accounts: [{");
+        assertThat(reset("Brand-new-2", false, (host, port) -> false)).as("the password is set all the same").isEqualTo(0);
+        assertThat(err.toString()).contains("Until that file is repaired");
+        assertThat(removeTwoFactor((host, port) -> false)).isEqualTo(1);
+    }
+
+    private int removeTwoFactor(SuperadminPasswordReset.PortProbe probe) {
+        return SuperadminPasswordReset.removeTwoFactor(external.resolve("application.yml"), external, false, probe,
+                new PrintStream(out), new PrintStream(err));
+    }
 }

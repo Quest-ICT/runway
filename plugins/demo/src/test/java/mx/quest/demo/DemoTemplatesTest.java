@@ -51,7 +51,9 @@ class DemoTemplatesTest {
     void everyPostActionHasAPostFormCarryingTheCsrfToken() throws IOException {
         assertEquals(Set.of("/__admin/runway-demo/notes", "/__admin/runway-demo/showcase",
                 "/__admin/runway-demo/showcase/unpublish", "/__admin/runway-demo/install-page",
-                "/__admin/runway-demo/catalog/refresh"), postActions());
+                "/__admin/runway-demo/catalog/refresh", "/__admin/runway-demo/notes/clear",
+                "/__admin/runway-demo/member/start", "/__admin/runway-demo/member/check",
+                "/__admin/runway-demo/member/remove"), postActions());
         String html = read("console.html");
         Set<String> formed = new HashSet<>();
         Matcher form = FORM.matcher(html);

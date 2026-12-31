@@ -43,6 +43,8 @@ import mx.quest.runway.spi.service.PluginSettings;
 import mx.quest.runway.spi.service.PluginSiteFiles;
 import mx.quest.runway.spi.service.SiteEventListener;
 import mx.quest.runway.spi.testkit.EventDispatch;
+import mx.quest.runway.spi.testkit.FakeCodes;
+import mx.quest.runway.spi.testkit.FakeSignIn;
 import mx.quest.runway.spi.testkit.FakeContentCatalog;
 import mx.quest.runway.spi.testkit.FakePluginSettings;
 import mx.quest.runway.spi.testkit.FakeSiteServices;
@@ -97,6 +99,8 @@ class DemoPluginConfigTest {
             ctx.registerBean(PluginInfo.class, () -> new PluginInfo("runway-demo", "2.0.1", sites));
             ctx.registerBean(FakeSiteServices.class, () -> kernel);
             ctx.registerBean(CaptchaService.class, () -> DemoSpiUnitTest.captcha(false, ""));
+            ctx.registerBean(FakeCodes.class, FakeCodes::new);
+            ctx.registerBean(FakeSignIn.class, FakeSignIn::new);
             ctx.registerBean(FakeContentCatalog.class, () -> new FakeContentCatalog().site("acme"));
             ctx.register(DemoPluginConfig.class);
             ctx.refresh();
@@ -105,7 +109,7 @@ class DemoPluginConfigTest {
             assertEquals(Set.of("runwayDemoNoticeWidget", "runwayDemoFeedbackWidget"),
                     ctx.getBeansOfType(ContentWidget.class).keySet());
             assertEquals(Set.of("runwayDemoMetaLengthCheck"), ctx.getBeansOfType(PageQualityCheck.class).keySet());
-            assertEquals(Set.of("runwayDemoEndpoints"), ctx.getBeansOfType(EndpointContributor.class).keySet());
+            assertEquals(Set.of("runwayDemoEndpoints", "runwayDemoProviderSignIn"), ctx.getBeansOfType(EndpointContributor.class).keySet());
             assertEquals(Set.of("runwayDemoShowcaseSource"), ctx.getBeansOfType(ContentSource.class).keySet());
             assertEquals(Set.of("runwayDemoShowcaseSource", "runwayDemoActivity"),
                     ctx.getBeansOfType(SiteEventListener.class).keySet(), "one SOURCE and one CONSUMER listener");
@@ -140,7 +144,7 @@ class DemoPluginConfigTest {
     @Test
     void everyBeanNameStartsWithThePluginIdInLowerCamelCase() {
         Set<String> names = beanMethodNames();
-        assertEquals(Set.of("runwayDemoAppProps", "runwayDemoNotesStore", "runwayDemoShowcaseStore",
+        assertEquals(Set.of("runwayDemoAppProps", "runwayDemoNotesStore", "runwayDemoShowcaseStore", "runwayDemoProviderSignIn", "runwayDemoMemberStore",
                 "runwayDemoLifecycle", "runwayDemoActivity", "runwayDemoAnalyticsHead", "runwayDemoNoticeWidget",
                 "runwayDemoFeedbackWidget", "runwayDemoMetaLengthCheck", "runwayDemoEndpoints",
                 "runwayDemoShowcaseSource", "runwayDemoAdminModel", "runwayDemoConsoleController"), names);
@@ -210,7 +214,7 @@ class DemoPluginConfigTest {
                 assertEquals("screen", m.getName(), "only the read-only screen answers GET");
             }
         }
-        assertEquals(6, handlers, "the screen and five POST actions");
+        assertEquals(10, handlers, "the screen and nine POST actions");
         assertEquals(1, gets);
     }
 
@@ -233,12 +237,12 @@ class DemoPluginConfigTest {
     @Test
     void theDescriptorDeclaresTheSpiFloorTheReleaseVersionAndTheConsoleMenu() throws IOException {
         Map<String, Object> yml = descriptor();
-        assertEquals(">=1.0.0", yml.get("requiresSpi"), "built for the frozen SPI 1.0.0 contract");
+        assertEquals(">=1.3.0", yml.get("requiresSpi"), "SecondFactor, OneTimeCodes and ExternalSignIn came with SPI 1.3.0");
         String pom = Files.readString(Path.of("pom.xml"), StandardCharsets.UTF_8);
         Matcher version = Pattern.compile("<artifactId>runway-plugin-runway-demo</artifactId>\\s*<version>([^<]+)")
                 .matcher(pom);
         assertTrue(version.find());
-        assertEquals("2.1.1", version.group(1));
+        assertEquals("2.2.0", version.group(1));
         assertEquals(version.group(1), String.valueOf(yml.get("version")), "plugin.yml and pom.xml agree");
         assertFalse(pom.contains("<artifactId>runway-app</artifactId>"), "no runway-app dependency in any scope");
         assertTrue(pom.contains("<project.build.outputTimestamp>2026-10-29T00:00:00Z</project.build.outputTimestamp>"));
@@ -266,8 +270,8 @@ class DemoPluginConfigTest {
     void theNotesFileIsDeclaredPersonalDataSoTransferCopiesLeaveItOut() throws IOException {
         Map<String, Object> siteData = (Map<String, Object>) descriptor().get("siteData");
         assertNotNull(siteData, "plugin.yml declares siteData");
-        assertEquals(List.of(DemoNotesStore.FILE), siteData.get("personal"),
-                "exactly the file holding what people typed; the showcase is published content");
+        assertEquals(List.of(DemoNotesStore.FILE, DemoMemberStore.FILE), siteData.get("personal"),
+                "what people typed, and an account; the showcase is published content");
     }
 
     @Test

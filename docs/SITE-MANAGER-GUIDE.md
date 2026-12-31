@@ -126,6 +126,50 @@ operator has configured mail — if the link isn't shown, ask your operator to r
 The link works only on **this site's** login; it never crosses to another site or to the platform
 console.
 
+**Two-factor sign-in.** You can protect your account with a code from your phone, so that a stolen password is not enough:
+
+1. Install an authenticator app on your phone, if you have none.
+2. Open the user menu → **Account** and press **Turn it on** under *Two-factor sign-in*.
+3. Scan the QR code with the app (or type the key it shows), then enter your current password and the six digits from the
+   app.
+4. **Keep the ten recovery codes** it shows then. Each signs you in once without your phone, and they are not shown again.
+
+From then on the sign-in asks for a code after your password. Tick *Don't ask for a code on this browser for … days* only on a
+computer that nobody else uses. Without your phone, type a recovery code in place of the code. For a new phone, use **Account → Another phone**: it asks
+for your password and a code (a recovery code will do) and shows a new QR code. Without phone and recovery codes, ask an
+administrator of the site, or the platform operator, to remove it (**Users → Remove 2FA**, §4).
+
+On screens where a change gives somebody access (**Users**, **Permissions**, **API tokens**, restoring a backup, the sign-in
+settings), Runway asks you for a code first. One counts for 15 minutes.
+
+Someone who may *Configure site* can **require it of everyone** who signs in to the site, and set the number of days (0 to 365;
+0 asks every time), on **Site config → Two-factor sign-in**. Whoever does not have it yet sets it up at their next sign-in;
+nobody is locked out. The platform operator can require it on every site.
+
+**Signing in with an account you have elsewhere.** If the sign-in page has a button *Continue with …*, the platform operator
+lets this site use that provider (your organization's Microsoft or Google sign-in, for instance). **If you have an account
+here already, link it first:**
+
+1. Sign in with your password.
+2. Open the user menu → **Account**. Under *Sign-in providers* choose the provider, type your password (and a code, if you have
+   two-factor sign-in) and press **Link my account**.
+3. Press **Continue with … to finish** and sign in there.
+
+From then on the button is enough. **Unlink** on the same card undoes it, unless nothing else would let you in. A session opened
+through a provider lasts 12 hours at most.
+
+- **The page asks whether to make a new account.** Some sites make one for people who have none. If you have an account here,
+  do not accept: sign in with your password and link that one. If you have made a second account by mistake, an administrator
+  deletes it (§4); then link the right one *before* you press the button again.
+- **The page says that no account is linked to you.** Link yours as above, or ask an administrator.
+- **The site takes no passwords.** The page then says so. If you are not linked yet, ask the platform operator to accept
+  passwords for a moment. Your **Account** page may still ask for your password.
+- **An account made through a provider has no password.** An administrator sets its recovery email, and can give it a password.
+  To turn two-factor sign-in on, or to link another provider, do it within 15 minutes of signing in.
+
+Which providers a site uses, whether they make accounts, and whether passwords are refused is set by the platform operator only.
+**Site config** shows it under *Single sign-on*.
+
 **Signing out.** The user menu → **Sign out** ends your session and returns you to the site
 login.
 
@@ -289,7 +333,7 @@ site refused, such as a `503` while it is in maintenance) and its **audit journa
 the anonymizing setting below applies to the access log only); password recovery through an emailed link
 (`recovery.requested`, `recovery.completed`); page changes (`page.saved`, `page.deleted`, `page.published`,
 `page.unpublished`); user changes (`user.created`, `user.updated`, `user.suspended`, `user.resumed`,
-`user.password-reset`, `user.deleted`); static files (`static.uploaded`, `static.folder-created`, `static.deleted`); fragments and error pages (`fragment.created`, `fragment.saved`, `fragment.deleted`); messages (`messages.changed`); documents (`document.uploaded`, `document.deleted`, `document.disabled`, `document.enabled`); icons and the manifest (`icon.uploaded`, `icon.generated`, `icon.deleted`, `manifest.changed`); SEO settings (`seo.changed`); maintenance mode (`site.maintenance-changed`);
+`user.password-reset`, `user.two-factor-removed`, `user.provider-links-removed`, `user.deleted`); sign-in through a provider (`login.provider`, `login.provider-refused` with the reason, `account.provider-linked`, `account.provider-unlinked`, `master.provider-links-removed`; when a provider's rule makes an account, `user.created` names the new person as the one who did it); two-factor sign-in (`login.code-asked`, `login.recovery-code-used`, `login.codes-refused` after too many wrong codes, `account.two-factor-on`, `account.two-factor-off` and the other `account.*` entries, `master.two-factor-removed`, `site.sign-in-changed`); static files (`static.uploaded`, `static.folder-created`, `static.deleted`); fragments and error pages (`fragment.created`, `fragment.saved`, `fragment.deleted`); messages (`messages.changed`); documents (`document.uploaded`, `document.deleted`, `document.disabled`, `document.enabled`); icons and the manifest (`icon.uploaded`, `icon.generated`, `icon.deleted`, `manifest.changed`); SEO settings (`seo.changed`); maintenance mode (`site.maintenance-changed`);
 backups made on your console (§12): a backup saved on the server (`backup.saved`) or deleted (`backup.deleted`), a
 backup downloaded (`backup.downloaded`: `full` for a fresh full backup, `transfer` for a transfer copy, `full` and the
 name for a saved one) and a restore (`site.restored`, naming the backup, or `(upload)` for an uploaded file, then the
@@ -358,7 +402,7 @@ administrators reach this screen and can do everything on it. You can also **del
 without making someone an administrator, with two permissions (**§5**):
 
 - ***Manage users*** opens the screen and lets the holder **create**, **edit**, **suspend**, **resume**
-  and **reset the password** of users;
+  and **reset the password** of users, and remove somebody's two-factor sign-in or SSO link;
 - ***Delete users*** lets the holder **delete** users (on its own, it shows the list with only the
   *Delete* buttons).
 
@@ -373,7 +417,8 @@ administrator's password would make *Manage users* a back door to full access. E
 
 **Create a user.** Fill the *Create a user* form: username, a starting password, a **role**
 (*Operator* or *Administrator*), and optionally a display name and email. The new user belongs
-to **exactly this site** and can sign in at your site's `/login`.
+to **exactly this site** and can sign in at your site's `/login` (if the site refuses passwords, only once they are linked to
+a sign-in provider, **§2**).
 
 The username must be **free on this site**: not already used by another user of the site, and not the
 name of a **superadmin** who manages the site. Names are compared ignoring upper/lower case and surrounding
@@ -401,6 +446,21 @@ if they have the console open, and cannot use *Forgot your password?*. Everythin
 account — password, email, role, permissions — is kept, so **Resume** gives back exactly the access
 they had. Suspended users carry a **suspended** badge in the table. You cannot suspend your own
 account. Both actions are written to your site's **audit log** (**§3**, Logs) with your name.
+
+**If your site uses sign-in providers, suspend whoever leaves, too.** Removing them at the provider does not stop their API
+tokens, nor their password where the site accepts passwords, and an open session goes on for up to 12 hours. Where a provider
+makes accounts here (**Site config** says so), they must also be taken out of the group at the provider: suspending an account
+without the **SSO** mark, or deleting one, does not keep its person from making a new one.
+
+**Two-factor sign-in and sign-in providers.** The marks **2FA** and **SSO** in the table show who uses them. Neither button below
+appears on your own row: use your **Account** page (**§2**).
+
+- **Remove 2FA** is for someone who has lost the phone and the recovery codes. First make sure that it is really them who asks.
+  Their sessions end, and they are told by mail if mail works. Afterwards their password is enough, or they set it up again
+  where it is required.
+- **Remove SSO link** is for an account linked to the wrong person at the provider. The sessions opened through it end. The
+  person can link again with their password; one who has no password needs one from you (*Reset a password*), and a site that
+  accepts passwords. Do not use it to keep somebody out: suspend them.
 
 **Reset a password.** Pick the user in *Reset a password*, type a new one, and submit. Any session
 the user has open is **signed out on their next click**, so a reset also locks out whoever else may
@@ -1362,7 +1422,8 @@ audio, video and PDFs your pages and master use. A file at `static/css/site.css`
 master as `/static/css/site.css`.
 
 - **Browse** — folders are listed first; open one to see its contents, and use the path at the top to go back up.
-  Each file links to its public address, and **Copy URL** copies that address.
+  Each file links to its public address, and **Copy URL** copies that address. (Browsers allow the copy only over `https`, so on
+  a console opened over plain `http` the button is not there.)
 - **Upload files** — pick one or several; each is checked on its own, so a refused file does not stop the
   rest, and the message names each refused file with the reason. Up to 25 MiB per file. Allowed types: `css`,
   `js`, `mjs`, `map`, `json`, `txt`, `xml`, `webmanifest`; images `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`,
@@ -1450,7 +1511,8 @@ restore**; the restore controls are hidden for everyone else. You can restore ei
 **suspended or in maintenance** stays as it is now; and its **logs and bandwidth history** stay as they are, so the
 audit journal keeps its record (the backup acts made here are in it, §3).
 
-The restore asks what becomes of the site's **accounts** (its users, roles and permissions): *Replace accounts with the
+The restore asks what becomes of the site's **accounts** (its users, roles and permissions, and with them their two-factor
+sign-in, their links to sign-in providers and what the site's sign-in asks): *Replace accounts with the
 backup's* (everyone as they were when the backup was taken; the preselected choice), *Keep this site's accounts* (the
 people who can sign in now still can, with the roles they have now), or *Bring the backup's accounts, disabled* (each
 one stays disabled until an administrator enables it on **Users**). It also asks about **search engines** (§3):
@@ -1463,7 +1525,16 @@ backup made it visible again. A backup of **another site** is refused with
 in, as a new site or into yours.
 
 The confirmation also says when the site has no accounts left because the backup carries none (a transfer copy never
-does), and when the strict policy (*Site config*) went on or off with the backup.
+does), and when the strict policy (*Site config*) went on or off with the backup. If you take the backup's accounts, it says
+too when:
+
+- somebody has lost their two-factor sign-in or is back to an earlier setup, its codes cannot be checked on this server, or
+  the site no longer requires it;
+- somebody is no longer linked to a sign-in provider, links in the backup were left out, or an account has no way in.
+
+**Links to sign-in providers.** A restore made here keeps only the links that your site has now and the backup has too. Only a
+restore by the platform operator brings others back. **If your site refuses passwords, keep the site's accounts**: whoever is not
+linked afterwards, you included, cannot sign in until the platform operator lets the site accept passwords.
 
 Restore is safe by design: the platform first checks the file is a genuine, complete site
 backup and only then swaps it in, in one step. **A corrupt, empty, or wrong file is rejected
@@ -1486,7 +1557,7 @@ same file restores normally.
 
 **A backup is not safe to hand over.** Being complete is the whole point of it, and that means it contains:
 
-- your site's **user accounts**, including their stored password hashes;
+- your site's **user accounts**, including their stored password hashes, two-factor sign-in and links to sign-in providers;
 - every **credential** your plugins hold for this site — for example a CAPTCHA secret key;
 - the **hostnames** your site answers on, and its public base URL.
 
@@ -1498,7 +1569,7 @@ kind of `.zip`, restorable in the same way, with the parts that are yours alone 
 
 | Included | Removed |
 |---|---|
-| Pages, templates, styling, images, documents | User accounts and their password hashes |
+| Pages, templates, styling, images, documents | User accounts, their password hashes, two-factor sign-in and links to sign-in providers |
 | Icons, manifest, SEO settings, translations | Roles and permission assignments |
 | Plugin settings that are **not** secrets | Plugin secrets (blanked, so you can see what to fill in) |
 | | Hostnames and base URL (replaced with a placeholder) |

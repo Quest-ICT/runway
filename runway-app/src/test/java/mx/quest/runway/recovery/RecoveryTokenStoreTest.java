@@ -36,7 +36,7 @@ class RecoveryTokenStoreTest {
     @Test
     void issueThenPeekFindsAValidGrantAndCarriesTheScope(@TempDir Path root) {
         RecoveryTokenStore store = store(root);
-        String token = store.issue(Realm.TENANT, "acme", "u1", "alice", TTL, T0);
+        String token = store.issue(Realm.TENANT, "acme", "u1", "alice", false, TTL, T0);
 
         Optional<RecoveryToken> peeked = store.peek(token, T0);
         assertTrue(peeked.isPresent(), "a freshly issued token is valid");
@@ -50,7 +50,7 @@ class RecoveryTokenStoreTest {
     @Test
     void theTokenIsHashedAtRestNotStoredInTheClear(@TempDir Path root) throws IOException {
         RecoveryTokenStore store = store(root);
-        String token = store.issue(Realm.APPLICATION, null, "u1", "admin", TTL, T0);
+        String token = store.issue(Realm.APPLICATION, null, "u1", "admin", false, TTL, T0);
 
         Path file = root.resolve("external").resolve("recovery-tokens.yml");
         String onDisk = Files.readString(file);
@@ -61,7 +61,7 @@ class RecoveryTokenStoreTest {
     @Test
     void consumeIsSingleUse(@TempDir Path root) {
         RecoveryTokenStore store = store(root);
-        String token = store.issue(Realm.APPLICATION, null, "u1", "admin", TTL, T0);
+        String token = store.issue(Realm.APPLICATION, null, "u1", "admin", false, TTL, T0);
 
         assertTrue(store.consume(token, T0).isPresent(), "the first redeem succeeds");
         assertTrue(store.consume(token, T0).isEmpty(), "the token cannot be redeemed twice");
@@ -71,7 +71,7 @@ class RecoveryTokenStoreTest {
     @Test
     void anExpiredGrantIsNotValid(@TempDir Path root) {
         RecoveryTokenStore store = store(root);
-        String token = store.issue(Realm.APPLICATION, null, "u1", "admin", TTL, T0);
+        String token = store.issue(Realm.APPLICATION, null, "u1", "admin", false, TTL, T0);
 
         long afterExpiry = T0 + TTL.toMillis() + 1;
         assertTrue(store.peek(token, afterExpiry).isEmpty(), "past its TTL the grant is invalid");
@@ -81,8 +81,8 @@ class RecoveryTokenStoreTest {
     @Test
     void issuingANewLinkInvalidatesThePriorOneForTheSameAccount(@TempDir Path root) {
         RecoveryTokenStore store = store(root);
-        String first = store.issue(Realm.APPLICATION, null, "u1", "admin", TTL, T0);
-        String second = store.issue(Realm.APPLICATION, null, "u1", "admin", TTL, T0 + 1000);
+        String first = store.issue(Realm.APPLICATION, null, "u1", "admin", false, TTL, T0);
+        String second = store.issue(Realm.APPLICATION, null, "u1", "admin", false, TTL, T0 + 1000);
 
         assertTrue(store.peek(first, T0 + 1000).isEmpty(), "the old link is invalidated");
         assertTrue(store.peek(second, T0 + 1000).isPresent(), "the new link works");
@@ -91,8 +91,8 @@ class RecoveryTokenStoreTest {
     @Test
     void grantsForDifferentAccountsCoexist(@TempDir Path root) {
         RecoveryTokenStore store = store(root);
-        String a = store.issue(Realm.APPLICATION, null, "u1", "admin", TTL, T0);
-        String b = store.issue(Realm.TENANT, "acme", "u2", "bob", TTL, T0);
+        String a = store.issue(Realm.APPLICATION, null, "u1", "admin", false, TTL, T0);
+        String b = store.issue(Realm.TENANT, "acme", "u2", "bob", false, TTL, T0);
 
         assertTrue(store.peek(a, T0).isPresent(), "one account's grant is unaffected by another's");
         assertTrue(store.peek(b, T0).isPresent());

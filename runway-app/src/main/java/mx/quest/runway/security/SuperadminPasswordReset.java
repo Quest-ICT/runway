@@ -16,8 +16,12 @@ import java.util.Arrays;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import mx.quest.runway.storage.StorageLayout;
+import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.Yaml;
 import mx.quest.runway.storage.YamlStore;
+import mx.quest.runway.twofactor.AccountRef;
+import mx.quest.runway.twofactor.TwoFactorStore;
 
 /**
  * Sets the pinned application superadmin's password from the server's own command line, for when it is lost: in the
@@ -51,6 +55,9 @@ public final class SuperadminPasswordReset {
     /** The command-line switch that selects this tool instead of the server. */
     public static final String SWITCH = "--reset-superadmin-password";
 
+    /** The switch that removes the superadmin's second factor instead, and leaves the password alone. */
+    public static final String TWO_FACTOR_SWITCH = "--reset-superadmin-two-factor";
+
     private static final String FORCE = "--force";
     private static final String EXTERNAL = "--runway.storage.external=";
 
@@ -59,12 +66,21 @@ public final class SuperadminPasswordReset {
 
     /** Whether the command line asks for this tool. */
     public static boolean requested(String[] args) {
-        return args != null && Arrays.asList(args).contains(SWITCH);
+        return args != null && (Arrays.asList(args).contains(SWITCH) || Arrays.asList(args).contains(TWO_FACTOR_SWITCH));
     }
 
     /** Runs the tool on the real terminal and returns the process exit code (0 when the password was set). */
     public static int run(String[] args) {
         Options options = Options.of(args);
+        if (Arrays.asList(args).contains(TWO_FACTOR_SWITCH)) {
+            if (Arrays.asList(args).contains(SWITCH)) {
+                System.err.println("Run " + SWITCH + " and " + TWO_FACTOR_SWITCH + " one after the other. Nothing was "
+                        + "changed.");
+                return 2;
+            }
+            return removeTwoFactor(Path.of("external", "application.yml"), options.external(), options.force(),
+                    SuperadminPasswordReset::answers, System.out, System.err);
+        }
         char[] password;
         try {
             password = readPassword(System.console(), System.in, System.err);
@@ -124,13 +140,101 @@ public final class SuperadminPasswordReset {
             err.println("The new password must not be blank. Nothing was changed.");
             return 2;
         }
+        Superadmin found = find(configFile, externalOverride, force, probe, err);
+        if (found == null) {
+            return 1;
+        }
+        PasswordStrength strength;
+        try {
+            strength = strength(found.config(), found.external().resolve("platform.yml"));
+        } catch (IllegalArgumentException bad) {
+            err.println(bad.getMessage() + " Nothing was changed.");
+            return 1;
+        }
+        String hash = PasswordEncoders.argon2id(strength).encode(new String(password));
+        new UserStore(new YamlStore()).update(found.external().resolve(USERS), found.user().principalId(),
+                stored -> stored.withPasswordHash(hash));
+        journal(found, "appuser.password-reset", "The password is set", err);
+        out.println("The password of '" + found.user().username() + "' is set. Start Runway and sign in with it.");
+        try {
+            if (hasTwoFactor(found)) {
+                out.println("Two-factor sign-in is still on for it; to remove that too, run this with " + TWO_FACTOR_SWITCH
+                        + ".");
+            }
+        } catch (java.io.UncheckedIOException e) {
+            err.println(e.getMessage() + ": " + e.getCause().getMessage() + ". Until that file is repaired, or put back "
+                    + "from a copy, every sign-in of an account kept in it is refused.");
+        }
+        return 0;
+    }
+
+    /**
+     * Removes the superadmin's second factor, for when the phone and the recovery codes are lost: nobody else can do it.
+     * The password stays as it is.
+     *
+     * @return 0 when removed, or when there was none; 1 when refused (the reason is on {@code err})
+     */
+    static int removeTwoFactor(Path configFile, Path externalOverride, boolean force, PortProbe probe, PrintStream out,
+                               PrintStream err) {
+        Superadmin found = find(configFile, externalOverride, force, probe, err);
+        if (found == null) {
+            return 1;
+        }
+        String username = found.user().username();
+        try {
+            if (!hasTwoFactor(found)) {
+                out.println("'" + username + "' has no two-factor sign-in. Nothing was changed.");
+                return 0;
+            }
+            twoFactorOf(found).update(AccountRef.platform(found.user().principalId()), stored -> null);
+        } catch (java.io.UncheckedIOException e) {
+            err.println(e.getMessage() + ": " + e.getCause().getMessage() + ". Nothing was changed.");
+            return 1;
+        }
+        journal(found, "appuser.two-factor-removed", "Two-factor sign-in is removed", err);
+        out.println("Two-factor sign-in is removed from '" + username + "'. Start Runway, sign in with the password, and "
+                + "turn it on again on the Account screen.");
+        return 0;
+    }
+
+    private static boolean hasTwoFactor(Superadmin found) {
+        return twoFactorOf(found).find(AccountRef.platform(found.user().principalId())).isPresent();
+    }
+
+    private static TwoFactorStore twoFactorOf(Superadmin found) {
+        StorageProperties storage = new StorageProperties();
+        storage.setExternal(found.external());
+        return new TwoFactorStore(StorageLayout.from(storage), new YamlStore());
+    }
+
+    private static void journal(Superadmin found, String action, String done, PrintStream err) {
+        if ("false".equalsIgnoreCase(string(found.config(), "runway", "app-activity", "enabled").orElse("true").strip())) {
+            return;
+        }
+        try {
+            mx.quest.runway.log.AppActivityLog.appendOffline(found.external(), "cli", action,
+                    found.user().username() + " (from the command line)");
+        } catch (IOException e) {
+            err.println(done + ", but the activity log line could not be written: " + e.getMessage());
+        }
+    }
+
+    private static final String USERS = "app-users.yml";
+
+    /** The pinned superadmin, the data folder it is in and the server's configuration. */
+    private record Superadmin(User user, Path external, Map<String, Object> config) {
+    }
+
+    /** Finds the pinned superadmin once it is safe to change their files; {@code null} when not, said on {@code err}. */
+    private static Superadmin find(Path configFile, Path externalOverride, boolean force, PortProbe probe,
+                                   PrintStream err) {
         Map<String, Object> config;
         try {
             config = readConfig(configFile);
         } catch (IOException | RuntimeException e) {
             err.println("Could not read " + configFile + ": " + e.getMessage() + ". Run this from the installation "
                     + "folder (the one that holds external/), as the server runs. Nothing was changed.");
-            return 1;
+            return null;
         }
         // The data folder as the server finds it: the configured one, unless the command line names another.
         Path external = externalOverride != null ? externalOverride
@@ -139,13 +243,13 @@ public final class SuperadminPasswordReset {
         if (pin.isBlank()) {
             err.println("This platform has no application superadmin yet: finish the setup wizard instead. Nothing "
                     + "was changed.");
-            return 1;
+            return null;
         }
         if (!force) {
             String refusal = running(config, probe);
             if (refusal != null) {
                 err.println(refusal + " Nothing was changed.");
-                return 1;
+                return null;
             }
         }
         Path file = external.resolve("app-users.yml");
@@ -156,38 +260,19 @@ public final class SuperadminPasswordReset {
                 err.println(file + " belongs to '" + owner.getName() + "', and this runs as '" + me + "'. Run it as "
                         + "that user (for example: sudo -u " + owner.getName() + " java -jar …), so the service can "
                         + "still read the file. Nothing was changed.");
-                return 1;
+                return null;
             }
         } catch (IOException e) {
             err.println("Could not read " + file + ": " + e.getMessage() + ". Nothing was changed.");
-            return 1;
+            return null;
         }
         UserStore store = new UserStore(new YamlStore());
         Optional<User> master = store.findByPrincipalId(file, pin);
         if (master.isEmpty()) {
             err.println(file + " holds no user with the pinned id '" + pin + "'. Nothing was changed.");
-            return 1;
+            return null;
         }
-        PasswordStrength strength;
-        try {
-            strength = strength(config, external.resolve("platform.yml"));
-        } catch (IllegalArgumentException bad) {
-            err.println(bad.getMessage() + " Nothing was changed.");
-            return 1;
-        }
-        String hash = PasswordEncoders.argon2id(strength).encode(new String(password));
-        store.update(file, pin, stored -> stored.withPasswordHash(hash));
-        if (!"false".equalsIgnoreCase(string(config, "runway", "app-activity", "enabled").orElse("true").strip())) {
-            try {
-                mx.quest.runway.log.AppActivityLog.appendOffline(external, "cli", "appuser.password-reset",
-                        master.get().username() + " (from the command line)");
-            } catch (IOException e) {
-                err.println("The password is set, but the activity log line could not be written: "
-                        + e.getMessage());
-            }
-        }
-        out.println("The password of '" + master.get().username() + "' is set. Start Runway and sign in with it.");
-        return 0;
+        return new Superadmin(master.get(), external, config);
     }
 
     /**

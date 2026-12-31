@@ -27,6 +27,9 @@ public final class TenantConsolePaths {
     /** The tenant realm's single-path routes: sign-in, sign-out, password recovery. */
     public static final List<String> CONSOLE_ROUTES = List.of("/login", "/logout", "/forgot-password", "/reset");
 
+    /** Under it, one path per provider, where the providers send the browser back ({@code SsoSignIn}). */
+    public static final String PROVIDER_RETURN_PREFIX = "/login/sso";
+
     private TenantConsolePaths() {
     }
 
@@ -40,6 +43,7 @@ public final class TenantConsolePaths {
      * sign-out and recovery. {@link #isConsole} without the assets.
      */
     public static boolean isConsolePage(String path) {
-        return path != null && (AppRealmPaths.inNamespace(path, ADMIN_PREFIX) || CONSOLE_ROUTES.contains(path));
+        return path != null && (AppRealmPaths.inNamespace(path, ADMIN_PREFIX) || CONSOLE_ROUTES.contains(path)
+                || AppRealmPaths.isProviderReturn(path, PROVIDER_RETURN_PREFIX));
     }
 }

@@ -5,8 +5,11 @@ import mx.quest.runway.spi.model.PluginInfo;
 import mx.quest.runway.spi.service.AccessCheck;
 import mx.quest.runway.spi.service.ContentCatalogView;
 import mx.quest.runway.spi.service.ContentChanges;
+import mx.quest.runway.spi.service.ExternalSignIn;
 import mx.quest.runway.spi.service.Messages;
+import mx.quest.runway.spi.service.OneTimeCodes;
 import mx.quest.runway.spi.service.PluginSettings;
+import mx.quest.runway.spi.service.SecondFactor;
 import mx.quest.runway.spi.service.PluginSiteFiles;
 import mx.quest.runway.spi.service.RequestContext;
 import mx.quest.runway.spi.service.SitePages;
@@ -27,11 +30,11 @@ import org.springframework.core.annotation.Order;
  * Services are ordinary Spring beans, received as {@code @Bean} method parameters:
  * <ul>
  *   <li><b>plugin-scoped</b> — {@link PluginSettings}, {@link PluginSiteFiles}, {@link ContentChanges},
- *       {@link PluginInfo}: the host binds each to <i>this</i> plugin by the jar the injecting class
+ *       {@link OneTimeCodes}, {@link ExternalSignIn}, {@link PluginInfo}: the host binds each to <i>this</i> plugin by the jar the injecting class
  *       ({@code DemoPluginConfig}) was loaded from. Inject them in a class of your own jar — never from a {@code lib/}
  *       jar, and never with a bare {@code getBean}, both of which fail at startup;</li>
  *   <li><b>kernel singletons</b> — {@link Sites}, {@link RequestContext}, {@link AccessCheck}, {@link Messages},
- *       {@link SitePages}, {@link ContentCatalogView}.</li>
+ *       {@link SitePages}, {@link ContentCatalogView}, {@link SecondFactor}.</li>
  * </ul>
  *
  * <h2>Rules the kernel checks</h2>
@@ -72,6 +75,11 @@ public class DemoPluginConfig {
     @Bean
     public DemoShowcaseStore runwayDemoShowcaseStore(PluginSiteFiles files, ContentChanges changes) {
         return new DemoShowcaseStore(files, changes);
+    }
+
+    @Bean
+    public DemoMemberStore runwayDemoMemberStore(PluginSiteFiles files, OneTimeCodes codes) {
+        return new DemoMemberStore(files, codes);
     }
 
     // --- callbacks ---------------------------------------------------------------------------------------------
@@ -116,6 +124,12 @@ public class DemoPluginConfig {
         return new DemoEndpoints(access, notes, messages, settings, captcha);
     }
 
+    /** Signs the site's members in through a provider the operator set up; the kernel does the talking. */
+    @Bean
+    public DemoProviderSignIn runwayDemoProviderSignIn(ExternalSignIn signIn, Messages messages) {
+        return new DemoProviderSignIn(signIn, messages);
+    }
+
     /** A content source AND a SOURCE-phase listener (it drops its own cache before consumers re-read). */
     @Bean
     public DemoShowcaseSource runwayDemoShowcaseSource(DemoShowcaseStore store, Messages messages) {
@@ -135,7 +149,9 @@ public class DemoPluginConfig {
                                                              Messages messages, SitePages pages,
                                                              ContentCatalogView catalog, DemoNotesStore notes,
                                                              DemoShowcaseStore showcase, DemoActivity activity,
-                                                             PluginInfo self) {
-        return new DemoConsoleController(request, access, messages, pages, catalog, notes, showcase, activity, self);
+                                                             PluginInfo self, SecondFactor secondFactor,
+                                                             DemoMemberStore members) {
+        return new DemoConsoleController(request, access, messages, pages, catalog, notes, showcase, activity, self,
+                secondFactor, members);
     }
 }

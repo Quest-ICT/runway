@@ -8,6 +8,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
+import mx.quest.runway.web.LogSafe;
 import mx.quest.runway.console.OperatorMessageSource;
 import mx.quest.runway.log.AppActivityLog;
 import mx.quest.runway.log.SiteLogService;
@@ -123,7 +124,7 @@ public class PasswordRecoveryService {
         String needle = normalizeEmail(email);
         for (User user : appUsers.list()) {
             if (matches(user, needle)) {
-                sendLink(Realm.APPLICATION, null, user, brand, linkFor, locale);
+                sendLink(Realm.APPLICATION, null, user, false, brand, linkFor, locale);
             }
         }
     }
@@ -141,12 +142,12 @@ public class PasswordRecoveryService {
         Set<String> mailed = new HashSet<>();
         for (User user : siteUsers.list(siteId)) {
             if (matches(user, needle) && mailed.add(user.principalId())) {
-                sendLink(Realm.TENANT, siteId, user, brand, linkFor, locale);
+                sendLink(Realm.TENANT, siteId, user, false, brand, linkFor, locale);
             }
         }
         for (User master : tenantMasters.assignedTo(siteId)) {
             if (matches(master, needle) && mailed.add(master.principalId())) {
-                sendLink(Realm.TENANT, siteId, master, brand, linkFor, locale);
+                sendLink(Realm.TENANT, siteId, master, true, brand, linkFor, locale);
             }
         }
     }
@@ -159,15 +160,20 @@ public class PasswordRecoveryService {
         return normalizeEmail(email) != null;
     }
 
-    private void sendLink(Realm realm, String siteId, User user, String brand, Function<String, String> linkFor,
-                          Locale locale) {
+    private void sendLink(Realm realm, String siteId, User user, boolean superadmin, String brand,
+                          Function<String, String> linkFor, Locale locale) {
         if (!user.enabled()) {
             return; // never send a link to a disabled account
+        }
+        if (user.passwordHash().isEmpty()) { // it signs in through a provider only; a password would get round its rule
+            log.info("no recovery link for the account '{}': it has no password", LogSafe.value(user.username(), 80));
+            return;
         }
         if (withheld(realm, user)) {
             return;
         }
-        String token = tokens.issue(realm, siteId, user.principalId(), user.username(), TOKEN_TTL,
+        String token = tokens.issue(realm, siteId, user.principalId(), user.username(),
+                superadmin, TOKEN_TTL,
                 System.currentTimeMillis());
         // Asked again once the grant exists: a change of the mail account marks itself first and then revokes every
         // grant, so a link issued around that moment is either withheld here or revoked there.
@@ -271,7 +277,8 @@ public class PasswordRecoveryService {
     private ResetOutcome apply(RecoveryToken grant, String newPassword) {
         String hash = encoder.encode(newPassword);
         // Applied to the account as stored now, so one suspended or deleted since stays so.
-        UnaryOperator<User> change = user -> user.enabled() ? user.withPasswordHash(hash) : user;
+        UnaryOperator<User> change = user -> user.enabled() && !user.passwordHash().isEmpty()
+                ? user.withPasswordHash(hash) : user;
         if (grant.realm() == Realm.APPLICATION) {
             if (!changed(appUsers.update(grant.principalId(), change), hash)) {
                 return ResetOutcome.ACCOUNT_UNAVAILABLE;
@@ -280,16 +287,18 @@ public class PasswordRecoveryService {
             audit(Realm.APPLICATION, null, grant.username(), "recovery.completed", "password reset by email link");
             return ResetOutcome.OK;
         }
-        // TENANT: a site sub-user first, else a tenant-superadmin assigned to the site.
+        // TENANT: the kind of account the link was made for, and never the other one. A principal id alone does not say which:
+        // the site's file, which a site administrator can restore, may hold a superadmin's.
         String siteId = grant.siteId();
-        if (changed(siteUsers.update(siteId, grant.principalId(), change), hash)) {
+        if (Boolean.TRUE.equals(grant.superadmin())) {
+            if (changed(tenantMasters.update(grant.principalId(),
+                    user -> user.assignedTo(siteId) ? change.apply(user) : user), hash)) {
+                log.info("password reset via recovery for tenant-superadmin '{}' (via site '{}')", grant.username(), siteId);
+                audit(Realm.TENANT, siteId, grant.username(), "recovery.completed", "password reset by email link");
+                return ResetOutcome.OK;
+            }
+        } else if (changed(siteUsers.update(siteId, grant.principalId(), change), hash)) {
             log.info("password reset via recovery for TENANT sub-user '{}' of site '{}'", grant.username(), siteId);
-            audit(Realm.TENANT, siteId, grant.username(), "recovery.completed", "password reset by email link");
-            return ResetOutcome.OK;
-        }
-        if (changed(tenantMasters.update(grant.principalId(),
-                user -> user.assignedTo(siteId) ? change.apply(user) : user), hash)) {
-            log.info("password reset via recovery for tenant-superadmin '{}' (via site '{}')", grant.username(), siteId);
             audit(Realm.TENANT, siteId, grant.username(), "recovery.completed", "password reset by email link");
             return ResetOutcome.OK;
         }

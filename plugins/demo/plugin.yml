@@ -7,12 +7,13 @@
 # =============================================================================
 id: runway-demo
 name: Runway Demo (Kitchen-Sink Plugin)
-version: 2.1.1
+version: 2.2.0
 
 # The lowest SPI level this plugin needs; a kernel below it BLOCKS the plugin at startup with a reason. Declare the
 # floor of the NEWEST type you use: without it, an older kernel would load the plugin and fail at the first request
-# that touches a missing type. SPI 1.0.0 is the frozen 1.x contract.
-requiresSpi: ">=1.0.0"
+# that touches a missing type. 1.3.0 brought SecondFactor and OneTimeCodes, which the console
+# screen uses, and ExternalSignIn, which the /demo/sign-in routes use.
+requiresSpi: ">=1.3.0"
 
 # The @Configuration registered into the host context before refresh. Its package lives OUTSIDE
 # mx.quest.runway (mx.quest.demo) so the host never scans it, and every bean it defines is named runwayDemo…
@@ -29,9 +30,11 @@ mainClass: mx.quest.demo.DemoPluginConfig
 #     feedback form. A TRANSFER copy of a site (the one handed to someone outside the organisation) leaves it out
 #     and lists it in the archive's manifest; a FULL backup keeps it. Paths are relative to
 #     sites/<id>/plugins/runway-demo/ (end a folder with "/"). showcase.yml is published content, not personal.
+#     member.yml holds the demo member's sealed secret and the hashes of its recovery codes: an account, so personal.
 siteData:
   personal:
     - notes.yml
+    - member.yml
 
 # --- Grantable control-point permissions (namespaced <id>|<declId> in the catalog) -------------------
 # `settings` is the reserved id that gates this plugin's per-tenant settings form.

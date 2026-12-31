@@ -66,20 +66,21 @@ public class RecoveryTokenStore {
      * @param siteId      the account's site for a {@link Realm#TENANT} account; {@code null} for application
      * @param principalId the account's stable id
      * @param username    the account's login name (for the reset page + audit)
+     * @param superadmin  whether it is a site superadmin rather than one of the site's own users
      * @param ttl         how long the link stays valid
      * @param nowEpochMs  the current wall-clock instant (injected so callers/tests control time)
      * @return the plaintext token for the emailed link
      */
     public synchronized String issue(Realm realm, String siteId, String principalId, String username,
-                                     Duration ttl, long nowEpochMs) {
+                                     boolean superadmin, Duration ttl, long nowEpochMs) {
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes());
         RecoveryToken grant = new RecoveryToken(sha256Hex(token), realm, siteId, principalId, username,
-                nowEpochMs + ttl.toMillis());
+                nowEpochMs + ttl.toMillis(), superadmin);
 
         List<RecoveryToken> live = new ArrayList<>(liveTokens(nowEpochMs));
         // Drop any prior grant for the same account (realm + site + principal): one live link per account.
         live.removeIf(t -> t.realm() == realm && Objects.equals(t.siteId(), siteId)
-                && t.principalId().equals(principalId));
+                && t.principalId().equals(principalId) && Boolean.TRUE.equals(t.superadmin()) == superadmin);
         live.add(grant);
         if (live.size() > MAX_ENTRIES) {
             // Keep the newest MAX_ENTRIES by expiry (a proxy for recency), dropping the oldest.

@@ -9,6 +9,11 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import mx.quest.runway.crypto.AesGcmSecretCipher;
+import mx.quest.runway.security.RunwaySecurityProperties;
+import mx.quest.runway.twofactor.AccountRef;
+import mx.quest.runway.twofactor.Enrolment;
+import mx.quest.runway.twofactor.TwoFactorStore;
 import java.util.Locale;
 import java.util.Set;
 import mx.quest.runway.security.Roles;
@@ -145,17 +150,20 @@ class BackupRestoreOptionsTest {
     }
 
     @Test
-    void anArchivedAccountNamedLikeAnApiTokenComesBackWithAWarning() throws IOException {
+    void anArchivedAccountWithAReservedNameComesBackWithAWarning() throws IOException {
         new YamlStore().write(layout.siteDir("alpha").resolve("users.yml"),
-                new mx.quest.runway.security.UserFile(List.of(user("api:7Hq2", true))));
+                new mx.quest.runway.security.UserFile(List.of(user("api:7Hq2", true), user("system", true))));
         byte[] archive = backup("alpha");
         users("alpha", user("new-admin", true));
         RestoreOptions options = RestoreOptions.platform(RestoreOptions.Users.REPLACE, RestoreOptions.Routing.KEEP);
         for (RestoreReport report : List.of(svc.inspect("alpha", new ByteArrayInputStream(archive), options),
                 svc.restore("alpha", new ByteArrayInputStream(archive), options))) {
-            assertThat(report.warnings()).anyMatch(w -> w.contains("api:7Hq2") && w.contains("reserved"));
+            for (String name : List.of("api:7Hq2", "system")) {
+                assertThat(report.warnings()).anyMatch(w -> w.contains("'" + name + "' has a reserved name")
+                        && w.contains("the server itself"));
+            }
         }
-        assertThat(usernames("alpha")).containsExactly("api:7Hq2");
+        assertThat(usernames("alpha")).containsExactlyInAnyOrder("api:7Hq2", "system");
     }
 
     @Test
@@ -275,6 +283,112 @@ class BackupRestoreOptionsTest {
         assertThat(svc.restore("alpha", new ByteArrayInputStream(transfer.toByteArray()),
                 RestoreOptions.site(RestoreOptions.Users.REPLACE)).warnings())
                 .as("a site without accounts loses none").doesNotContain(BackupService.NO_ACCOUNTS_LEFT);
+    }
+
+    private void secondFactors(String key, User... users) {
+        RunwaySecurityProperties security = new RunwaySecurityProperties();
+        security.setSecretKey(key);
+        AesGcmSecretCipher cipher = new AesGcmSecretCipher(security);
+        TwoFactorStore store = new TwoFactorStore(layout, new YamlStore());
+        store.list("alpha").forEach(e -> store.update(AccountRef.siteUser("alpha", e.principalId()), old -> null));
+        for (User user : users) {
+            store.update(AccountRef.siteUser("alpha", user.principalId()), none -> new Enrolment(user.principalId(), key,
+                    cipher.encrypt("SECRET"), List.of(), 1, 1, 0, 0, List.of()));
+        }
+        svc.useSecretCipher(cipher);
+    }
+
+    private List<String> secondFactors() {
+        return new TwoFactorStore(layout, new YamlStore()).list("alpha").stream().map(Enrolment::principalId).toList();
+    }
+
+    /** Second factors go with the accounts, never into a transfer copy, and a weaker sign-in is said by the dry run too. */
+    @Test
+    void secondFactorsTravelWithTheAccountsAndALossIsSaid() throws IOException {
+        User admin = user("admin", true);
+        User other = user("other", true);
+        users("alpha", admin, other);
+        byte[] before = backup("alpha");
+        secondFactors("key one", admin);
+        Path settings = layout.siteDir("alpha").resolve("sign-in.yml");
+        Files.writeString(settings, "twoFactorRequired: true\n");
+        byte[] with = backup("alpha");
+
+        restoreSaying(with, RestoreOptions.Users.REPLACE);
+        assertThat(secondFactors()).containsExactly(admin.principalId());
+        restoreSaying(before, RestoreOptions.Users.KEEP);
+        assertThat(secondFactors()).containsExactly(admin.principalId());
+        assertThat(settings).exists();
+        restoreSaying(before, RestoreOptions.Users.REPLACE, BackupService.TWO_FACTOR_LOST,
+                BackupService.TWO_FACTOR_NOT_REQUIRED);
+        assertThat(secondFactors()).isEmpty();
+        assertThat(settings).doesNotExist();
+
+        secondFactors("key two", admin);
+        restoreSaying(with, RestoreOptions.Users.REPLACE, BackupService.TWO_FACTOR_OLDER,
+                BackupService.TWO_FACTOR_UNREADABLE);
+        assertThat(secondFactors()).containsExactly(admin.principalId());
+
+        for (RestoreOptions.Users choice : List.of(RestoreOptions.Users.REPLACE, RestoreOptions.Users.NONE)) {
+            var created = svc.createFromBackup("copy-" + choice.name().toLowerCase(Locale.ROOT), "Copy", List.of(),
+                    new ByteArrayInputStream(with), choice, RestoreOptions.SearchEnginesChoice.FROM_BACKUP);
+            assertThat(created.warnings().contains(BackupService.TWO_FACTOR_UNREADABLE)).as("a site made from it, %s", choice)
+                    .isEqualTo(choice == RestoreOptions.Users.REPLACE);
+        }
+
+        TwoFactorStore store = new TwoFactorStore(layout, new YamlStore());
+        AccountRef account = AccountRef.siteUser("alpha", admin.principalId());
+        store.update(account, e -> new Enrolment(e.principalId(), e.id(), e.secret(), List.of("old"), 1, 1, 0, 0, List.of()));
+        byte[] oldCodes = backup("alpha");
+        restoreSaying(oldCodes, RestoreOptions.Users.REPLACE, BackupService.TWO_FACTOR_UNREADABLE);
+        store.update(account, e -> new Enrolment(e.principalId(), e.id(), e.secret(), List.of("new"), 1, 1, 0, 0, List.of()));
+        restoreSaying(oldCodes, RestoreOptions.Users.REPLACE, BackupService.TWO_FACTOR_OLDER,
+                BackupService.TWO_FACTOR_UNREADABLE);
+        Path file = layout.siteDir("alpha").resolve(TwoFactorStore.FILE);
+        String good = Files.readString(file);
+        Files.writeString(file, "accounts:\n");
+        byte[] damaged = backup("alpha");
+        Files.writeString(file, good);
+        restoreSaying(damaged, RestoreOptions.Users.REPLACE, BackupService.TWO_FACTOR_LOST, BackupService.TWO_FACTOR_DAMAGED);
+        restoreSaying(oldCodes, RestoreOptions.Users.REPLACE, BackupService.TWO_FACTOR_UNREADABLE);
+
+        ByteArrayOutputStream transfer = new ByteArrayOutputStream();
+        svc.backup("alpha", transfer, BackupService.BackupPurpose.TRANSFER);
+        try (var zip = new java.util.zip.ZipInputStream(new ByteArrayInputStream(transfer.toByteArray()))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                assertThat(entry.getName()).doesNotContain("two-factor");
+            }
+        }
+    }
+
+    /** Whose account is whose at a sign-in provider belongs to the accounts: it comes with them, or stays with them. */
+    @Test
+    void providerLinksTravelWithTheAccountsAndNeverInATransfer() throws IOException {
+        Path file = layout.siteDir("alpha").resolve("sso-links.yml");
+        Files.writeString(file, "links: []\n# archived\n");
+        byte[] archive = backup("alpha");
+        Files.writeString(file, "links: []\n# mine\n");
+        svc.restore("alpha", new ByteArrayInputStream(archive), RestoreOptions.site(RestoreOptions.Users.KEEP));
+        assertThat(file).content().contains("mine");
+        svc.restore("alpha", new ByteArrayInputStream(archive), RestoreOptions.platform(RestoreOptions.Users.REPLACE,
+                RestoreOptions.Routing.KEEP));
+        assertThat(file).content().contains("archived");
+        ByteArrayOutputStream transfer = new ByteArrayOutputStream();
+        svc.backup("alpha", transfer, BackupService.BackupPurpose.TRANSFER);
+        try (var zip = new java.util.zip.ZipInputStream(new ByteArrayInputStream(transfer.toByteArray()))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                assertThat(entry.getName()).doesNotContain("sso-links");
+            }
+        }
+    }
+
+    private void restoreSaying(byte[] archive, RestoreOptions.Users users, String... expected) throws IOException {
+        List<String> all = List.of(BackupService.TWO_FACTOR_LOST, BackupService.TWO_FACTOR_OLDER, BackupService.TWO_FACTOR_DAMAGED, BackupService.TWO_FACTOR_UNREADABLE,
+                BackupService.TWO_FACTOR_NOT_REQUIRED);
+        assertThat(svc.inspect("alpha", new ByteArrayInputStream(archive), RestoreOptions.site(users)).warnings())
+                .as("dry run").filteredOn(all::contains).containsExactly(expected);
+        assertThat(svc.restore("alpha", new ByteArrayInputStream(archive), RestoreOptions.site(users)).warnings())
+                .filteredOn(all::contains).containsExactly(expected);
     }
 
     /** The strict policy follows the archive, and a change of it is said, by the dry run too. */

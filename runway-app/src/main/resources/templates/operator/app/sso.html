@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Single sign-on</title></head>
+<body>
+<div id="content">
+    <div class="page-header d-print-none mb-3">
+        <div class="row align-items-center">
+            <div class="col">
+                <div class="page-pretitle" id="so-pretitle">Application</div>
+                <h2 class="page-title" id="so-heading">Single sign-on</h2>
+            </div>
+        </div>
+    </div>
+    <div class="alert alert-info" role="note"><div id="so-intro">People can sign in with an account they have elsewhere.</div></div>
+    <div class="alert alert-danger" role="alert" id="so-unreadable">The stored settings cannot be read.</div>
+    <div class="alert alert-warning" role="alert" id="so-nokey">This server cannot store the secret.</div>
+
+    <div class="card mb-3 rw-anchor" id="so-provider">
+        <div class="card-header">
+            <h3 class="card-title"><span class="so-name">Provider</span> <code class="so-id text-secondary small">id</code>
+                <span class="so-off badge bg-secondary-lt">Off</span>
+                <span class="so-broken badge bg-red-lt">Does not work: no secret</span></h3>
+            <div class="card-actions d-flex gap-2">
+                <form method="post" class="so-check-form m-0"><input class="so-csrf" type="hidden" name="_csrf" value="">
+                    <button type="submit" class="btn btn-sm so-check">Check</button></form>
+                <form method="post" class="so-remove-form m-0"><input class="so-csrf" type="hidden" name="_csrf" value="">
+                    <button type="submit" class="btn btn-sm btn-outline-danger so-remove">Remove</button></form>
+            </div>
+        </div>
+        <div class="card-body">
+            <div class="alert alert-danger so-closed" role="alert">A console refuses passwords and nobody can sign in through this provider.</div>
+            <form method="post" action="/__app/sso" class="row g-2 so-edit" autocomplete="off">
+                <input class="so-csrf" type="hidden" name="_csrf" value="">
+                <input class="so-e-id" type="hidden" name="id" value="">
+                <div class="col-md-3"><label class="form-label"><span class="so-l-name">Name</span>
+                    <input class="form-control so-e-name" name="name" required maxlength="80"></label></div>
+                <div class="col-md-5"><label class="form-label w-100"><span class="so-l-issuer">Issuer</span>
+                    <input class="form-control so-e-issuer" name="issuer" required maxlength="500" spellcheck="false"></label></div>
+                <div class="col-md-4"><label class="form-label w-100"><span class="so-l-client">Client id</span>
+                    <input class="form-control so-e-client" name="clientId" required maxlength="500" spellcheck="false"></label></div>
+                <div class="col-md-4"><label class="form-label w-100"><span class="so-l-secret">Client secret</span>
+                    <input class="form-control so-e-secret" name="clientSecret" type="password" maxlength="500" autocomplete="new-password"></label>
+                    <small class="form-hint so-secret-hint">Empty keeps the stored one.</small></div>
+                <div class="col-md-8 pt-md-4">
+                    <label class="form-check"><input class="form-check-input so-e-enabled" type="checkbox" name="enabled" value="1">
+                        <span class="form-check-label so-l-enabled">On</span></label>
+                    <label class="form-check"><input class="form-check-input so-e-mfa" type="checkbox" name="checksSecondFactor" value="1">
+                        <span class="form-check-label so-l-mfa">The provider asks for a second factor itself</span></label></div>
+                <div class="col-12"><button type="submit" class="btn btn-primary so-save">Save</button></div>
+            </form>
+        </div>
+        <div class="table-responsive">
+            <table class="table table-vcenter card-table">
+                <thead><tr>
+                    <th scope="col" class="so-h-console">Console</th>
+                    <th scope="col" class="so-h-use">What it does with the provider</th>
+                    <th scope="col" class="so-h-create">New accounts</th>
+                    <th scope="col" class="w-1 so-h-actions">Actions</th>
+                </tr></thead>
+                <tbody>
+                <tr class="so-row rw-anchor">
+                    <td><span class="so-r-name">Site</span> <code class="so-r-id text-secondary small">site</code>
+                        <div class="text-secondary small so-r-return"><span class="so-r-label">Return address</span>: <code class="so-r-address user-select-all text-break">https://example.org/login/sso/id</code></div>
+                        <div class="text-secondary small so-r-now"><span class="so-r-now-label">The address you are using now</span>: <code class="so-r-now-address user-select-all text-break">https://ops.example.org/app/login/sso/id</code></div>
+                        <div class="text-warning small so-r-noaddress">No address of its own.</div></td>
+                    <td><form method="post" class="so-use m-0"><input class="so-csrf" type="hidden" name="_csrf" value="">
+                            <input class="so-u-site" type="hidden" name="siteId" value=""></form>
+                        <label class="form-check mb-1"><input class="form-check-input so-u-signin" type="checkbox" name="signIn" value="1">
+                            <span class="form-check-label so-l-signin">People sign in through it</span></label>
+                        <label class="form-check mb-1"><input class="form-check-input so-u-required" type="checkbox" name="required" value="1">
+                            <span class="form-check-label so-l-required">Refuse passwords</span></label>
+                        <label class="form-check mb-0 so-u-plugins-row"><input class="form-check-input so-u-plugins" type="checkbox" name="plugins" value="1">
+                            <span class="form-check-label so-l-plugins">The site's plugins may use it</span></label></td>
+                    <td><div class="d-flex flex-wrap gap-1">
+                        <input class="form-control form-control-sm so-u-claim" name="claim" maxlength="500" style="width:7rem" aria-label="Claim" placeholder="groups" spellcheck="false">
+                        <input class="form-control form-control-sm so-u-value" name="value" maxlength="500" style="width:12rem" aria-label="Value" spellcheck="false">
+                        <select class="form-select form-select-sm so-u-role" name="role" style="width:10rem" aria-label="Role"><option value="OPERATOR">Operator</option></select></div></td>
+                    <td><button type="submit" class="btn btn-sm so-u-save">Save</button></td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="card-footer so-more">
+            <form method="get" action="/__app/sso" class="so-more-form d-flex flex-wrap align-items-center gap-2 m-0">
+                <input class="so-m-provider" type="hidden" name="provider" value="">
+                <select class="form-select form-select-sm w-auto so-m-site" name="site" aria-label="Site"><option value="site">Site</option></select>
+                <button type="submit" class="btn btn-sm so-m-show">Add a site</button>
+            </form>
+        </div>
+    </div>
+
+    <div class="card" id="so-new">
+        <div class="card-header"><h3 class="card-title" id="so-l-add">Add a provider</h3></div>
+        <div class="card-body">
+            <form method="post" action="/__app/sso" class="row g-2" id="so-add" autocomplete="off">
+                <input class="so-csrf" type="hidden" name="_csrf" value="">
+                <input type="hidden" name="adding" value="1">
+                <div class="col-md-2"><label class="form-label" id="so-l-id" for="so-n-id">Id</label>
+                    <input class="form-control" id="so-n-id" name="id" required pattern="[a-z0-9]([a-z0-9\-]{0,38}[a-z0-9])?" placeholder="microsoft" spellcheck="false"></div>
+                <div class="col-md-4"><label class="form-label so-l-name" for="so-n-name">Name</label>
+                    <input class="form-control" id="so-n-name" name="name" required maxlength="80" placeholder="Microsoft"></div>
+                <div class="col-md-6"><label class="form-label so-l-issuer" for="so-n-issuer">Issuer</label>
+                    <input class="form-control" id="so-n-issuer" name="issuer" required maxlength="500" placeholder="https://login.microsoftonline.com/&lt;tenant id&gt;/v2.0" spellcheck="false"></div>
+                <div class="col-md-6"><label class="form-label so-l-client" for="so-n-client">Client id</label>
+                    <input class="form-control" id="so-n-client" name="clientId" required maxlength="500" spellcheck="false"></div>
+                <div class="col-md-6"><label class="form-label so-l-secret" for="so-n-secret">Client secret</label>
+                    <input class="form-control" id="so-n-secret" name="clientSecret" type="password" required maxlength="500" autocomplete="new-password"></div>
+                <div class="col-12"><label class="form-check"><input class="form-check-input" type="checkbox" id="so-n-mfa" name="checksSecondFactor" value="1">
+                    <span class="form-check-label so-l-mfa">The provider asks for a second factor itself</span></label></div>
+                <div class="col-12"><button type="submit" class="btn btn-primary" id="so-create">Add</button></div>
+            </form>
+            <details class="mt-3" id="so-addresses">
+                <summary id="so-addresses-title">Return addresses to register at the provider</summary>
+                <p class="text-secondary small mt-2 mb-1" id="so-addresses-hint">Put the id you give the provider in place of &lt;id&gt;.</p>
+                <ul class="list-unstyled small mb-0" id="so-addresses-list"><li><span class="so-a-name">Console</span>: <code class="so-a-address text-break">https://example.org/login/sso/id</code></li></ul>
+            </details>
+        </div>
+    </div>
+</div>
+</body>
+</html>

@@ -25,7 +25,11 @@ public class LoginAttemptEventListener {
 
     @EventListener
     public void onSuccess(AuthenticationSuccessEvent event) {
-        clientIp(event.getAuthentication()).ifPresent(gate::recordSuccess);
+        // Coming in through a provider proves nothing about the passwords tried from this address: whoever can do it could
+        // otherwise clear the count, or a lockout, and go on guessing.
+        if (!(event.getAuthentication().getPrincipal() instanceof RunwayUserDetails person) || person.sso() == null) {
+            clientIp(event.getAuthentication()).ifPresent(gate::recordSuccess);
+        }
     }
 
     @EventListener

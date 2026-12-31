@@ -32,6 +32,10 @@ public class WizardController {
     private final WizardService wizard;
     private final AssetVersion assetVersion;
 
+    /** What {@code User.reservedUsername} refuses, said by the browser before the form is sent. */
+    private static final String USERNAME_RULE = " pattern=\"(?!\\s*([aA][pP][iI]:|([sS][yY][sS][tT][eE][mM]|[cC][lL][iI])"
+            + "\\s*$)).*\" title=\"Not starting with api:, and not system or cli\"";
+
     public WizardController(WizardService wizard, AssetVersion assetVersion) {
         this.wizard = wizard;
         this.assetVersion = assetVersion;
@@ -49,7 +53,7 @@ public class WizardController {
                         + "<p class=\"text-secondary small mb-3\">Runs the platform: sites, plugins, application users.</p>"
                         + "<div class=\"mb-3\"><label class=\"form-label\" for=\"w-user\">Username</label>"
                         + "<input id=\"w-user\" name=\"username\" class=\"form-control\" autocomplete=\"username\" autofocus required"
-                        + " pattern=\"(?![aA][pP][iI]:).*\" title=\"Not starting with api:\"></div>"
+                        + USERNAME_RULE + "></div>"
                         + "<div class=\"mb-3\"><label class=\"form-label\" for=\"w-name\">Display name</label>"
                         + "<input id=\"w-name\" name=\"displayName\" class=\"form-control\"></div>"
                         + "<div class=\"mb-3\"><label class=\"form-label\" for=\"w-email\">Recovery email</label>"
@@ -62,7 +66,7 @@ public class WizardController {
                         + " site realm — the two realms never cross.</p>"
                         + "<div class=\"mb-3\"><label class=\"form-label\" for=\"w-suser\">Username</label>"
                         + "<input id=\"w-suser\" name=\"siteAdminUsername\" class=\"form-control\" autocomplete=\"off\" required"
-                        + " pattern=\"(?![aA][pP][iI]:).*\" title=\"Not starting with api:\"></div>"
+                        + USERNAME_RULE + "></div>"
                         + "<div class=\"mb-3\"><label class=\"form-label\" for=\"w-semail\">Recovery email</label>"
                         + "<input id=\"w-semail\" name=\"siteAdminEmail\" type=\"email\" class=\"form-control\"></div>"
                         + "<div class=\"mb-3\"><label class=\"form-label\" for=\"w-spw\">Password</label>"

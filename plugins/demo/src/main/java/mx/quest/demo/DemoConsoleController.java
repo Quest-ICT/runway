@@ -7,6 +7,7 @@ import java.util.Map;
 import java.util.Optional;
 import mx.quest.runway.spi.RunwaySpi;
 import mx.quest.runway.spi.model.CatalogEntry;
+import mx.quest.runway.spi.model.CodeSetup;
 import mx.quest.runway.spi.model.Finding;
 import mx.quest.runway.spi.model.InstallResult;
 import mx.quest.runway.spi.model.PluginInfo;
@@ -17,6 +18,7 @@ import mx.quest.runway.spi.service.ConsoleScreen;
 import mx.quest.runway.spi.service.ContentCatalogView;
 import mx.quest.runway.spi.service.Messages;
 import mx.quest.runway.spi.service.RequestContext;
+import mx.quest.runway.spi.service.SecondFactor;
 import mx.quest.runway.spi.service.SitePages;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -97,11 +99,15 @@ public class DemoConsoleController {
     public record PathCheck(String path, boolean safe, boolean servable, String ownerSlug) {
     }
 
+    /** The demo member as the screen shows it; {@code setup} only until the first code. */
+    public record Member(boolean available, boolean exists, boolean active, boolean unreadable, CodeSetup setup) {
+    }
+
     /** Everything the screen shows, built per request. */
     public record Screen(SiteView site, String pluginVersion, String builtSpi, String runningSpi,
                          int noteCount, List<Note> notes, String showcaseText, String showcasePath,
                          String starterPath, int catalogTotal, List<CatalogRow> catalog,
-                         List<DemoActivity.Entry> activity, PathCheck pathCheck) {
+                         List<DemoActivity.Entry> activity, PathCheck pathCheck, boolean codeAsked, Member member) {
     }
 
     private final RequestContext request;
@@ -113,10 +119,15 @@ public class DemoConsoleController {
     private final DemoShowcaseStore showcase;
     private final DemoActivity activity;
     private final PluginInfo self;
+    private final SecondFactor secondFactor;
+    private final DemoMemberStore members;
 
     public DemoConsoleController(RequestContext request, AccessCheck access, Messages messages, SitePages pages,
                                  ContentCatalogView catalog, DemoNotesStore notes, DemoShowcaseStore showcase,
-                                 DemoActivity activity, PluginInfo self) {
+                                 DemoActivity activity, PluginInfo self, SecondFactor secondFactor,
+                                 DemoMemberStore members) {
+        this.secondFactor = secondFactor;
+        this.members = members;
         this.request = request;
         this.access = access;
         this.messages = messages;
@@ -145,7 +156,8 @@ public class DemoConsoleController {
                 RunwaySpi.runtimeVersion(), notes.count(siteId), notes.recent(siteId, 10),
                 current.map(Showcase::text).orElse(null), DemoShowcaseSource.PATH,
                 pages.pathOf(siteId, STARTER_SLUG).orElse(""), entries.size(), rows, activity.recent(siteId),
-                path == null || path.isBlank() ? null : check(site, path.strip())));
+                path == null || path.isBlank() ? null : check(site, path.strip()), secondFactor.active(),
+                memberOf(site)));
         model.addAttribute(ConsoleScreen.CONTENT_TEMPLATE, CONTENT);
         model.addAttribute(ConsoleScreen.PAGE_TITLE_KEY, TITLE_KEY);
         return ConsoleScreen.LAYOUT_VIEW;
@@ -176,6 +188,103 @@ public class DemoConsoleController {
             return back(flash, FLASH_ERROR, console("runwaydemo.console.ioError", "The change could not be saved."));
         }
         return back(flash, FLASH, console("runwaydemo.console.note.added", "Note added."));
+    }
+
+    /**
+     * Deletes every note, which cannot be undone: so someone with two-factor sign-in types a code first. The decision rests
+     * on {@link SecondFactor#confirm} alone; {@code active()} only says whether to show the field. The host counts wrong
+     * codes. An action that <em>must</em> have a second factor would accept {@code OK} only.
+     */
+    @PostMapping("/notes/clear")
+    @PreAuthorize(GATE)
+    public String clearNotes(@RequestParam(name = "code", required = false) String code, RedirectAttributes flash) {
+        String siteId = boundSite().id();
+        SecondFactor.Result result = secondFactor.confirm(code);
+        if (result != SecondFactor.Result.OK && result != SecondFactor.Result.NOT_ACTIVE) {
+            return back(flash, FLASH_ERROR, result == SecondFactor.Result.WRONG
+                    ? console("runwaydemo.console.code.wrong", "That code is not right.")
+                    : console("runwaydemo.console.code.refused", "No code is accepted now. Try again later."));
+        }
+        try {
+            notes.clear(siteId);
+        } catch (UncheckedIOException e) {
+            log.warn("runway-demo could not clear the notes of site {}: {}", siteId, e.toString());
+            return back(flash, FLASH_ERROR, console("runwaydemo.console.ioError", "The change could not be saved."));
+        }
+        return back(flash, FLASH, console("runwaydemo.console.notes.cleared", "Every note was deleted."));
+    }
+
+    /** Sets up the demo member's authenticator app: the next screen shows the QR code. */
+    @PostMapping("/member/start")
+    @PreAuthorize(GATE)
+    public String startMember(RedirectAttributes flash) {
+        SiteView site = boundSite();
+        if (!members.available()) {
+            return back(flash, FLASH_ERROR, console("runwaydemo.console.member.noKey",
+                    "This server has no secret key to encrypt the member's secret with."));
+        }
+        return change(flash, () -> {
+            members.start(site.id(), site.displayName());
+            return console("runwaydemo.console.member.started", "Scan the QR code, then type the first code.");
+        });
+    }
+
+    /** Checks a code of the demo member, as their sign-in would after the password. */
+    @PostMapping("/member/check")
+    @PreAuthorize(GATE)
+    public String checkMember(@RequestParam(name = "code", defaultValue = "") String code, RedirectAttributes flash) {
+        String siteId = boundSite().id();
+        DemoMemberStore.Checked checked;
+        try {
+            checked = members.check(siteId, code);
+        } catch (UncheckedIOException e) {
+            log.warn("runway-demo could not check a member's code on site {}: {}", siteId, e.toString());
+            return back(flash, FLASH_ERROR, console("runwaydemo.console.ioError", "The change could not be saved."));
+        }
+        if (!checked.recoveryCodes().isEmpty()) {
+            flash.addFlashAttribute("runwayDemoRecovery", checked.recoveryCodes()); // shown once
+        }
+        return switch (checked.answer()) {
+            case ACCEPTED -> back(flash, FLASH, console("runwaydemo.console.member.ok", "Right: the member would be in."));
+            case RECOVERY_USED -> back(flash, FLASH, console("runwaydemo.console.member.recovery",
+                    "Recovery code accepted, and used up."));
+            case WRONG -> back(flash, FLASH_ERROR, console("runwaydemo.console.code.wrong", "That code is not right."));
+            case REFUSED -> back(flash, FLASH_ERROR, console("runwaydemo.console.member.refused",
+                    "Too many wrong codes: only a recovery code is accepted now."));
+            case UNREADABLE -> back(flash, FLASH_ERROR, console("runwaydemo.console.member.unreadable",
+                    "The member was set up on a server with another key. Remove it and start again."));
+            case NO_MEMBER -> back(flash, FLASH_ERROR, console("runwaydemo.console.member.none", "There is no member yet."));
+        };
+    }
+
+    @PostMapping("/member/remove")
+    @PreAuthorize(GATE)
+    public String removeMember(RedirectAttributes flash) {
+        String siteId = boundSite().id();
+        return change(flash, () -> {
+            members.remove(siteId);
+            return console("runwaydemo.console.member.removed", "Demo member removed.");
+        });
+    }
+
+    private String change(RedirectAttributes flash, java.util.function.Supplier<String> change) {
+        try {
+            return back(flash, FLASH, change.get());
+        } catch (UncheckedIOException e) {
+            log.warn("runway-demo could not change the demo member: {}", e.toString());
+            return back(flash, FLASH_ERROR, console("runwaydemo.console.ioError", "The change could not be saved."));
+        }
+    }
+
+    private Member memberOf(SiteView site) {
+        try {
+            Optional<DemoMember> member = members.member(site.id());
+            return new Member(members.available(), member.isPresent(), member.map(DemoMember::active).orElse(false), false,
+                    members.setup(site.id(), site.displayName()).orElse(null));
+        } catch (UncheckedIOException e) {
+            log.warn("runway-demo could not read the demo member of site {}: {}", site.id(), e.toString());
+            return new Member(members.available(), true, false, true, null);
+        }
     }
 
     /** Publishes the showcase page; the store announces the change with {@code ContentChanges}. */

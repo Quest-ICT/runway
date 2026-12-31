@@ -90,4 +90,16 @@
     <!-- Accessible names for the reset form's unlabelled fields; the placeholder is localized too. -->
     <attr sel=".a11y-user" th:attr="aria-label=#{op.a11y.user}"/>
     <attr sel=".a11y-newpass" th:attr="aria-label=#{op.a11y.newPassword},placeholder=#{op.a11y.newPassword}"/>
+    <!-- Two-factor sign-in: who has it, and removing it for someone who lost their phone. Never on one's own row: that is
+         on the Account screen, with password and code. -->
+    <attr sel="#tu-row//.t-2f" th:if="${twoFactorOn.contains(u.principalId())}" th:text="#{op.users.twoFactorBadge}"/>
+    <attr sel="#tu-row//.t-2f-remove" th:if="${twoFactorOn.contains(u.principalId()) and canManage and manageable.contains(u.principalId()) and u.principalId() != selfId}"
+          th:attr="action='/__admin/users/' + ${u.principalId()} + '/remove-two-factor'"/>
+    <attr sel="#tu-row//.t-2f-btn" th:text="#{op.users.twoFactorRemove}"
+          th:attr="title=#{op.users.twoFactorRemove.tip},data-confirm=#{op.users.twoFactorRemove.confirm(${u.username()})}"/>
+    <attr sel="#tu-row//.t-sso" th:if="${providerLinked.contains(u.principalId())}" th:text="#{op.users.providerBadge}"/>
+    <attr sel="#tu-row//.t-sso-remove" th:if="${providerLinked.contains(u.principalId()) and canManage and manageable.contains(u.principalId()) and u.principalId() != selfId}"
+          th:attr="action='/__admin/users/' + ${u.principalId()} + '/remove-provider-links'"/>
+    <attr sel="#tu-row//.t-sso-btn" th:text="#{op.users.providerLinksRemove}"
+          th:attr="title=#{op.users.providerLinksRemove.tip},data-confirm=#{op.users.providerLinksRemove.confirm(${u.username()})}"/>
 </thlogic>

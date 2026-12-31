@@ -636,6 +636,22 @@ API (`POST /__api/v1/app/sites/{id}/restore` with `routing: "archive"` and a tok
 that also holds `MANAGE_TENANCIES`), or delete it with `DELETE
 /__api/v1/app/sites/{id}`, which removes its folder.
 
+### 4.11 Nobody can use any site's console: `site-users.yml` cannot be read
+
+**Symptom.** On every site the sign-in fails, for the site's own users too, and people who were signed in get an error. The
+public pages work for visitors, and so does the platform console, except the screens that show superadmins (**Site master
+users**, **Manage sites**).
+
+**Cause.** `external/site-users.yml`, the file of the site superadmins, is damaged by a hand edit, or the service user cannot
+read it. Since 1.8.0 every lookup of a site's user asks it too: without it Runway cannot tell whether a record belongs to a
+superadmin.
+
+**Fix.** Repair the file or put back a copy (owner `runway`, not readable by others). It applies on the next request.
+
+### 4.12 Sign-in through a provider fails
+
+See the two tables at the end of Administration §9.3: one for the reasons in the activity log, one for the server's log.
+
 ---
 
 ## 5. Performance & tuning
@@ -905,7 +921,14 @@ and any `runway.security.secret-key`. Losing it has two consequences: the platfo
   pin (a second master, a pin mismatch, a disabled/demoted master, or a stray superadmin role). If
   boot is refused for that reason, reconcile `app-users.yml` with the pin (Administration §9) and
   restart. Any secrets that were encrypted under a lost `secret-key` must be **re-entered** in each
-  plugin's settings form under a new key.
+  plugin's settings form under a new key. The server's own secrets too: the platform mail password, and tokens stored on
+  **Server settings**. Then see to how people sign in:
+  - **Two-factor codes are refused.** People sign in with a recovery code and set it up again (**Account → Another phone**), or
+    an administrator removes it for them. If the superadmin has no recovery code, start with `--reset-superadmin-two-factor`
+    (Administration §9.2).
+  - **Nobody signs in through a provider, and consoles that refuse passwords are closed** to all but the pinned superadmin
+    (Administration §9.3). Sign in to the platform console with that password and type each client secret again on **Settings →
+    Single sign-on**. Or untick *Refuse passwords* there, or *Active* on the provider, until you can.
 
 Keep `external/` (especially `application.yml`, mode `600`) in your host backup rotation precisely so
 this is a restore, not a rebuild.

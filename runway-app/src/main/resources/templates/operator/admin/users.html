@@ -74,7 +74,9 @@
                         <tbody>
                         <tr id="tu-empty"><td colspan="5" class="text-secondary text-center" id="tu-empty-text">No users.</td></tr>
                         <tr id="tu-row">
-                            <td><span class="t-user">user</span> <span class="t-suspended badge bg-red-lt">suspended</span></td>
+                            <td><span class="t-user">user</span> <span class="t-suspended badge bg-red-lt">suspended</span>
+                                <span class="t-2f badge bg-green-lt">2FA</span>
+                                <span class="t-sso badge bg-blue-lt">SSO</span></td>
                             <td class="t-name text-secondary">—</td>
                             <td class="t-email text-secondary">—</td>
                             <td class="t-roles text-secondary">—</td>
@@ -117,6 +119,14 @@
                                 <form class="t-resume d-inline m-0" method="post">
                                     <input class="t-csrf" type="hidden" name="_csrf" value="">
                                     <button type="submit" class="btn btn-sm btn-outline-success t-resume-btn">Resume</button>
+                                </form>
+                                <form class="t-2f-remove d-inline m-0" method="post">
+                                    <input class="t-csrf" type="hidden" name="_csrf" value="">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning t-2f-btn">Remove 2FA</button>
+                                </form>
+                                <form class="t-sso-remove d-inline m-0" method="post">
+                                    <input class="t-csrf" type="hidden" name="_csrf" value="">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning t-sso-btn">Remove SSO link</button>
                                 </form>
                                 <form class="t-delete d-inline m-0" method="post">
                                     <input class="t-csrf" type="hidden" name="_csrf" value="">

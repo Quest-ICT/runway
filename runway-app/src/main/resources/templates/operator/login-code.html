@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <title id="lg-title">Sign in</title>
+<link id="as-favicon" rel="icon" type="image/svg+xml" href="/__assets/runway.svg">
+    <link id="as-tabler-css" rel="stylesheet" href="/__assets/vendor/tabler.min.css">
+    <link id="as-fa-css" rel="stylesheet" href="/__assets/vendor/fontawesome/css/all.min.css">
+    <link id="as-chrome-css" rel="stylesheet" href="/__assets/runway-chrome.css">
+</head>
+<body class="border-top-wide d-flex flex-column">
+<div class="page page-center">
+    <main class="container container-tight py-4">
+        <div class="text-center mb-4">
+            <span class="navbar-brand navbar-brand-autodark">
+                <img id="as-logo" src="/__assets/runway.svg" alt="Runway" style="height:1.75rem;width:auto" class="me-2"><span id="lg-brand">Runway</span>
+            </span>
+        </div>
+        <div class="card card-md">
+            <div class="card-body">
+                <h2 class="h2 text-center mb-3" id="lc-heading">Enter your code</h2>
+                <div id="lc-wrong" class="alert alert-danger" role="alert"><span id="lc-wrong-text">That code is not right, or it was already used. Wait for the next one.</span></div>
+                <div id="lc-refused" class="alert alert-danger" role="alert"><span id="lc-refused-text">Too many wrong codes. Codes are not accepted for a while; a recovery code is.</span></div>
+                <div id="lc-unreadable" class="alert alert-danger" role="alert"><span id="lc-unreadable-text">Codes cannot be checked on this server now. Use a recovery code, or ask an administrator.</span></div>
+                <div id="lc-locked" class="alert alert-danger" role="alert"><span id="lc-locked-text">Too many failed sign-in attempts from your network. Wait a few minutes, then try again.</span></div>
+                <p id="lc-ask" class="text-secondary">Open the authenticator app on your phone and type the six digits it shows.</p>
+                <div id="lc-setup">
+                    <p id="lc-setup-why">This console requires two-factor sign-in, and your account does not have it yet.</p>
+                    <p id="lc-setup-scan">Install an authenticator app on your phone and scan this code with it.</p>
+                    <div class="text-center mb-2" id="lc-qr" role="img" aria-label="QR code"></div>
+                    <p class="text-secondary small" id="lc-manual">If you cannot scan it, type this key into the app:</p>
+                    <p class="text-center"><code id="lc-secret" class="user-select-all text-break">SECRET</code></p>
+                    <p id="lc-setup-type">Then type the six digits the app shows.</p>
+                </div>
+                <form method="post" action="/app/login" autocomplete="off" id="lc-form">
+                    <input class="lc-csrf" type="hidden" name="_csrf" value="">
+                    <div class="mb-3">
+                        <label class="form-label" for="lc-code" id="lc-code-label">Code</label>
+                        <input id="lc-code" name="code" type="text" class="form-control text-center fs-2" maxlength="40"
+                               autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" autofocus required
+                               aria-describedby="lc-hint">
+                        <small class="form-hint" id="lc-hint">No phone at hand? Type one of your recovery codes instead.</small>
+                    </div>
+                    <div class="mb-3" id="lc-remember">
+                        <label class="form-check">
+                            <input class="form-check-input" type="checkbox" name="remember-browser" value="1">
+                            <span class="form-check-label" id="lc-remember-label">Don't ask for a code on this browser for 30 days</span>
+                        </label>
+                    </div>
+                    <div class="form-footer">
+                        <button type="submit" class="btn w-100" id="lc-submit" data-submit-once>Continue</button>
+                    </div>
+                </form>
+                <form method="post" action="/app/login" id="lc-restart-form" class="text-center mt-3">
+                    <input class="lc-csrf" type="hidden" name="_csrf" value="">
+                    <input type="hidden" name="restart" value="1">
+                    <button type="submit" class="btn btn-link" id="lc-restart">Sign in as someone else</button>
+                </form>
+            </div>
+        </div>
+        <div class="text-center mt-3" id="lg-langswitch">
+            <i class="fa-solid fa-language text-secondary me-1"></i>
+            <a class="lg-lang-item small mx-1" href="#">language</a>
+        </div>
+    </main>
+</div>
+<script id="as-tabler-js" src="/__assets/vendor/tabler.min.js"></script>
+<script id="as-chrome-js" src="/__assets/runway-chrome.js"></script>
+</body>
+</html>

@@ -120,4 +120,27 @@
     <attr sel="#cfg-strict" th:checked="${strictPolicy}"/>
     <attr sel="#cfg-strict-label" th:text="#{op.config.strict.label}"/>
     <attr sel="#cfg-strict-save" th:text="#{op.config.strict.save}"/>
+    <!-- Two-factor sign-in (SignInOperations) -->
+    <attr sel="#cfg-l-signin" th:text="#{op.signIn.title}"/>
+    <attr sel="#cfg-signin-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#cfg-signin-unreadable" th:if="${!signIn.readable()}" th:text="#{op.signIn.unreadable}"/>
+    <attr sel="#cfg-signin-nokey" th:if="${!signIn.available()}"
+          th:text="${signIn.twoFactorRequired() or signIn.requiredByPlatform()} ? #{op.signIn.notEnforced} : #{op.twoFactor.noKey}"/>
+    <attr sel="#cfg-signin-required" th:checked="${signIn.twoFactorRequired()}" th:disabled="${!signIn.available() and !signIn.twoFactorRequired()}"/>
+    <attr sel="#cfg-signin-required-label" th:text="#{op.signIn.required.cfg}"/>
+    <attr sel="#cfg-signin-platform" th:if="${signIn.requiredByPlatform()}" th:text="#{op.signIn.byPlatform}"/>
+    <attr sel="#cfg-signin-hint" th:text="#{op.signIn.hint}"/>
+    <attr sel="#cfg-signin-days" th:attr="value=${signIn.rememberDays()}"/>
+    <attr sel="#cfg-signin-days-label" th:text="#{op.signIn.days}"/>
+    <attr sel="#cfg-signin-days-hint" th:text="#{op.signIn.days.hint}"/>
+    <attr sel="#cfg-signin-save" th:text="#{op.signIn.save}"/>
+    <!-- Single sign-on, which the platform decides (SignInOperations.SiteView): read-only, and absent where unused. -->
+    <attr sel="#cfg-sso" th:if="${!signIn.providers().isEmpty()}"/>
+    <attr sel="#cfg-sso-title" th:text="#{op.sso.title}"/>
+    <attr sel="#cfg-sso-refused" th:if="${signIn.passwordsRefused()}" th:text="#{op.signIn.sso.refused}"/>
+    <attr sel="#cfg-sso-list/li" th:each="p : ${signIn.providers()}"/>
+    <attr sel="#cfg-sso-list//.cfg-sso-name" th:text="${p.name()}"/>
+    <attr sel="#cfg-sso-list//.cfg-sso-creates" th:if="${p.createsAccounts()}" th:text="#{op.signIn.sso.creates}"/>
+    <attr sel="#cfg-sso-hint" th:text="#{op.signIn.sso.hint}"/>
 </thlogic>

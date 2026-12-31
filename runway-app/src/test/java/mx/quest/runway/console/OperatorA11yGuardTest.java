@@ -106,6 +106,7 @@ class OperatorA11yGuardTest {
             new String[] {"/__app/plugins/{id}/settings", "/__app/plugins/demo/settings"},
             new String[] {"/__app/config/{screen}", "/__app/config/server"},
             new String[] {"/__app/embed-hosts", "/__app/embed-hosts"},
+            new String[] {"/__app/sso", "/__app/sso"},
             new String[] {"/__app/api-tokens", "/__app/api-tokens"},
             new String[] {"/__app/logs/levels", "/__app/logs/levels"},
             new String[] {"/__app/settings", "/__app/settings"},
@@ -261,6 +262,8 @@ class OperatorA11yGuardTest {
     @Autowired
     private mx.quest.runway.platform.ScriptHostService scriptHosts;
     @Autowired
+    private mx.quest.runway.sso.SsoSettingsStore sso;
+    @Autowired
     private SiteMessagesStore siteMessages;
     @Autowired
     private StorageLayout layout;
@@ -284,9 +287,9 @@ class OperatorA11yGuardTest {
         // page renders its FORM state, not only the "link expired" one.
         doReturn(true).when(recovery).isAvailable();
         doReturn(Optional.of(new RecoveryToken("h", Realm.APPLICATION, null, "app-master", "root",
-                Long.MAX_VALUE))).when(recovery).validateApp(TOKEN);
+                Long.MAX_VALUE, false))).when(recovery).validateApp(TOKEN);
         doReturn(Optional.of(new RecoveryToken("h", Realm.TENANT, "acme", "acme-admin", "admin",
-                Long.MAX_VALUE))).when(recovery).validateTenant(eq(TOKEN), any());
+                Long.MAX_VALUE, false))).when(recovery).validateTenant(eq(TOKEN), any());
         if (!seeded) {
             seed();
             seeded = true;
@@ -300,6 +303,11 @@ class OperatorA11yGuardTest {
         documents.add("acme", "guide.pdf", "%PDF-1.4 a11y".getBytes(StandardCharsets.UTF_8));
         backups.create("acme");
         backups.create("acme");
+        sso.change(now -> new mx.quest.runway.sso.SsoSettings(List.of(new mx.quest.runway.sso.SsoSettings.Provider("idp",
+                "Example ID", "https://login.example.com", "client", "", true, false, List.of(
+                new mx.quest.runway.sso.SsoSettings.Use(mx.quest.runway.sso.SsoSettings.PLATFORM, true, false,
+                        new mx.quest.runway.sso.SsoSettings.Creation("groups", "staff", "SYSTEMOPERATOR"), false),
+                new mx.quest.runway.sso.SsoSettings.Use("demo", true, false, null, true))))));
         scriptHosts.save("tag", "Tag", "https://tag.example.com", List.of("connect-src"));
         List<Locale> locales = List.of(Locale.ENGLISH, Locale.forLanguageTag("es"));
         siteMessages.save("acme", locales, java.util.Map.of(
@@ -542,6 +550,10 @@ class OperatorA11yGuardTest {
         assertTrue(server.contains("id=\"lk-runway.csp.report-uri\"") && server.contains("sr-adopt")
                 && server.contains("id=\"st-adopt-form\""), "a locked row with its adopt button and form");
         assertTrue(render("/__app/embed-hosts", appLogin("root"), "en", none).contains("https://tag.example.com"));
+        String providers = render("/__app/sso", appLogin("root"), "en", none);
+        assertTrue(providers.contains("https://login.example.com") && providers.contains("value=\"staff\""),
+                "a provider with its consoles");
+        assertTrue(render("/__app/account", appLogin("root"), "en", none).contains("Example ID"), "a provider to link to");
         assertTrue(render("/__app/sites", appLogin("root"), "en", none).contains("value=\"tag\""),
                 "the script hosts dialog has a row");
         assertTrue(none.isEmpty(), String.join("\n", none));

@@ -104,4 +104,20 @@
     <attr sel="#ps-cache-csrf"
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#ps-cache-btn-lbl" th:text="#{op.settings.platform.cache.clear}"/>
+    <!-- Two-factor sign-in (SignInOperations) -->
+    <attr sel="#ps-l-signin" th:text="#{op.signIn.title}"/>
+    <attr sel="#ps-signin-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#ps-signin-unreadable" th:if="${!signIn.readable()}" th:text="#{op.signIn.unreadable}"/>
+    <attr sel="#ps-signin-nokey" th:if="${!signIn.available()}"
+          th:text="${signIn.twoFactorRequired() or signIn.twoFactorRequiredOnSites()} ? #{op.signIn.notEnforced} : #{op.twoFactor.noKey}"/>
+    <attr sel="#ps-signin-required" th:checked="${signIn.twoFactorRequired()}" th:disabled="${!signIn.available() and !signIn.twoFactorRequired()}"/>
+    <attr sel="#ps-signin-required-label" th:text="#{op.signIn.required.ps}"/>
+    <attr sel="#ps-signin-sites" th:checked="${signIn.twoFactorRequiredOnSites()}" th:disabled="${!signIn.available() and !signIn.twoFactorRequiredOnSites()}"/>
+    <attr sel="#ps-signin-sites-label" th:text="#{op.signIn.required.sites}"/>
+    <attr sel="#ps-signin-hint" th:text="#{op.signIn.hint}"/>
+    <attr sel="#ps-signin-days" th:attr="value=${signIn.rememberDays()}"/>
+    <attr sel="#ps-signin-days-label" th:text="#{op.signIn.days}"/>
+    <attr sel="#ps-signin-days-hint" th:text="#{op.signIn.days.hint}"/>
+    <attr sel="#ps-signin-save" th:text="#{op.signIn.save}"/>
 </thlogic>

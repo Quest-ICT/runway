@@ -64,7 +64,8 @@ public class TenantSecurityConfig {
                                                 SiteUserStore siteUserStore,
                                                 TenantMasterStore tenantMasters,
                                                 ObjectProvider<EndpointContributorRegistry> endpointRoutes,
-                                                PreAuthBodyLimit preAuthBodyLimit)
+                                                PreAuthBodyLimit preAuthBodyLimit,
+                                                SecondFactorSignIns secondFactors, SsoSignIns ssoSignIns)
             throws Exception {
         DaoAuthenticationProvider provider = new DaoAuthenticationProvider(siteUsers);
         provider.setPasswordEncoder(passwordEncoder);
@@ -79,6 +80,10 @@ public class TenantSecurityConfig {
                         || siteResolver.isConsoleHost(request.getServerName()));
         SiteScopedCsrfTokenRepository csrfRepository =
                 new SiteScopedCsrfTokenRepository(siteResolver, SITE_CSRF_TOKEN_KEY);
+        SecondFactorSignIn secondFactor = secondFactors.tenant(contextRepository, csrfRepository);
+        SsoSignIn sso = ssoSignIns.tenant(secondFactor);
+        TrustedDeviceSuccessHandler signedIn = new TrustedDeviceSuccessHandler(trustedDeviceIssuer,
+                ProtectionScope.Realm.TENANT, siteResolver, "/__admin");
 
         // A session's principal is re-checked on every request against the bound site's users, or the tenant-master
         // store plus the master's assignment to this site: suspended, deleted or unassigned means signed out of this
@@ -89,11 +94,16 @@ public class TenantSecurityConfig {
                                 siteUserStore.findByPrincipalId(site.id(), principal.principalId())
                                         .or(() -> tenantMasters.findByPrincipalId(principal.principalId())
                                                 .filter(master -> master.assignedTo(site.id())))),
+                                secondFactor::enrolmentId, sso::over,
                                 contextRepository),
                         CsrfFilter.class)
                 // A visitor who is not signed in may send at most the pre-authentication budget (max-form-bytes) —
                 // checked before the CSRF check, the first reader of a form body, would parse it.
                 .addFilterBefore(preAuthBodyLimit.filter(), CsrfFilter.class)
+                // The way to a provider and back, on the sign-in path itself.
+                .addFilterBefore(new SsoFilter(sso), UsernamePasswordAuthenticationFilter.class)
+                // The code step of the sign-in: before the password form's own honeypot and CAPTCHA.
+                .addFilterBefore(new SecondFactorFilter(secondFactor), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new LoginProtectionFilter("/login", loginAttemptGate, loginFormGuard,
                                 ProtectionScope.Realm.TENANT, siteResolver),
                         UsernamePasswordAuthenticationFilter.class)
@@ -102,7 +112,7 @@ public class TenantSecurityConfig {
                 .addFilterBefore(new LoginProtectionFilter("/forgot-password", loginAttemptGate, loginFormGuard,
                                 ProtectionScope.Realm.TENANT, siteResolver, false),
                         UsernamePasswordAuthenticationFilter.class)
-                .authenticationProvider(provider)
+                .authenticationProvider(secondFactor.provider(provider))
                 // /__csp-report is CSRF-exempt: browsers POST CSP violation reports automatically, with no
                 // session and no CSRF token (see CspReportController). It falls into this catch-all chain's
                 // anyRequest().permitAll() below, so it needs no auth — only this CSRF ignore to reach the
@@ -132,9 +142,9 @@ public class TenantSecurityConfig {
                         .loginProcessingUrl("/login")
                         // Same always-redirect-to-/__admin as defaultSuccessUrl(…, true), but via a success handler
                         // that can mint a per-site "remember this device" cookie (scoped to the resolved site).
-                        .successHandler(new TrustedDeviceSuccessHandler(trustedDeviceIssuer,
-                                ProtectionScope.Realm.TENANT, siteResolver, "/__admin"))
-                        .failureUrl("/login?error"))
+                        .successHandler(signedIn)
+                        // Also where a right password goes on to the code step (SecondFactorSignIn).
+                        .failureHandler(secondFactor.failureHandler(signedIn::rememberDevice)))
                 .logout(logout -> logout
                         .logoutUrl("/logout")
                         .logoutSuccessUrl("/login?logout")

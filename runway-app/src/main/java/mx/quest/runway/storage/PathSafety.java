@@ -24,7 +24,8 @@ public final class PathSafety {
     public static final char KEY_SEPARATOR = '|';
 
     /** Reserved URL prefixes a public page path must never claim (kernel/operator surfaces). */
-    private static final String[] RESERVED_PATH_PREFIXES = {"/actuator", "/static", "/error"};
+    private static final String[] RESERVED_PATH_PREFIXES = {"/actuator", "/static", "/error", "/login/sso",
+        "/app/login/sso"};
 
     /**
      * A safe identifier: starts with a letter or digit, then letters, digits, {@code . _ -}. This

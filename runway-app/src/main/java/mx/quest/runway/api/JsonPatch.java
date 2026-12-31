@@ -21,8 +21,16 @@ public final class JsonPatch {
     /** The fields {@link #notNull} named, so a refusal of a wrong type does not offer {@code null}. */
     private final Set<String> notNull = new java.util.HashSet<>();
 
+    /** What names this body in the outer one, with its dot ({@code "smtp."}); empty for the outer body. */
+    private final String path;
+
     private JsonPatch(JsonNode body) {
+        this(body, "");
+    }
+
+    private JsonPatch(JsonNode body, String path) {
         this.body = body;
+        this.path = path;
     }
 
     /**
@@ -66,11 +74,24 @@ public final class JsonPatch {
      * @throws ApiException {@code 400 request.invalid-field} naming the field
      */
     public JsonPatch notNull(String... names) {
+        return notNull("Leave the field out to keep what is there.", names);
+    }
+
+    /**
+     * {@link #notNull} for a call whose body replaces what was set: there a field left out is not kept, so the refusal
+     * must not advise it.
+     */
+    public JsonPatch notNullReplacing(String... names) {
+        return notNull("Send the value it should have: this call replaces what was set, and a field left out is not kept.",
+                names);
+    }
+
+    private JsonPatch notNull(String advice, String... names) {
         for (String name : names) {
             notNull.add(name);
             if (body.has(name) && body.get(name).isNull()) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + name + "' cannot be null. "
-                        + "Leave the field out to keep what is there.", name, Map.of());
+                throw new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + path + name
+                        + "' cannot be null. " + advice, path + name, Map.of());
             }
         }
         return this;
@@ -209,7 +230,8 @@ public final class JsonPatch {
 
     /**
      * A nested object read the same way: absent keeps, {@code null} sets {@code null}, an object sets a patch over
-     * its own fields, refused like the outer body when it names a field not in {@code allowed}.
+     * its own fields, refused like the outer body when it names a field not in {@code allowed}. Its refusals name a field
+     * with the object's name in front ({@code smtp.port}).
      */
     public Patch<JsonPatch> object(String name, String... allowed) {
         if (!body.has(name)) {
@@ -225,11 +247,12 @@ public final class JsonPatch {
         Set<String> known = Set.of(allowed);
         for (String field : node.propertyNames()) {
             if (!known.contains(field)) {
-                throw new ApiException(HttpStatus.BAD_REQUEST, "request.unknown-field", "'" + name + "' does not take '"
-                        + field + "'. It takes " + String.join(", ", allowed) + ".", name + "." + field, Map.of());
+                throw new ApiException(HttpStatus.BAD_REQUEST, "request.unknown-field", "'" + path + name
+                        + "' does not take '" + field + "'. It takes " + String.join(", ", allowed) + ".",
+                        path + name + "." + field, Map.of());
             }
         }
-        return Patch.of(new JsonPatch(node));
+        return Patch.of(new JsonPatch(node, path + name + "."));
     }
 
     /**
@@ -283,7 +306,7 @@ public final class JsonPatch {
     }
 
     private ApiException invalid(String name, String expected) {
-        return new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + name + "' must be " + expected
-                + (notNull.contains(name) ? "." : " or null."), name, Map.of());
+        return new ApiException(HttpStatus.BAD_REQUEST, "request.invalid-field", "'" + path + name + "' must be "
+                + expected + (notNull.contains(name) ? "." : " or null."), path + name, Map.of());
     }
 }

@@ -5,7 +5,7 @@
 > the contribution seams, settings, permissions, and the rules that keep plugins compatible.
 
 > **Doc status.** The plugin contract is **SPI `1.0.0`, frozen** (Runway `1.0.0`): from here it changes only
-> additively within `1.x` (SPI `1.1.0` added `PluginSettings.appSecret`, `1.2.0` `PluginSettings.savedApp`) — the commitment and the full type list are in [SPI-STABILITY.md](SPI-STABILITY.md); the
+> additively within `1.x` (SPI `1.1.0` added `PluginSettings.appSecret`, `1.2.0` `PluginSettings.savedApp`, `1.3.0` `SecondFactor`, `OneTimeCodes` and `ExternalSignIn`) — the commitment and the full type list are in [SPI-STABILITY.md](SPI-STABILITY.md); the
 > `plugin.yml` keys and their tolerance rules are covered by
 > [CONFIGURATION-AND-DATA-STABILITY.md](CONFIGURATION-AND-DATA-STABILITY.md) §4. A plugin is built against
 > `runway-spi` **only**; the kernel refuses one that links its internal classes (§3, *The 1.0 contract at a
@@ -104,7 +104,7 @@ boots.
 > **Which floor to declare.** The lowest SPI version whose additions you use — the evolution log on
 > `RunwaySpi.VERSION` lists them per version. `>=0.4.0`, `>=0.5.0` and `>=0.6.0` are all **1.x floors** (the service
 > tier those versions introduced is the 1.0 contract), so a plugin built against them loads on every `1.x` kernel;
-> declare `>=1.0.0` only if you use `HeadContext.origin()`, `>=1.1.0` if you call `PluginSettings.appSecret`, and `>=1.2.0` if you call `PluginSettings.savedApp`. The floor is an **SPI level** — the value of
+> declare `>=1.0.0` only if you use `HeadContext.origin()`, `>=1.1.0` if you call `PluginSettings.appSecret`, `>=1.2.0` if you call `PluginSettings.savedApp`, and `>=1.3.0` if you use `SecondFactor`, `OneTimeCodes` or `ExternalSignIn`. The floor is an **SPI level** — the value of
 > `RunwaySpi.VERSION` — not the version of the `runway-spi` artifact you compile against, which is the kernel's
 > release version (kernel `1.0.0` carries SPI `1.0.0`; §3).
 
@@ -359,6 +359,9 @@ if you use any `0.6.0` type, `">=0.5.0"` for a `0.5.0` service.
 | `ContentCatalogView` *(0.6.0)* | `entries(siteId)` → every published page and content item as a `CatalogEntry` with host-computed URLs; `indexableText`, `pageAt` (the published page owning a path), `servablePath` (may content live at a path at all), `refresh` (a manual reindex). See *Reading the content surface*. |
 | `ContentChanges` *(0.6.0)* | `changed(siteId, sourceKey, id)` — announce that **your** content changed. Plugin-scoped. See *Announcing your changes*. |
 | `SiteEventListener` *(0.6.0)* | a callback you implement: site lifecycle, **your** settings saves, and every change to the content surface — with the item's URLs before and after. See *Reacting to changes*. |
+| `SecondFactor` *(1.3.0)* | before something serious on your console screen: `active()` → does the signed-in person have two-factor sign-in; `confirm(code)` → `OK`, `WRONG`, `REFUSED` or `NOT_ACTIVE`. The host limits and journals wrong codes. See *Asking for a second factor*. |
+| `OneTimeCodes` *(1.3.0)* | authenticator-app codes for accounts **your plugin** keeps: `begin(issuer, account)` → a `CodeSetup` (the sealed secret to store, the QR code), `verify(sealed, code, lastStep)` → the step to store, recovery codes. Plugin-scoped. You limit wrong codes. See *Asking for a second factor*. |
+| `ExternalSignIn` *(1.3.0)* | sign-in through an identity provider for accounts **your plugin** keeps: `providers(siteId)`, `begin(siteId, provider, returnUrl)` → where to send the browser and a sealed state for a cookie, `finish(siteId, state, query)` → who it is, or why not. Plugin-scoped. You decide who may be a member, and limit attempts. See *Signing members in through a provider*. |
 | `@ConsoleScreen` *(0.6.0)* | an annotation on your `@Controller`: its screens render inside the console shell. See *Console screens*. |
 
 ```java
@@ -383,7 +386,7 @@ final class CarouselWidget implements ContentWidget {
 ```
 
 **How the binding works, and its limits.** A plugin-scoped service (`PluginSettings`, `PluginSiteFiles`,
-`ContentChanges`, `PluginInfo`) is bound
+`ContentChanges`, `OneTimeCodes`, `ExternalSignIn`, `PluginInfo`) is bound
 to the plugin **whose own jar the injecting class was loaded from** — never to an id you pass, so no plugin can
 read another's settings. Inject it into a class from your top-level jar (a `@Bean` method or constructor
 parameter, a field, or an `ObjectProvider<PluginSettings>`). Three forms **fail at startup** with a message
@@ -640,7 +643,8 @@ in-memory fakes that apply the kernel's input rules — `FakePluginSettings` for
 (your per-site files over a temporary folder, with the kernel's confinement rules) and `FakeSiteServices` (sites,
 request context, access, messages, starter pages) for SPI `0.5.0`; `FakeContentCatalog` (a programmable content
 surface with the kernel's path rules) and `EventDispatch` (delivers change events to your listeners in the kernel's
-phase order and isolation, and doubles as your `ContentChanges`, refusing what the kernel refuses) for SPI `0.6.0`.
+phase order and isolation, and doubles as your `ContentChanges`, refusing what the kernel refuses) for SPI `0.6.0`;
+`FakeCodes` (`SecondFactor` and `OneTimeCodes`) and `FakeSignIn` (`ExternalSignIn`) for SPI `1.3.0`.
 
 **A plugin that breaks the boot is quarantined.** If your plugin makes the context fail to start (a constructor
 that throws, a bean that cannot be wired) or a component-scanned bean breaks the Spring-context rules, the kernel
@@ -648,11 +652,110 @@ writes `external/plugin-quarantine/<id>.yml`, exits with the relaunch code 42, a
 plugin **Blocked** ("quarantined: …"). Installing a different build, or **Retry** on the plugins screen, clears
 it.
 
+#### Asking for a second factor
+
+*(SPI 1.3.0.)* Two services. The first is about the person signed in to the console, the second about accounts your
+plugin keeps itself.
+
+**The person signed in to the console: `SecondFactor`.** Put one text field in the form of the action, and check it
+before you act:
+
+```java
+@PostMapping("/__admin/myplugin/empty")
+@PreAuthorize("@authz.may('myplugin|manage')")
+public String empty(@RequestParam(required = false) String code, RedirectAttributes redirect) {
+    SecondFactor.Result result = secondFactor.confirm(code);
+    if (result != SecondFactor.Result.OK && result != SecondFactor.Result.NOT_ACTIVE) {
+        redirect.addFlashAttribute("myError", result == SecondFactor.Result.WRONG ? "That code is not right."
+                : "No code is accepted now. Try again later, or use a recovery code.");
+        return "redirect:/__admin/myplugin";
+    }
+    // … do it
+}
+```
+
+Show the field only when `secondFactor.active()`: give it `autocomplete="one-time-code"` and room for a recovery code
+(19 characters). Two-factor sign-in is optional unless the operator requires it. The example lets someone without it go
+on; accept only `OK` if the action must have a second factor. Never decide on `active()`, which is also `false` with nobody
+signed in: it is only for showing the field. The host counts wrong codes, writes them to
+the audit log and refuses after too many.
+
+**Accounts your plugin keeps itself: `OneTimeCodes`.** `begin(issuer, account)` gives a `CodeSetup`: show `qrSvg` and
+`secret` once, store only `sealedSecret`. Activate it when the first `verify(sealed, code, 0)` answers, and store the step
+it answers; pass that step to the next `verify`, so that no code works twice. Three things are yours to do, because the
+host does not know your accounts: **limit wrong codes**, but not while `readable(sealed)` is `false`, when no code can be
+right (the server has another key) (say five, then ask for the password again, and lock the account
+for a while after ten), store the step under a lock (one that every node sees, such as a database row, if the plugin is to
+run on a cluster), and treat the member as signed out until the code is right. Give out
+`newRecoveryCodes()` once and store `recoveryHash` of each; drop a hash when it is used.
+
+`begin` throws `IllegalStateException` while `available()` is `false` (the server has no secret key), and
+`IllegalArgumentException` for names of hundreds of characters, which do not fit in a QR code.
+
+In tests, `runway-spi-testkit`'s `FakeCodes` is both services; its right code is `123456`, and `unavailable()` is a server
+without the key.
+
+#### Signing members in through a provider
+
+*(SPI 1.3.0.)* **`ExternalSignIn`** signs people in to accounts **your plugin** keeps, such as a site's members, through an
+identity provider. The operator sets the provider up on *Settings → Single sign-on* and ticks *The site's plugins may use it*
+for a site. The host keeps its secret, talks to it and checks the answer; you learn who the person is, and nothing else. Nobody
+can be signed in to a console this way.
+
+```java
+// GET /members/sign-in?provider=…        a link leads here, not a form
+if (!attempts.allow(request.clientIp())) { return tooMany(); }
+SignInStart start;
+try {
+    start = signIn.begin(siteId, provider, request.origin() + "/members/back");
+} catch (IllegalArgumentException | IllegalStateException refused) {
+    log.warn("site '{}', provider '{}': no sign-in can begin: {}", siteId, provider, refused.getMessage());
+    return notNow();
+}
+// answer 303 to start.address(), with start.sealedState(), encoded, in the cookie
+//   __Host-myplugin-sign-in=…; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=600
+
+// GET /members/back                       limit the attempts here too
+SignInResult result = signIn.finish(siteId, cookieValue, request.query());   // then delete the cookie, whatever came of it
+if (result.outcome() == SignInResult.Outcome.OK) {
+    ExternalIdentity person = result.identity().orElseThrow();
+    // look your member up by person.issuer() AND person.subject()
+}
+```
+
+**The return address.** You give `begin` one `returnUrl` for every provider, and the host adds `?sso=<provider id>` to it, so
+that an answer meant for one provider is never taken for another's; `finish` checks it, so pass it the whole query. Tell the
+operator to register that address at each provider, the query included: `https://www.example.org/members/back?sso=entra`.
+Microsoft Entra accepts a query in a redirect address only for work or school accounts, not for personal Microsoft accounts.
+`begin` accepts an address on one of the site's hosts, or on the host of its base URL, and nothing else. A site that has
+neither, such as a default site that only answers what no other site does, needs one first.
+
+Six rules:
+
+- **Decide yourself who may be a member.** `OK` proves an account at the provider, not that the person belongs here, and the
+  rules that make console accounts do not apply to plugins. Google, for one, proves any Google account. A plugin that makes a
+  member at the first sign-in needs a provider that knows only the right people: an application limited to the organization,
+  as a provider of its own if need be. Otherwise let somebody approve new members.
+- **Know a person by issuer and subject together, never by name or e-mail address.** To link a member you have already, let
+  them sign in the usual way first. Names and addresses are the provider's text: escape them. At some providers (Microsoft
+  Entra) the subject is another one for another client id, so a new client id makes every member unknown.
+- **Keep the sealed state in the browser that started**, in a cookie whose name starts with `__Host-`, with `Secure`, `Path=/`
+  and no `Domain`. Any other name can be set from a host under the same domain, another site of the same server included, and
+  somebody could then finish their own sign-in in another person's browser. Browsers refuse `__Host-` over plain http: use
+  another name there, for development only. The value is about 1 KB long and must be encoded.
+- **Limit the attempts of one address on both routes** (`RouteRequest.clientIp()`). Anybody can call them, and a request waits
+  while the host asks the provider: up to about 10 seconds in `begin`, 30 in `finish`.
+- **Give your own session a new id** after it.
+- **Treat an outcome you do not know as a failure**, and a refused `begin` as something the operator must read in the log.
+
+In tests, use `FakeSignIn`: `onHosts(…)` checks the return address as the host does, `unreachable()` is a provider that does
+not answer, and `answer(start)` is the query that comes back. The demo plugin has the whole of it.
+
 ### Binary-compatibility rules — what "released API" means for you
 
-`RunwaySpi.VERSION` is the SPI contract version your plugin compiles against — **`1.0.0`, the frozen contract**
-(`0.4.0` began the service tier, `0.5.0` added the site-facing services, `0.6.0` the content and event tier, and
-`1.0.0` froze it, adding `HeadContext.origin()`; the full log is on `RunwaySpi.VERSION`). It is a compile-time
+`RunwaySpi.VERSION` is the SPI contract version your plugin compiles against — now **`1.3.0`**
+(`0.4.0` began the service tier, `0.5.0` added the site-facing services, `0.6.0` the content and event tier, `1.0.0` froze
+the contract, adding `HeadContext.origin()`, and each `1.x` since has only added; the full log is on `RunwaySpi.VERSION`). It is a compile-time
 constant, so in your code it is the version you **built against**; `RunwaySpi.runtimeVersion()` tells you the
 version of the kernel you are running on. A plugin is refused when the kernel's SPI MAJOR is above its own
 (`max(floor MAJOR, 1)` — a `0.4.0`–`0.6.0` floor counts as 1.x), so a plugin built for 1.x never wires into a 2.x
@@ -1236,7 +1339,7 @@ jar`). Always verify plugin wiring against the real packaged build:
 Because SPI implementations are **pure functions of immutable inputs**, unit-test them directly with
 in-memory views — no Spring, no I/O (the SPI's own contract test constructs each view in-memory). For the
 service tier, `runway-spi-testkit` gives you the fakes (`FakePluginSettings`, `TempDirSiteFiles`,
-`FakeSiteServices`, `FakeContentCatalog`, `EventDispatch`), which apply the kernel's input rules. Save
+`FakeSiteServices`, `FakeContentCatalog`, `EventDispatch`, `FakeCodes`, `FakeSignIn`), which apply the kernel's input rules. Save
 the packaged-jar run for wiring, ordering, filter placement, and settings/permission integration.
 
 ---

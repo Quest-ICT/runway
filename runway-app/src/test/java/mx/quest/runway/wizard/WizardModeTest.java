@@ -57,6 +57,22 @@ class WizardModeTest {
         org.junit.jupiter.api.Assertions.assertTrue(html.contains("/__assets/runway.svg"), "the Runway logo/favicon");
     }
 
+    /** The browser refuses the same names the setup does, and says which. */
+    @Test
+    void theSetupPageRefusesTheReservedNames() throws Exception {
+        org.jsoup.nodes.Document page = org.jsoup.Jsoup.parse(mvc.perform(get("/setup")).andReturn().getResponse()
+                .getContentAsString());
+        for (String field : new String[] {"w-user", "w-suser"}) {
+            org.jsoup.nodes.Element input = page.getElementById(field);
+            org.junit.jupiter.api.Assertions.assertTrue(input.attr("title").contains("system or cli"), input.attr("title"));
+            for (String name : new String[] {"api:x", " API:x", "system", "SYSTEM ", "cli", "Cli", "root", "systems", "climb",
+                    "apiary", "my system"}) {
+                org.junit.jupiter.api.Assertions.assertEquals(!mx.quest.runway.security.User.reservedUsername(name),
+                        name.matches(input.attr("pattern")), name);
+            }
+        }
+    }
+
     @Autowired
     private mx.quest.runway.console.AssetVersion assetVersion;
 

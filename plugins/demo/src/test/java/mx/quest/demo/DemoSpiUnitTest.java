@@ -378,7 +378,7 @@ class DemoSpiUnitTest {
                 .headers().get("Location"), "the sixth in the window is refused");
         assertEquals("/?demo-feedback=thanks", ep.handle(post("/demo/feedback", form, "192.0.2.8"))
                 .headers().get("Location"), "another address has its own budget");
-        clock.addAndGet(DemoEndpoints.WINDOW_MILLIS);
+        clock.addAndGet(DemoRateLimit.WINDOW_MILLIS);
         assertEquals("/?demo-feedback=thanks", ep.handle(post("/demo/feedback", form, "192.0.2.7"))
                 .headers().get("Location"), "the window slides");
     }

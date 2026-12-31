@@ -124,6 +124,9 @@ class ApiSiteUsersEndToEndTest {
             assertCode(send(token, "POST", "/__api/v1/sites/acme/users" + query,
                     "{\"username\":\"Api:7Hq2mXv9Rk4p\",\"password\":\"Pw-123456\",\"tier\":\"OPERATOR\"}"), 400,
                     "user.invalid-username");
+            assertCode(send(token, "POST", "/__api/v1/sites/acme/users" + query,
+                    "{\"username\":\"System\",\"password\":\"Pw-123456\",\"tier\":\"OPERATOR\"}"), 400,
+                    "nor be `system` or `cli`");
         }
 
         HttpResponse<String> list = send(token, "GET", "/__api/v1/sites/acme/users", null);

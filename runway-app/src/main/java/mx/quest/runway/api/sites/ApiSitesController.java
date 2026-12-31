@@ -118,7 +118,7 @@ public class ApiSitesController {
     @Schema(description = "A site superadmin to create.")
     public record SuperadminBody(
             @Schema(description = "The login name, unique among site superadmins. It cannot start with "
-                    + "`api:`, which is how the audit log writes tokens.")
+                    + "`api:`, nor be `system` or `cli`: the audit log writes tokens and the server itself that way.")
             String username,
             @Schema(description = "The password; stored only as a hash and never returned.",
                     accessMode = Schema.AccessMode.WRITE_ONLY) String password,

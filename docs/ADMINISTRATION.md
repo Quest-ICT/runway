@@ -27,13 +27,13 @@ public host of a site you gave script hosts to (**§8.6**).
 
 The console's top bar is organized into **dropdown groups**: **Dashboard** (top-level), **Sites**
 (Manage sites, Backups, Templates, Site master users), **Access** (App users, Permissions),
-**Activity** (Bandwidth, Logs), the top-level **Plugins**, and **Settings** (Platform settings, About
-Runway). Items you cannot open are hidden — each entry is shown exactly when its screen would let you in
-(the same check the screen makes: a grantable permission such as **Logs** → `VIEW_AUDIT`, **Bandwidth** →
-`VIEW_BANDWIDTH`, **Templates** → `MANAGE_STYLES`, **Manage sites** → `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`,
-or the superadmin/wildcard-admin gate of **Backups**, **Permissions** and **Platform settings**) — and a group left with nothing in it is hidden too, so the menu
-never offers a link that answers "forbidden". Hiding is only presentation: every screen still checks on its
-own. Section references below name the
+**Activity** (Bandwidth, Logs), the top-level **Plugins**, and **Settings** (Platform settings, Server settings, Embed
+hosts, Single sign-on, API tokens, About Runway). Items you cannot open are hidden — each entry is shown exactly when its
+screen would let you in (the same check the screen makes: a grantable permission such as **Logs** → `VIEW_AUDIT`,
+**Bandwidth** → `VIEW_BANDWIDTH`, **Templates** → `MANAGE_STYLES`, **Manage sites** → `VIEW_TENANCIES` or `MANAGE_SITE_HOSTS`,
+or the superadmin/wildcard-admin gate of **Backups**, **Permissions** and the **Settings** entries but *About Runway*) — and
+a group left with nothing in it is hidden too, so the menu never offers a link that answers "forbidden". Hiding is only
+presentation: every screen still checks on its own. Section references below name the
 destination screen; the parenthetical path is the direct URL. A **language switcher** (the globe/language
 icon next to your username) sets the console's display language — English or Spanish by default (see
 `runway.operator.ui-languages` in **§8**); the choice is remembered per operator and does not affect any
@@ -69,7 +69,7 @@ a listing table's column menu). Day-to-day operational troubleshooting lives in
 | **Database** | **None.** The kernel is filesystem/YAML-backed on purpose; there is no SQL server to install or configure, and the first-run wizard never asks for one. Plugins that need one use PostgreSQL or MariaDB through the **database plugins** (§11.1). |
 | **CPU / RAM** | Modest. The service runs in one JVM; the shipped heap is `-Xms256m -Xmx1g` (`JAVA_OPTS` in the unit), which suits a small VM. Note the sizing interlock: each Argon2id password verification costs 19–32 MiB, and the hash pool is bounded (`runway.security.max-concurrent-hashes`, default 8) precisely so a login flood cannot exhaust heap — keep `-Xmx` comfortably above `max-concurrent-hashes × memory-cost`. |
 | **Disk** | The code footprint is small (a single fat jar). Plan capacity for **editable state**: `external/` (config + all site folders), `logs/`, and `backups/` (site backup archives can be large — see **§13**). |
-| **Network / ports** | One HTTP listener, plus the admin API's loopback port (`127.0.0.1:8091` by default, reachable only from the server itself; `runway.api.listen`, §17). Each Runway on one host needs its own API port or `off`. By default Runway serves **plain HTTP on port 8080** and expects a reverse proxy (HAProxy/nginx/Caddy) in front to terminate TLS (**§7**). Change the port with `--server.port=` (`RUNWAY_OPTS`). Binding a privileged port (80/443) directly needs `CAP_NET_BIND_SERVICE` — see the unit (**§6**). |
+| **Network / ports** | One HTTP listener, plus the admin API's loopback port (`127.0.0.1:8091` by default, reachable only from the server itself; `runway.api.listen`, §17). Each Runway on one host needs its own API port or `off`. By default Runway serves **plain HTTP on port 8080** and expects a reverse proxy (HAProxy/nginx/Caddy) in front to terminate TLS (**§7**). Change the port with `--server.port=` (`RUNWAY_OPTS`). Binding a privileged port (80/443) directly needs `CAP_NET_BIND_SERVICE` — see the unit (**§6**). With single sign-on the server also calls the sign-in providers over https (**§9.3**). |
 
 Clustering is **opt-in and off by default** (`runway.cluster.enabled`, set in the external
 `application.yml`). Left off — the default, and what the sizing figures below assume — no Hazelcast member
@@ -122,6 +122,10 @@ clustering starts only once first-run setup is done.
 With `client-server`, Runway does not configure the grid's session map for you: declare the map named in
 `sessions-map-name` on the grid with `max-idle-seconds` equal to the session TTL. Without it an idle session is
 removed only when someone presents its id again, so abandoned sessions stay in the grid's memory.
+
+Since 1.8.0 the nodes also use two maps whose names cannot be changed, for two-factor sign-in, single sign-on and changes of
+their files: `runway-two-factor-locks` and `runway-two-factor-claims`. Two estates that share one external grid share them.
+That mixes no data; a change in one estate may wait for the same kind of change in the other, and is refused after 5 seconds.
 
 Two limits remain, and they shape the topology you can actually run: there is **no read-only edge/replica
 mode** yet (every node is a full read-write instance), and the filesystem stores serialize writes **per site
@@ -735,7 +739,7 @@ from the configuration metadata shipped in the jar.
 | `runway.security.password-strength` | `STANDARD` | Argon2id memory-cost profile for **new** passwords: `STANDARD` (19 MiB) or `HIGH` (32 MiB). The Settings screen can override this (**§8.1**). |
 | `runway.security.max-concurrent-hashes` | `8` | Most password hashes computed at once before requests fail "busy" — bounds heap under a login flood. Read once at startup (Settings → Server settings → Capacity, or here); at least `1` — `0` or a negative value stops startup. |
 | `runway.security.acquire-timeout-millis` | `2000` | How long a request waits for a hashing slot before failing "busy". |
-| `runway.security.secret-key` | _(installer-set)_ | Master key for AES-256-GCM encryption of every stored secret (platform SMTP password or OAuth2 client secret, per-site CAPTCHA secrets, `secret`-typed plugin settings). The installer generates one on first install and stores it in a root-only systemd drop-in as `RUNWAY_SECURITY_SECRET_KEY` (see `--secret-key`, §3); Spring's relaxed binding maps that env var to this property. **While blank the secret cipher is unavailable and no secret can be saved** — the app console shows a persistent warning on every page until it is set. Holds a real secret — never in the classpath default. |
+| `runway.security.secret-key` | _(installer-set)_ | Master key for AES-256-GCM encryption of every stored secret (platform SMTP password or OAuth2 client secret, per-site CAPTCHA secrets, `secret`-typed plugin settings, the sign-in providers' client secrets (§9.3) and people's two-factor secrets (§9.2)). The installer generates one on first install and stores it in a root-only systemd drop-in as `RUNWAY_SECURITY_SECRET_KEY` (see `--secret-key`, §3); Spring's relaxed binding maps that env var to this property. **While blank the secret cipher is unavailable and no secret can be saved** — the app console shows a persistent warning on every page until it is set. Holds a real secret — never in the classpath default. |
 | `runway.proxy.forwarded-headers` | `true` | Whether to honor `X-Forwarded-*` at all (still only from trusted peers; the standard `Forwarded` header is never read) — see **§7**. |
 | `runway.proxy.trusted-cidrs` | `127.0.0.1/32`, `::1/128` | Proxy peers whose forwarded headers are trusted. The **bound default is empty** (trust nothing); the shipped file seeds loopback. **§7**. |
 | `runway.http.min-request-data-rate` | `4096` | The slowest a request body may arrive, in **bytes per second**, before Runway answers `408 Request Timeout` and frees the request thread. It applies to every body — login and other forms, multipart uploads, raw bodies alike. Without it a client sending a byte now and then kept a thread for as long as it liked (the idle timeout only limits one stalled read). Only the time spent waiting for the client counts, from the first second of waiting on, so a server slow to start reading is never blamed, and a body that has arrived complete is never refused, however late its last packet came. Sending part of a body fast earns at most 30 seconds of waiting, so a large body cannot buy a long drip; a client pausing between packets is cut when its next packet arrives, within one idle timeout. 4096 (4 KiB/s) is below any real connection; `0` turns the check off. Set on **Settings → Server settings → Request limits**; applies after a restart. |
@@ -790,8 +794,9 @@ shows the key itself. Edits to these files are picked up while the server runs, 
 `external/i18n/operator-messages.properties` wins over the **shipped Spanish** text too, because your folder is read
 before the shipped files; put a Spanish correction in `operator-messages_es.properties`.
 
-The console's **Settings** menu is a dropdown with two entries: **Platform settings** (§8.1, the
-editable settings below) and **About Runway** (§8.2, a read-only view of the running platform).
+The console's **Settings** menu is a dropdown: **Platform settings** (§8.1), **Server settings** (§8.5), **Embed hosts**
+(§8.4), **Single sign-on** (§9.3), **API tokens** (§17) and **About Runway** (§8.2, a read-only view of the running
+platform).
 
 ### 8.1 Platform settings
 
@@ -1016,6 +1021,7 @@ How it works:
 2. The platform emails a **single-use link that expires in one hour**. For security the page always
    shows the same *"if an account with that email exists…"* confirmation, whether or not any account
    matched (no account enumeration).
+   An account without a password, made by a sign-in provider's rule (**§9.3**), gets no link; the page says the same.
 3. Opening the link lets the user choose a new password. Reset links are stored only as **hashes**
    (`external/recovery-tokens.yml`, an ephemeral file that is **not** part of any backup), are used
    once, and requesting a new link invalidates the previous one.
@@ -1553,6 +1559,10 @@ had. The list marks suspended users with a **suspended** badge. The superadmin c
 and nobody can suspend their own account. Both actions are recorded in the activity log
 (`appuser.suspended`, `appuser.resumed`). Deleting a user also ends any session they still have open.
 
+**Where single sign-on makes accounts by a rule (§9.3), suspending is not always enough.** An account without the **SSO** mark
+is not known to be the person's, so at the provider's button they can make themselves a new one. Take them out of the group at
+the provider too, and leave the SSO link of a suspended account where it is.
+
 **Reset a password.** Use *Reset password* on the user's row (this also works for the superadmin —
 resetting its password is allowed). The new hash uses the current Argon2id profile (**§8.1**);
 existing users are unaffected.
@@ -1591,6 +1601,8 @@ cd /opt/runway
 sudo -u runway java -jar bin/runway-app-<version>-exec.jar --reset-superadmin-password
 sudo systemctl start runway
 ```
+
+(It leaves two-factor sign-in on, if the account has it: **§9.2**.)
 
 (`/opt/runway` and the user `runway` are the installer's defaults; if `java` is not on the path, use the one the
 unit names, `$JAVA_HOME/bin/java` from `systemctl cat runway`.)
@@ -1676,6 +1688,322 @@ Which permissions exist is listed in §9 above (*What you can delegate*); plugin
 Recording the revoke keeps it taken away when a later plugin release changes its defaults, while a role you never
 touched follows the plugin's new default.
 
+### 9.2 Two-factor sign-in
+
+Since 1.8.0 an account can have a second factor: after the password, the sign-in asks for a six-digit code from an
+authenticator app on the person's phone, so that a stolen password is not enough. It works on both consoles, with any app
+that follows the standard (TOTP, RFC 6238), and needs no outside service. **It is off until a person turns it on, or you
+require it.**
+
+**Before anything else, check two things.** `runway.security.secret-key` must be set (**§8**; the installer sets it): it
+encrypts what is stored. Without it nobody can turn two-factor sign-in on, and **a requirement is not enforced**: whoever
+does not have it yet signs in with the password alone (the settings screen and the log say so). And the server's clock must be right, because
+the codes follow it: `timedatectl` must say *System clock synchronized: yes*. A code is accepted for about half a minute
+before and after its own.
+
+**Turning it on** is each person's own step: **Account → Two-factor sign-in → Turn it on**. The page shows a QR code to scan
+and asks for the current password and a first code (an account without a password: **§9.3**). Then it shows **ten recovery
+codes**, once; each signs in once without the phone. Every other open session of the account ends. New recovery codes,
+another phone, and turning it off need the password and a code.
+
+**Requiring it.** On **Settings → Platform settings → Two-factor sign-in**:
+
+- *Require it of every platform account*, for this console;
+- *Require it on every site's console*, whatever the site itself chose. Otherwise each site decides on its **Site config**.
+
+Saving locks nobody out: whoever does not have it is taken through setting it up at their next sign-in, before they reach
+anything. Sessions already open go on until they end. **Know the limit:** until someone has set it up, whoever has their
+password could set it up first, on a phone of their own. Tell people beforehand, and look at the lists (**App users**,
+**Site master users**, a site's **Users**): a **2FA** badge marks who has it.
+
+**How often a code is asked.** The code step offers *Don't ask for a code on this browser for 30 days*. The password is still
+asked every time. The number of days is set separately for this console (Platform settings) and for each site (its Site
+config): 0 to 365, where 0 asks at every sign-in. A change applies to browsers already remembered. It works the same after a
+sign-in through a provider (**§9.3**). A new password, or setting
+two-factor sign-in up again, ends it, and **Account** has a button that ends it for all of one's browsers. While it lasts, a
+stolen computer with a saved password opens the console without a code. It is not the protection plugin's *Remember this
+device* (**§12**), which skips only the CAPTCHA.
+
+**Changes that give somebody a way in ask for a code again.** A session left open must not be enough to make an account that
+outlives it. So whoever has two-factor sign-in sees, on the screens concerned, a card *Changes here that affect who has access need a code*; one
+code counts for 15 minutes, and so does a sign-in with a code (not one from a remembered browser). Without it such a change
+is refused and nothing is done. They are: everything on **App users**, **Site master users**, a site's **Users** and
+**Permissions**; issuing, rotating and reactivating API tokens; restoring a site and creating one from a backup; **Platform settings** (the mail
+account carries reset links), the server settings, the sign-in settings and **Single sign-on**; creating a site and changing
+its hosts; installing a plugin, switching one on, and its platform settings. It is asked only in the console: an API token
+acts with the permissions you gave it. The card appears again after 10 minutes, so that a long form or upload is not refused
+at the end; if one is, it has to be filled in again. A plugin's own screens are the plugin's to protect, and downloading a
+full backup, which holds password hashes, is not among them.
+
+**Wrong codes.** Five send the person back to the password. Ten in a row without a right one between them make the account
+refuse codes for 15 minutes, twice as long after each further ten, up to a day; recovery codes keep working. Whoever gets
+that far has the password, the person's account at a provider, or a session left open, so the journal has
+`login.codes-refused` and the owner is told by mail, if platform mail works and the account has a recovery email. Wrong codes
+also count for the per-address lockout (**§12**).
+
+**A lost phone:**
+
+1. a recovery code signs in; then **Account → Another phone** sets it up on the new one (with the password and another recovery
+   code). The old phone and the old recovery codes stop working. It works the same where two-factor sign-in is required;
+2. without one, an administrator who may reset that person's password removes it: **Remove 2FA** on their row. Make sure
+   first that it is really them who asks. Their sessions end, and they are told by mail;
+3. nobody can do it for the pinned superadmin. On the server, with Runway stopped on every node:
+
+```bash
+sudo systemctl stop runway
+cd /opt/runway
+sudo -u runway java -jar bin/runway-app-<version>-exec.jar --reset-superadmin-two-factor
+sudo systemctl start runway
+```
+
+It keeps the password, follows the same rules as `--reset-superadmin-password` above and writes
+`appuser.two-factor-removed` by `cli` to the activity log.
+
+**What it does not cover.** A password reset by mail does not skip the code, nor remove it. An API token never needs a code,
+so issuing or rotating one does, for someone who has two-factor sign-in. A code can still be coaxed out of a person by a
+false sign-in page. Someone at an open session can still read what its person may read, and in the first 15 minutes
+after a code do what they may do. If you lose or change `runway.security.secret-key`, codes are refused: people need a recovery code, or
+steps 2 and 3.
+
+**Where it is stored.** `external/two-factor.yml` for platform accounts and site superadmins, `sites/<id>/two-factor.yml` for a
+site's own users: the encrypted secret, hashes of the unused recovery codes and of the remembered browsers. The requirement
+and the days are in `sign-in.yml` beside each. Both of a site's files travel with its accounts in a backup (**§13**). When a file cannot be
+read, or lacks what it must have, Runway takes the strict side:
+
+- `two-factor.yml`: the sign-ins it covers are refused, with *Two-factor sign-in cannot be checked on this server now*. Repair it, or
+  put back a copy. People already signed in go on, but cannot make the changes that ask for a code. Deleting it turns two-factor sign-in off for every account in it.
+- `sign-in.yml`: two-factor sign-in is required of everyone it covers (the platform's file: also on every site), and a code is asked at
+  every sign-in. The settings screen says so; saving there writes the file anew and keeps the damaged one beside it. Deleting it
+  goes back to the settings as shipped.
+
+> **Verify:** turn it on for your own account, sign out and sign in again: after the password the page asks for the code.
+> The activity log shows `account.two-factor-on`, then `login.code-asked` and `login.success`.
+
+### 9.3 Single sign-on
+
+Since 1.8.0 people can sign in to the consoles with an account they have elsewhere: at Microsoft Entra ID (Microsoft 365),
+Google Workspace, Keycloak, or another provider of **OpenID Connect**. SAML is not supported. **Nothing changes until you
+set a provider up.** The superadmin and the System admins do that on **Settings → Single sign-on**, for the platform console
+and for each site, because whoever controls a provider decides who it says is signing in. A site's managers see on their
+Site config what you set for their site, and cannot change it.
+
+The order that works: prepare the server, register Runway at the provider, add the provider here, tick one console, and sign
+in once yourself. Decide about rules for new accounts and about refusing passwords only after that.
+
+**What the server needs**
+
+- `runway.security.secret-key` (**§8**; the installer sets it). It encrypts the client secret.
+- A right clock: `timedatectl` must say *System clock synchronized: yes*. Two minutes of difference are tolerated.
+- Outgoing https to the provider: to the host of its issuer, and to the hosts that its configuration names for tokens and
+  keys. For Microsoft that is `login.microsoftonline.com`; for Google `accounts.google.com`, `oauth2.googleapis.com` and
+  `www.googleapis.com`. Through an outgoing proxy, add `-Dhttps.proxyHost=…` and `-Dhttps.proxyPort=…` to the
+  `JAVA_OPTS` of a drop-in, beside the heap flags (**§6**, **§15**).
+- A provider certificate that Java trusts. If your own authority signed it, add that authority to the trust store of the Java
+  that runs Runway and restart: `sudo keytool -importcert -cacerts -alias my-ca -file ca.pem`. Check it again after you
+  change the Java version.
+- ID tokens signed with RS256 or ES256, as the providers below do unless you change it.
+- `server.servlet.session.cookie.same-site`, if you set it, must not be `strict`: every sign-in would end with *took too long*.
+
+**Setting a provider up**
+
+1. **Choose an id for it**, such as `entra`: lowercase letters, digits and dashes. It is part of the return addresses and
+   cannot be changed later.
+2. **Collect the return addresses** (*redirect URIs*). Each console has its own for each provider:
+
+   | Console | Return address |
+   |---|---|
+   | Platform | `https://<console's host>/app/login/sso/<id>` |
+   | A site | `https://<host of the site's sign-in page>/login/sso/<id>` |
+
+   The screen lists them under *Return addresses to register at the provider*. It shows one for each site; if people open the
+   sign-in page on more host names, register each one. For the platform console, set `runway.console.hosts` (**§8.6**), so that
+   you know which names there are.
+3. **Register Runway at the provider** as a web application with a client secret, with those addresses. The next part says how.
+4. **Add the provider** on the screen: the id, the name for its button, the issuer, the client id and the client secret. Copy
+   the issuer exactly. Then press **Check**: it reads the provider's configuration and keys. Whether the client id and the
+   secret are right shows only at a sign-in.
+5. **Tick *People sign in to this console through it*** for the platform console, or choose a site with **Add a site** and tick
+   it there. Save each row.
+6. **Try it**: link your own account (below), sign out, and press *Continue with …*.
+
+**At the provider.** The names of menus are the provider's and may change. The last line of each matters only for a rule
+that makes accounts.
+
+- **Microsoft Entra ID.**
+  - *App registrations → New registration*, for *this organizational directory only*; platform **Web**.
+  - Issuer `https://login.microsoftonline.com/<tenant id>/v2.0`, never `common`. Client id: *Application (client) ID*.
+  - Secret: *Certificates & secrets → New client secret*; copy its **Value**, not its id. It expires: note the date, and make
+    the next one in the same registration.
+  - Rule: under *App roles* create a role with a value such as `runway-editors`, then give it to people or groups under
+    *Enterprise applications → your application → Users and groups*. Claim `roles`, value `runway-editors`. Groups work too:
+    *Token configuration → Add groups claim*, claim `groups`, value the group's object id. Entra leaves the groups out for
+    somebody who is in more than 200.
+- **Google Workspace.**
+  - In the Google Cloud console, *Google Auth Platform → Clients*, type *Web application*; *Audience*: *Internal*. Google
+    accepts only return addresses with https and a public domain name.
+  - Issuer `https://accounts.google.com`.
+  - Rule: claim `hd`, value your domain, such as `example.com`. It admits everybody in the domain, because Google's token names
+    no groups.
+- **Keycloak.**
+  - *Clients → Create client*, type *OpenID Connect*, with *Client authentication* and *Standard flow* on. The return addresses
+    go in *Valid redirect URIs*; the secret is on the *Credentials* tab.
+  - Issuer `https://<host>/realms/<realm>`.
+  - Rule: the token has no groups or roles until you add a mapper: *Client scopes → `<client>-dedicated` → Add mapper → By
+    configuration*. *Group Membership* with the token claim name `groups`: the value is `/editors`, **with the slash**, unless
+    you switch *Full group path* off. Or *User Realm Role* with the token claim name `roles`: the value is the role's name.
+    Leave *Add to ID token* on.
+
+**Which account is theirs.** The provider proves who a person is. Runway knows them by the provider's issuer and their id
+there, never by name or e-mail address. They get to an account in one of two ways, and a console can use both:
+
+| | Linking | A rule for new accounts |
+|---|---|---|
+| Good for | people who have accounts here already | many people, managed as a group at the provider |
+| Who does it | each person, once | you, once for each console |
+| The account | stays as it is, password included | is new, with the tier in the rule, without password or recovery email |
+| Taken out of the group | makes no difference | cannot sign in any more |
+
+**Linking.** The person signs in with the password, opens **Account → Sign-in providers**, chooses the provider, types the
+password (and a code, with two-factor sign-in), presses **Link my account** and then **Continue with … to finish**, and signs
+in there. Nobody can do it for
+somebody else. An account can be linked to one person at each provider. The owner is told by mail, if platform mail works
+and the account has a recovery email. A new password does not undo a link. A site superadmin's link counts on every site they
+manage where the provider is used.
+
+**A rule for new accounts.** In the console's row, *New accounts* takes a **claim** (a field of the provider's token), a
+**value** and an access tier. Whoever has that value may make an account at the first sign-in.
+
+- **Use only a claim that the provider's administrators control**: groups, roles, `hd`. Never `name` or `preferred_username`,
+  which people can often change themselves. `email` counts only when the provider says that it verified the address, which
+  Entra normally does not say.
+- The value is compared exactly, capital letters included. Only claims at the top level of the ID token count (not
+  `realm_access.roles`), and only text or a list of texts.
+- The rule is asked **at every sign-in**. The tier is given once; change it later on the users list.
+- The account stays tied to a rule. If its person links another provider too, that one lets them in only where it has a rule
+  that admits them.
+- There is no limit on how many accounts it makes. For fewer than a whole domain, use a group or a role.
+- It cannot make a superadmin. To write a rule, or change the provider behind it, you must be able to make such an account by
+  hand.
+- The account's name is `preferred_username` or, without one, the e-mail address. A name that is taken here is refused, never
+  taken over.
+
+**The sign-in page asks before it makes an account.** Whoever has an account here already must not accept: they sign in with
+the password and link that one. If somebody has made a second account by mistake, an administrator deletes it or removes its
+SSO link. Then the person links the right one **before** they press the button on the sign-in page again.
+
+**Refusing passwords.** *Refuse passwords* on a console makes the provider the only way in, so that removing somebody there is
+enough to keep them from signing in. A right password is then answered like a wrong one, and **sessions opened with a password
+end at the next click, yours too**. The exception is the pinned superadmin on the platform console, whose password always
+works. On a site nobody's does, not even a site superadmin's: while the provider is down, nobody new gets into that console.
+
+1. Make sure that the pinned superadmin's password works, and keep it safe.
+2. Let everybody link first, or have a rule: whoever has no way through the provider stays outside. The lists of accounts
+   mark who is linked with **SSO** (a site's own users are on its **Users** screen, which its managers see).
+3. Sign in through the provider yourself, tick *Refuse passwords* in that session, and try it in another browser.
+
+**To take it back**, untick it, or untick *Active* on the provider: passwords work again (with two providers
+that refuse them on one console, do it for both). Do the same for a moment when somebody still has to link their account.
+
+**With two-factor sign-in (§9.2).** An account that has Runway's own is asked for its code after the provider as well. Where a
+console *requires* it, somebody without it sets it up as usual, unless you tick *It asks for a second factor itself* on the
+provider. Tick that only if the provider asks everybody for one. Linked accounts without Runway's own then sign in to that
+console only through the provider: their password is answered like a wrong one.
+
+**Sessions** opened through a provider last 12 hours at most. They end at the next click when the link, the provider or its use
+on that console is gone. Signing out of Runway does not sign out at the provider.
+
+**When somebody leaves:**
+
+1. Remove them at the provider, or take them out of the group.
+2. **Suspend their account here.** Otherwise an open session goes on for up to 12 hours, and **their API tokens go on
+   working**, as does their password where passwords are accepted.
+
+Where a rule makes accounts, the first step is the one that counts. A person whom Runway does not recognize gets a new account
+while they are still in the group. That happens after you delete their account, suspend one that is not marked **SSO**, remove
+the SSO link of a suspended one, or delete a site superadmin or take the site away from them. If the new account has that
+superadmin's name, the site cannot be given back to them until somebody deletes it on the site's **Users**.
+
+**Accounts without a password** are those a rule made. An administrator sets their recovery email, and can give them a password
+with **Reset password**; *Forgot your password?* sends them nothing. Where passwords are accepted, that password lets them in
+without the rule being asked. To set two-factor sign-in up or to link another provider they need no password within 15 minutes
+of signing in through the provider. That protects a session which somebody else finds later, not one that is taken over in
+those minutes.
+
+**Removing a link.** **Remove SSO link** on a person's row (by whoever may reset their password) is for an account that is
+linked to the wrong person. Sessions opened through the link end. One's own is removed with **Unlink** on Account, which is
+refused when nothing else would let the person in. An account made by a rule has no way in after that, and its person reads
+that the name exists already. Then do one of these: A site superadmin has one set of links for all
+their sites: unlinking is refused, naming the site, when it would close another one to them.
+
+- delete the account, and the rule makes a new one, without the extra roles and permissions the old one had; or
+- give it a password, accept passwords on that console for a moment, and let the person link it. From then on it is an account
+  linked by hand, and the rule is not asked about it.
+
+**What breaks every link at once.** Pointing a provider at another issuer. With Microsoft also another client id, because
+there a person's id belongs to the app registration (and in Keycloak, for a client with *pairwise* subjects). So renew a
+secret in the same registration. If you must change it, accept passwords first; then each person unlinks the old link and
+links again. For an account made by a rule, remove its SSO link and do one of the two things above.
+
+**If you lose or change `runway.security.secret-key`**, nobody signs in through a provider, and **consoles that refuse
+passwords stay closed** to all but the pinned superadmin. The provider's card says *Not working: no secret it can use*. Sign
+in as the pinned superadmin and type the client secret again, or untick *Active*, which works without the key.
+
+**For plugins.** *The site's plugins may use it* offers the provider to that site's plugins, for accounts they keep themselves,
+such as members. It signs nobody in to a console.
+
+- Register the return address that the plugin's manual gives, with `?sso=<id>` at the end:
+  `https://www.example.org/members/back?sso=entra`. Entra accepts a query there only for work or school accounts.
+- The site needs a host in its list, or a base URL. The default site as the setup wizard makes it has only the host
+  `localhost`, so add the name people use.
+- **The rules for new accounts do not apply there**: the plugin decides who may be a member, and a provider proves everybody it
+  knows. Offer one whose application is limited to your organization.
+- Another client id at Entra makes every member unknown to the plugin.
+
+**Where it is stored.** `external/sso.yml` has the providers, the encrypted client secrets and what each console does with
+them. The links are in `external/sso-links.yml` for platform accounts and site superadmins, and in `sites/<id>/sso-links.yml`
+for a site's own users, which travels with its accounts in a backup (**§13**).
+
+- If `sso.yml` cannot be read, or lacks its list of providers, nobody signs in through a provider **and passwords are accepted
+  everywhere**, also where you refused them. Accounts without a password stay outside; sessions already open go on. The screen
+  and the log say so. Repair the file or put back a copy.
+- If a links file cannot be read, the sign-ins it covers are refused; sessions already open go on.
+
+**When it does not work.** The person sees a short reason. For a person who was refused, look for `login.provider-refused` in
+**Activity → Logs** (platform console) or in the site's **Logs**; it names the provider and the address:
+
+| `reason=` | What to do |
+|---|---|
+| `unknown`, `unknown-required` | They have no link, and there is no rule. They link their account; where passwords are refused, accept them for a moment |
+| `not-admitted` | The token does not have the rule's claim and value, or a rule made the account and is gone. Check that they are in the group, that the value is written exactly the same, and that the provider puts the claim in the ID token (above) |
+| `name-taken`, `name-taken-required` | An account with that name exists and is not linked. Its owner links it. For one that a rule made, see *Removing a link* |
+| `suspended` | Their account here is suspended |
+| `linked-elsewhere` | At the provider they are linked to another account here, perhaps one made by a rule. Delete that one or remove its SSO link, then they link the right one |
+| `already-linked` | Their account is linked to somebody else at that provider. They unlink that first |
+| `misconfigured` | The provider sends no name, or one that no account may have (`system`, `cli`, one that starts with `api:`, or with invisible characters) |
+
+For everything else, look in the server's log. Most lines begin `the sign-in through provider '…' failed:`
+
+| In the log | What to do |
+|---|---|
+| Nothing, and the provider shows an error about the redirect URI | Register the return address on the host name that the browser shows on the sign-in page. If the provider's error names an address with `http://` or another host, do not register that one: Runway does not see the visitor's address. Look at **Settings → About Runway → This request**, and correct `runway.proxy.trusted-cidrs` and the proxy's `X-Forwarded-Proto` and `X-Forwarded-Host` (**§7**) |
+| `the provider refused the sign-in (HTTP 400)` or `(HTTP 401)`, with the provider's reason | The client id or the secret is wrong, or the secret has expired (`invalid_client`) |
+| `calls itself by another issuer`, or `configuration could not be read from … (HTTP 404)` | The issuer is wrong. Copy it from the provider's `/.well-known/openid-configuration` |
+| `did not answer in time`, or `the call to … failed: ConnectException` | The server cannot reach that host: name, port, firewall, DNS, proxy |
+| `the call to … failed: SSLHandshakeException` | Java does not trust the certificate (above) |
+| `too many sign-ins are waiting for the provider` | The provider is slow. Runway makes at most 4 calls at once to one provider, and 16 in all |
+| `algorithm is not RS256 or ES256` | Change the signature algorithm at the provider |
+| `check the server's clock` | See above |
+| `its client secret is missing, or was stored with another secret key` | Type the client secret again |
+| `an answer of a provider came to … without a sign-in under way` | The person sees *took too long*. It took more than 10 minutes, the page was loaded again, or the browser did not send the session's cookie: `same-site: strict` (above) |
+| `provider '…' ended a sign-in: access_denied` | The person cancelled, or may not use the application at the provider |
+| `the sign-in of its own accounts does not work on site '…'` | For a plugin: give the site the host people use, or a base URL on it |
+
+Runway leaves a provider that it could not read alone for half a minute, and keeps what it has read for an hour. After you
+change something there, press **Check**, which reads it again (on a cluster, only on that node).
+
+> **Verify:** link your own account, sign out, and press *Continue with …*. The activity log shows `account.provider-linked`,
+> then `login.provider` and `login.success`.
+
 ## 10. Managing sites (tenancies)
 
 Manage tenancies from the operator console at **Sites → Manage sites** (`/__app/sites`). Day-to-day
@@ -1725,7 +2053,14 @@ other users keep working. Both actions are recorded in the activity log (`master
 and their sites are kept in `external/site-users.yml` (`sites:` under each). A `sites:` entry of `"*"` assigns that
 superadmin to **every** site, including sites created later. The console never writes `"*"`; it exists only if
 someone put it in the file by hand, and such a superadmin then signs in to every site's `/login` and is listed as a
-superadmin on every row of the Sites list. A hand edit of this file applies after a restart.
+superadmin on every row of the Sites list. A hand edit of this file applies on the next request (before 1.8.0, after a
+restart). **If the file cannot be read, nobody can use any site's console**: nobody signs in to one, a site's own users
+included, and those who are signed in get an error, until you repair it.
+
+**Unassigning or deleting a superadmin, and single sign-on.** On a site where a provider's rule makes accounts
+(**§9.3**), a superadmin who no longer has the site, and is still in the group at the provider, can make an ordinary account
+there. Take them out of the group too. If that account has the superadmin's username, *Assign* is refused until somebody
+deletes it on the site's **Users**.
 
 **Lifecycle.** A site is **active**, **suspended** (public requests short-circuit; the operator can
 resume it), or deleted. Deleting a site removes its entire folder and is irreversible — take a backup
@@ -1841,7 +2176,8 @@ back how it was reached then. A restore made from the site's own console keeps t
 base URL the site has: how a site is reached is yours to set, never the site manager's, and a backup file is
 theirs to write. Since 1.4.0 the application console's restore asks two things, preselected to the
 behaviour above: **Hosts**, *Use the backup's hosts* or *Keep this site's hosts*; and **Accounts**, *Replace accounts
-with the backup's* (its users, roles and permissions as they were), *Keep this site's accounts*, or *Bring the backup's
+with the backup's* (its users, roles and permissions as they were, with their two-factor sign-in, their links to sign-in
+providers and what the site's sign-in asks; **§13**), *Keep this site's accounts*, or *Bring the backup's
 accounts, disabled* (each one stays disabled until you enable it). Keeping the hosts and disabling the accounts is the
 safe choice for a backup taken on another server, such as a development one: the restored site then answers only
 where it did, and no account from elsewhere can sign in before you have looked at it. Since 1.5.0 it also asks about
@@ -2731,7 +3067,7 @@ and the blocks that ended since the last restart (the newest 100, in memory only
 | Enable the hidden honeypot field | `honeypotEnabled` | on (default) / off | Adds a hidden field a person never sees or fills. A sign-in that fills it is refused with the ordinary "Invalid username or password", so a bot cannot tell why, and it counts as a failed attempt. It also guards the **Forgot your password?** form (without counting toward the lockout there). |
 | Max attempts | `maxAttempts` | 3 to 100; default 5 | Failed sign-ins from one address, within the window, that lock it. A wrong password, the honeypot and a failed CAPTCHA all count. |
 | Window (seconds) | `windowSeconds` | 10 to 86400 (a day); default 300 | How far back failures are counted. |
-| Lockout (seconds) | `lockoutSeconds` | 1 to 86400 (a day); default 900 | How long the address is then refused, even with the right password; the sign-in page comes back saying there were too many failed attempts from that network and to wait a few minutes. A successful sign-in clears the address's count. |
+| Lockout (seconds) | `lockoutSeconds` | 1 to 86400 (a day); default 900 | How long the address is then refused, even with the right password; the sign-in page comes back saying there were too many failed attempts from that network and to wait a few minutes. A successful sign-in with a password clears the address's count. A sign-in through a provider (§9.3) works from a locked address too, except for its two-factor code, and does not clear the count. |
 | Require a CAPTCHA challenge | `captcha.enabled` | on / off (default) | Asks for a Google reCAPTCHA on the operator sign-in and on its **Forgot your password?** form. It is asked only when this is on **and** both keys are set; with a key blank it does nothing. |
 | Provider | `captcha.provider` | `recaptcha-v2` (default; the "I'm not a robot" box) / `recaptcha-v3` (invisible, scored) | Must match the type you registered the keys for. Any other value in the file (blank or a typo) is treated as `recaptcha-v2`. |
 | Site key (public) | `captcha.siteKey` | from the reCAPTCHA admin console | Put into the sign-in page. Register every host name you open the console on with the key, or the challenge cannot be solved there (§12.3). |
@@ -2767,8 +3103,8 @@ page offers "Remember this device for N days". Ticked on a sign-in that succeeds
 device skip the sign-in CAPTCHA, on that console or that site only, for `remember-device.days` (default 30). It never
 skips the password, the lockout, or the CAPTCHA on **Forgot your password?**. It applies to the operator sign-in and
 to every site's. The cookie is sealed with `runway.security.secret-key`; without that key the box is not offered, and
-changing the key ends every remembered device. Turned off (after a restart), the CAPTCHA is asked on every sign-in
-and existing cookies are ignored.
+changing the key ends every remembered device. The first start on 1.8.0 ends them too, once. Turned off (after a restart),
+the CAPTCHA is asked on every sign-in and existing cookies are ignored.
 
 **Per-site files.** A site's own settings are in `sites/<id>/plugins/protection.yml`, with the same `honeypotEnabled`
 and `captcha.*` keys as above, and travel in the site's backup. The file is read at every sign-in, so a hand edit
@@ -3091,6 +3427,33 @@ choices: with the backup's, the next daily clean-up could delete the journal the
 different, the restore and its dry run say so among the warnings. A site created from a backup starts its own logs, with
 the backup's log settings.
 
+**How people sign in goes with the accounts**: their two-factor sign-in (§9.2), their links to sign-in providers (§9.3) and
+what the site's sign-in asks. Keeping the site's accounts keeps all of it. When you take the backup's, the screen and the
+API's report (its dry run too) say so when:
+
+- an account loses its second factor (the backup is from before it was turned on), or goes back to an earlier setup or an
+  earlier list of recovery codes: what worked then works again, and newer codes may not;
+- the backup's second factors were saved by a server with another secret key, so that their codes are refused here, or their
+  file cannot be read;
+- the site no longer requires two-factor sign-in;
+- accounts that were linked to a provider are not any more, or links in the backup were left out, or cannot be read;
+- links came back that the site did not have. **If one was removed on purpose since the backup was made, remove it again**;
+- accounts have no way in: they have no password, or the site refuses passwords, and no provider set up for the site knows
+  them;
+- a user in the backup had the id of a site superadmin of this server, and was left out.
+
+**Links to providers: who restores matters.** A restore made in the site's own console, or with a site's token, keeps only
+the links that the site has at that moment and the backup has too, because whoever makes it may have edited the file. A restore
+made by the platform brings all of the backup's.
+
+**Where the site refuses passwords, keep the site's accounts.** Otherwise whoever is not linked in the backup cannot sign in
+after the restore. If you need the backup's accounts, let the site accept passwords (**Settings → Single sign-on**) until
+people have linked theirs again.
+
+A site **created from a backup** is not set up for any provider, and accounts that a rule made have no password. So set the
+provider up for the new site, with its rule, or give those accounts a password. Deleting a site takes it out of the
+providers' settings.
+
 **Two more warnings, on the screen and in the API's report** (its dry run too): the restore leaves the site with no
 accounts of its own, because you brought the backup's and it carries none (a transfer copy never does); and the site's
 **strict policy** went on or off, because it comes from the backup like the rest of the content.
@@ -3162,7 +3525,8 @@ Both consoles therefore offer a second action, **transfer copy** (`/__admin/back
 `/__app/backups/<siteId>/download-transfer`). It produces the same archive format, restorable the same way,
 with:
 
-- `users.yml` and `permissions.yml` **omitted** — accounts, hashes and grants;
+- `users.yml`, `two-factor.yml`, `sso-links.yml` and `permissions.yml` **omitted** — accounts, hashes, second factors, links to
+  sign-in providers and grants;
 - traffic history (`stats/bandwidth.csv`) and logs — absent, as from **every** backup: they are transient
   per-site data that no backup carries (and a restore keeps the target site's own);
 - every per-site plugin value that is **declared** secret, stored `ENC(...)`, or **named** like a credential
@@ -3353,6 +3717,8 @@ traffic and its managers' actions (see the Site manager guide, §3).
 | Roles and permissions (`/__app/permissions`) | `permissions.role-assigned` / `role-revoked` (a user's roles), `permissions.permission-granted` / `permission-revoked` (a user's direct grants), `permissions.role-permission-granted` / `role-permission-revoked` (a role's grants), `permissions.role-created` / `role-deleted`, `permissions.role-inherit-added` / `role-inherit-removed` |
 | Sites | `site.created`, `site.updated`, `site.quota-changed`, `site.storage-ceiling-changed`, `site.suspended`, `site.resumed`, `site.deleted`, `site.hosts-updated`, `site.script-hosts-changed`, `site.captcha-disabled`, `site.search-engines-changed`, `demo.installed`, `platform.default-site-changed` |
 | Backups | `backup.saved`, `backup.downloaded`, `backup.deleted`, `site.restored`, `site.created-from-backup` |
+| Two-factor sign-in (§9.2) | `login.code-asked`, `login.recovery-code-used`, `login.codes-refused`, `login.two-factor-setup-asked`, `account.two-factor-on` / `-off`, `account.recovery-codes-renewed`, `account.browsers-forgotten`, `account.recovery-code-used`, `account.code-check-failed`, `appuser.two-factor-removed`, `master.two-factor-removed`, `platform.sign-in-changed` |
+| Single sign-on (§9.3) | `login.provider` (a provider recognized the person; `login.code-asked` or `login.success` follows), `login.provider-refused` (with `reason=`, `provider=` and `ip=`; the actor is `-` when no account is known), `account.provider-linked` (with `as=`, the person's name at the provider) / `-unlinked`, `appuser.provider-links-removed`, `master.provider-links-removed`, `platform.sso-provider-saved` / `-removed`, `platform.sso-use-changed` (what a console does with a provider). An account that a rule made is `appuser.created` with the new account as the actor and `provider=` in the detail |
 | Platform | `platform.settings-changed`, `platform.mail-confirmed` (the superadmin confirmed a mail account someone else changed), `platform.test-email`, `platform.restart`, `platform.kernel-settings-changed`, `platform.kernel-setting-adopted`, `platform.embed-host-saved`, `platform.embed-host-removed`, `platform.script-host-saved`, `platform.script-host-removed`, `platform.log-level-changed`, `platform.template-cache-cleared` |
 | Site templates | `site-template.created` / `imported` / `renamed` / `file-saved` / `file-reset` / `reset` / `deleted` |
 | Plugins | `plugin.installed`, `plugin.enabled`, `plugin.disabled`, `plugin.uninstalled`, `plugin.retried`, `plugin.settings-changed` |
@@ -3601,14 +3967,33 @@ visible when you roll forward. Under 1.5.2 or earlier it is also the site's **co
 the hidden sites before the flip (the card on the console's home lists them), and
 hide them again afterwards if needed. **On a cluster**, upgrade every node before you use a setting the older release
 does not know, and do not edit sites while the nodes run different releases: an older node writes the record back
-without it. A template that reads a variable the older release does not provide fails with a `500` on every page of
-that site after the flip (the console keeps working; the log names the expression and the template); a release's
-upgrade notes name its new variables — edit the binding on the site's **Fragments** screen rather than restoring
-a site backup, which would also undo every page, user and setting changed since. To roll forward again: stop the
-service, restore the copy over `external/platform.yml`, run the newer release's installer
+without it. **Between 1.7.0 and 1.8.0, stop every node first**, upgrade or roll back all of them, then start them. A node on
+1.7.0 answers with an error every request of a browser that is in the middle of a sign-in with a code or a provider, or of
+setting two-factor sign-in up, on a 1.8.0 node; and it lets people in with the password alone. If the sessions are on a grid
+of their own (`client-server`), restart that grid too when you roll back. A template that reads a variable the older release
+does not provide fails with a `500` on every page of that site after the flip (the console keeps working; the log names the
+expression and the template); a release's upgrade notes name its new variables — edit the binding on the site's **Fragments**
+screen rather than restoring a site backup, which would also undo every page, user and setting changed since. To roll forward
+again: stop the service, restore the copy over `external/platform.yml`, run the newer release's installer
 (`sudo ./runway-<newer-version>.bin -y`: it flips the link, puts that release's protection back and starts the
 service — a bare flip would leave the older release's protection under the newer kernel), confirm protection with
 the two `cmp` lines under *Verify the upgrade*, and take out of `application.yml` the keys you put back.
+
+**Rolling back from 1.8.0 to 1.7.0 or earlier: two-factor sign-in.** The older release does not know it: **the password
+alone opens every account again**, also where you require it. If nobody uses it, there is nothing to do. The older release
+leaves `two-factor.yml` and `sign-in.yml` as they are, so all of it counts again when you roll forward, and an account
+created meanwhile has none. **Restoring a site is the exception:** the older release drops the site's two files, or puts the
+backup's in their place, even when you keep the site's accounts. Do not restore a site under it, or copy both files first and put
+them back before you roll forward. And until then, do not make a transfer copy of a site whose users have it: the older release does
+not know that `sites/<id>/two-factor.yml` must stay behind and would include it (encrypted and hashed, but still theirs).
+
+**The same roll-back, and single sign-on.** The older release does not know it either: nobody signs in through a provider, and
+**passwords are accepted again everywhere**, also where you refused them. An account made by a provider's rule has no password,
+so its person cannot sign in until an administrator gives them one. `sso.yml` and the `sso-links.yml` files are left as they
+are and count again when you roll forward. The two warnings above, about restoring a site and about transfer copies, hold for
+`sites/<id>/sso-links.yml` too. If you delete a site under the older release, what it did with providers stays in `sso.yml`.
+Creating a site with that id under 1.8.0 clears it. If you create one under the older release, look at **Settings → Single
+sign-on** as soon as you roll forward: it would have the old site's providers and rule.
 
 **Rolling back from 1.6.0 to 1.5.2 or earlier: console addresses and script hosts.** The older release knows neither a
 site's console address (`consoleUrl` in its `site.yml`) nor the script hosts (`scriptHosts` and `siteScriptHosts` in
@@ -3731,6 +4116,10 @@ tenant-writable path (they already are, under `external/`):
 - `external/application.yml` — holds the superadmin pin and `secret-key`. **Mode `600`** (the wizard
   sets this). Verify: `ls -l /opt/runway-data/external/application.yml` → `-rw------- runway runway`.
 - `external/app-users.yml` — the application operators, including the pinned superadmin.
+- `external/two-factor.yml`, `external/sites/<id>/two-factor.yml` — second factors: encrypted secrets, hashed recovery
+  codes (**§9.2**).
+- `external/sso.yml` — the sign-in providers, with their encrypted client secrets; `external/sso-links.yml`,
+  `external/sites/<id>/sso-links.yml` — which person at a provider has which account.
 - `external/platform.yml` — platform settings (**§8.1**).
 - `external/plugin-settings/*.yml` — app-level plugin settings (may contain `ENC(...)` secrets).
 - `external/csp-nonce.key` — the public-page CSP nonce secret (**§8.4**); created `600` by the service.
@@ -3803,6 +4192,12 @@ sudo ufw status                        # ufw
 **Passwords.** Set `runway.security.password-strength: HIGH` (or via the Settings screen) for
 higher-value deployments (**§8.1**); it applies to new/changed passwords only.
 
+**Sign-in.**
+
+- Turn two-factor sign-in on for the superadmin, and require it of every platform account (**§9.2**).
+- With single sign-on (**§9.3**), whoever controls the provider, or a group that a rule names, decides who gets in. Use only
+  claims that the provider's administrators control, and suspend the account of whoever leaves: their API tokens go on working.
+
 ## 17. The admin API and API tokens
 
 Runway has an HTTP API for programs and AI agents: what a person does in the console, a program does through
@@ -3821,6 +4216,9 @@ is **Protection**, a site's login protection included, so give a site's client t
   caching included, and the backups, bandwidth, activity and plugins policy cards), embed hosts, script hosts (the list,
   and which site gets which), log levels, the
   activity log (also as CSV) and bandwidth.
+- **Sign-in:** two-factor sign-in on the platform and on each site (whether it is required, and for how many days a browser is
+  remembered), the sign-in providers and what each console does with them, and removing somebody's two-factor sign-in or
+  provider links.
 - **People on the platform:** platform users, roles and permissions, and site superadmins.
 - **Plugins:** the list, install from an upload, enable, disable, remove, retry a failed one, and each plugin's
   platform settings. Protection's settings, blocks and history come from the protection module itself, so they are
@@ -3858,9 +4256,10 @@ application superadmin and the platform administrators may issue; on a site, its
 3. Choose any **capabilities**: powers no role can be given, which only an issuer who holds them can put on a
    token. The screen warns about four of them: installing plugins (equivalent to full control), setting people's
    passwords (an account it creates outlives the token), restoring sites (replaces content and, unless told to keep
-   them, users and permissions), and downloading full archives (they contain password hashes and encrypted secrets).
+   them, users with their second factors, and permissions), and downloading full archives (they contain password hashes and encrypted secrets).
    The table below lists every capability.
-4. Set when it **expires**: 1 to 366 days.
+4. Set when it **expires**: 1 to 366 days. If you have two-factor sign-in, the screen asks for a code first (§9.2): a token
+   never needs one, so a session left open must not be enough to make one.
 5. Leave **source address ranges** empty for a program on this server (loopback listener only), or list the ranges
    a remote program calls from. A range that covers every address is refused.
 
@@ -3879,17 +4278,17 @@ table says "also", the operation needs its own permission as well.
 | `CREATE_SITES` | Create sites, from a template, a demo or a backup. |
 | `MANAGE_TENANT_MASTERS` | Manage site superadmins: create, change, assign, unassign, enable, disable, delete. |
 | `MANAGE_APP_USERS` | Manage platform users, platform roles and each user's roles and permissions. |
-| `CONFIGURE_PLATFORM` | Platform and kernel settings, embed hosts, log levels, the default site, plugin settings, the template cache. Script hosts, and choosing the default site, need `MANAGE_TENANCIES` too. Changing where platform mail goes also needs `SET_CREDENTIALS` (§8.3). |
+| `CONFIGURE_PLATFORM` | Platform and kernel settings, embed hosts, log levels, the default site, plugin settings, the template cache, and what the sign-in asks: **alone it can switch the two-factor requirement off**. Adding, changing, checking or removing a sign-in provider, or what a console does with it, also needs `SET_CREDENTIALS`; while a console has a rule that makes accounts, that needs `MANAGE_APP_USERS` too for the platform console's, and `MANAGE_TENANT_MASTERS` for a site's. Script hosts, and choosing the default site, need `MANAGE_TENANCIES` too. Changing where platform mail goes also needs `SET_CREDENTIALS` (§8.3). |
 | `MANAGE_PLUGINS` | Install, enable, disable, remove and retry plugins. A plugin runs with the server's full rights, so this is full control. |
 | `MANAGE_PROTECTION` | The protection module's login protection (honeypot, lockout and CAPTCHA of the operator sign-in: `PATCH /app/protection`) and its blocks, those included that `protection\|settings` alone may not set: ranges wider than `/8` (IPv4) or `/32` (IPv6) and ranges that together pass the share in §12. The module's other settings (rate limit, auto-block, allowlist, remember this device) are plugin settings: they need `protection\|settings` or `CONFIGURE_PLATFORM`. |
 | `RESTART` | Restart the node. |
-| `RESTORE_SITES` | Restore any site from a backup. It replaces the site's content and, unless told to keep them, its users and permissions. Taking a different base URL, first host or console address from the backup also needs `MANAGE_TENANCIES`. The site's logs and log settings stay as they are. |
+| `RESTORE_SITES` | Restore any site from a backup. It replaces the site's content and, unless told to keep them, its users, their second factors and permissions. Taking a different base URL, first host or console address from the backup also needs `MANAGE_TENANCIES`. The site's logs and log settings stay as they are. |
 | `DOWNLOAD_FULL_BACKUPS` | Download any site's full archive, password hashes and encrypted secrets included. |
-| `SET_CREDENTIALS` | Also needed for what hands out a sign-in: creating a site (its superadmin), a platform user or a site superadmin, resetting a password, changing a recovery address, assigning a superadmin, and changing the platform mail account, which carries every password-reset link. An account it creates outlives the token. |
+| `SET_CREDENTIALS` | Also needed for what hands out a sign-in: creating a site (its superadmin), a platform user or a site superadmin, resetting a password, changing a recovery address, assigning a superadmin, removing someone's two-factor sign-in or provider links, any change of a sign-in provider (§9.3), and changing the platform mail account, which carries every password-reset link. An account it creates outlives the token. |
 | `RESTORE_SITE` | On a site token: restore its own site. The site's logs and log settings stay as they are. |
 | `DOWNLOAD_FULL_BACKUP` | On a site token: download its own site's full archive. |
 | `MANAGE_ROLES` | On a site token: the site's custom roles and each user's roles and permissions, and the site's plugin settings. |
-| `SET_SITE_CREDENTIALS` | On a site token: also needed to create a site user with a password or reset one. |
+| `SET_SITE_CREDENTIALS` | On a site token: also needed to create a site user with a password, reset one, or remove someone's two-factor sign-in or provider links. |
 | `VIEW_SITE_LOGS` | On a site token: read the site's access and audit logs and its bandwidth. They name people and may hold visitors' addresses. With `CONFIGURE_SITE` too, change what the logs keep, but never shorten how long: that would delete the record of what the token did. |
 
 ### What a token can do, and when it stops
@@ -3924,8 +4323,8 @@ table says "also", the operation needs its own permission as well.
   with `503 job.shutting-down`, and site jobs still queued end with `job.interrupted` once the server is back, having
   changed nothing. Stopping the server any other way does the same, except that no queued job starts at all.
 - **Retries** are safe with an `Idempotency-Key` header: the same key answers with the same job or the same refusal,
-  for 7 days. Every `POST` takes one except the upload-session calls (an upload resumes by its own id), two that change
-  nothing of the site (a page's preview, and reading a site's templates from disk again) and the ones
+  for 7 days. Every `POST` takes one except the upload-session calls (an upload resumes by its own id), three that change
+  nothing stored (a page's preview, reading a site's templates from disk again, and checking a sign-in provider) and the ones
   that set a state: a plugin's enable, disable and retry; a user's or a site superadmin's suspend, resume, enable and
   disable; a site template's reset; a kernel setting's adopt; and blocking an address. Those ignore the header; sent
   again, they set the same state again, and a repeated block starts its period again. (A site's suspend, resume and
@@ -3937,12 +4336,19 @@ table says "also", the operation needs its own permission as well.
   the accounts, routing and plugin data it would bring. A call that has no dry run refuses the parameter with
   `400 operation.no-dry-run` and does nothing, so trying one out never acts: storing a backup, the upload-session
   calls, creating a folder, reading the templates from disk again, a page's submit, withdraw, reseed and preview,
-  returning a page to its editor, and every read. `dryRun` without a value is refused everywhere, and `dryRun=false`
-  is accepted everywhere: it asks for what the call does.
+  returning a page to its editor, checking a sign-in provider, and every read. `dryRun` without a value is refused
+  everywhere, and `dryRun=false` is accepted everywhere: it asks for what the call does.
 - **Unknown fields.** A partial change (`PATCH`) and every call added since 1.6.0 refuse a field they do not take with
   `400 request.unknown-field`, naming it. Most of the older `POST` and `PUT` calls ignore it; those that
   already refused it still do. `null` clears a field only where the field's description says so; elsewhere a partial
   change refuses it with a `400` that names the field.
+- **Sign-in providers** (`/app/sso`). A provider's `uses` names the sites only to a token with `VIEW_TENANCIES` or
+  `MANAGE_SITE_HOSTS`; `siteCount` gives everybody their number. The calls that set what a console does with a provider replace
+  what was there: send every field, since one left out is `false`. While `sso.yml` cannot be read, reads answer `409
+  sso.not-stored` too. A site's token reads its site's `providers` and `passwordsRefused` with the site's sign-in, and cannot
+  change them. A token cannot remove its own issuer's provider links (`403 user.own-provider-links`). When the stored links or
+  second factors cannot be read, removing them answers `503 user.provider-links-unreadable` or `503
+  user.two-factor-unreadable`, and changes nothing.
 - **Names** of new pages, fragments, files and documents have at most 220 characters.
 - **Uploads** go in chunks through `/uploads`, each kind with its own cap (`runway.api.max-upload-bytes.*`, listed in
   SETTINGS-REFERENCE.md under *Admin API*): on the platform a backup to restore, a site template or a plugin; on a site
@@ -3959,7 +4365,8 @@ console, are written to disk before the call answers, so a flood of other traffi
 token are recorded too, and so is a wrong secret sent for an existing token (`api.auth-failed`, at most once a
 minute per token and address).
 
-No new account can have a username that starts with `api:`, so an actor written that way is a token. An account that
+No new account can have a username that starts with `api:`, so an actor written that way is a token. Since 1.8.0 `system` and
+`cli` are refused too, because the logs write them for the server itself and its command line. An account that
 already had such a name keeps working: the log names it when its user file is read, and a restore that brings one back
 says so in its report. Give that person an account with another name.
 
@@ -3997,9 +4404,11 @@ this. *n* calls take about (*n* − 120) / 2 seconds with the shipped values, wh
 ### What stays with people
 
 The first-run wizard, issuing and managing tokens, signing in and out, password recovery, a person's own account
-screen, the console language, answering a sign-in's CAPTCHA or "remember this device" question, and the application
-superadmin's confirmation of a mail account someone else changed (§8.3) are not in the API, by design. (The settings of
-the CAPTCHA and of "remember this device" are: `PATCH /app/protection` and the protection plugin's settings.) Form pages with no data of their own (a new-item form, the preview window, the console home pages) are not
+screen, turning one's own two-factor sign-in on or off, linking one's own account to a sign-in provider or unlinking it,
+typing the code before a guarded change (§9.2), the console language, answering a sign-in's CAPTCHA or "remember this device"
+question, and the application superadmin's confirmation of a mail account someone else changed (§8.3) are not in the API, by
+design. (The settings of the CAPTCHA and of "remember this device" are: `PATCH /app/protection` and the protection plugin's
+settings.) Form pages with no data of their own (a new-item form, the preview window, the console home pages) are not
 mirrored either: the API's reads serve their data.
 
 Operational troubleshooting lives in [OPERATIONS.md](OPERATIONS.md).

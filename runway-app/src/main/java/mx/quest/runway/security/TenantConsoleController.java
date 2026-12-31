@@ -1,6 +1,8 @@
 package mx.quest.runway.security;
 
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Objects;
+import java.util.Optional;
 import mx.quest.runway.console.AssetVersion;
 import mx.quest.runway.console.OperatorProperties;
 import mx.quest.runway.mail.PlatformMailer;
@@ -30,9 +32,11 @@ public class TenantConsoleController {
     private final OperatorProperties operator;
     private final AssetVersion assetVersion;
     private final RecoveryLinks links;
+    private final SsoSignIns sso;
 
     public TenantConsoleController(SiteResolver siteResolver, PlatformMailer mailer, OperatorProperties operator,
-                                   AssetVersion assetVersion, RecoveryLinks links) {
+                                   AssetVersion assetVersion, RecoveryLinks links, SsoSignIns sso) {
+        this.sso = Objects.requireNonNull(sso, "sso");
         this.links = Objects.requireNonNull(links, "links");
         this.siteResolver = Objects.requireNonNull(siteResolver, "siteResolver");
         this.mailer = Objects.requireNonNull(mailer, "mailer");
@@ -41,7 +45,7 @@ public class TenantConsoleController {
     }
 
     @GetMapping("/login")
-    public String login(Model model) {
+    public String login(Model model, HttpServletRequest request) {
         model.addAttribute("siteName", siteResolver.current().map(site -> site.name()).orElse("Runway"));
         // "Forgot your password?" is shown only when the platform can actually email a reset link: mail is configured
         // and the site has a host name for the link to point at.
@@ -54,6 +58,14 @@ public class TenantConsoleController {
         model.addAttribute("currentPath", "/login");
         // The ?v= token every /__assets reference on the page carries (the console advice supplies it elsewhere).
         model.addAttribute("assetVersion", assetVersion.value());
+        Optional<SignInPrompt> prompt = SignInPrompt.of(request);
+        if (prompt.isPresent()) {
+            model.addAttribute("prompt", prompt.get());
+            model.addAttribute("loginPath", "/login");
+            model.addAttribute("consoleName", model.getAttribute("siteName"));
+            return SignInPrompt.VIEW;
+        }
+        siteResolver.current().ifPresent(site -> sso.show(model, site.id(), request));
         return "operator/login-tenant";
     }
 }

@@ -20,7 +20,7 @@ import org.springframework.web.servlet.mvc.support.RedirectAttributes;
  * The two <b>API tokens</b> screens: Settings → API tokens on the application console (platform tokens, for the
  * master and wildcard admins) and on a site's console (that site's tokens, for its superadmin and ADMIN-tier users).
  * Both delegate to {@link ApiTokensScreen}; every action is re-checked by the token
- * service. Not reachable with a token: these paths are on the console chains, which take only signed-in people.
+ * service, and {@link ConfirmationGate} asks someone with two-factor sign-in for a code before a new token string. Not reachable with a token: these paths are on the console chains, which take only signed-in people.
  */
 public final class ApiTokensControllers {
 

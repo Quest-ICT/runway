@@ -98,7 +98,11 @@ public class TenantMasterStore {
             previous.map(this::coveredSites).ifPresent(toCheck::removeAll);
         }
         for (String siteId : toCheck) {
-            if (users.findByUsername(SiteUserStore.file(layout, siteId), master.username()).isPresent()) {
+            // A record with a superadmin's id is nobody's (SiteUserStore), and no screen could remove it.
+            if (users.list(SiteUserStore.file(layout, siteId)).stream().anyMatch(user ->
+                    user.username().equalsIgnoreCase(master.username())
+                            && !user.principalId().equals(master.principalId())
+                            && findByPrincipalId(user.principalId()).isEmpty())) {
                 throw new UsernameTakenException(master.username());
             }
         }
@@ -145,7 +149,7 @@ public class TenantMasterStore {
     }
 
     /** The tenant-superadmin store file under {@code layout}. */
-    static Path file(StorageLayout layout) {
+    public static Path file(StorageLayout layout) {
         return layout.external().resolve(FILE);
     }
 }

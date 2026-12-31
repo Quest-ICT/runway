@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.users.ProviderLinks;
 import java.util.List;
 import mx.quest.runway.authz.Role;
 import mx.quest.runway.authz.RoleStore;
@@ -63,10 +64,15 @@ public class TenantUsersController {
     private final RoleStore roleStore;
     private final SiteUserOperations operations;
     private final MessageSource messages;
+    private final mx.quest.runway.ops.users.SecondFactors secondFactors;
+    private final ProviderLinks providerLinks;
 
     public TenantUsersController(SiteUserStore siteUsers, SiteResolver siteResolver, SiteUserAuthority userAuthority,
                                  RoleStore roleStore, SiteUserOperations operations,
-                                 @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+                                 @Qualifier("operatorAwareMessageSource") MessageSource messages,
+                                 mx.quest.runway.ops.users.SecondFactors secondFactors, ProviderLinks providerLinks) {
+        this.secondFactors = secondFactors;
+        this.providerLinks = providerLinks;
         this.siteUsers = siteUsers;
         this.siteResolver = siteResolver;
         this.userAuthority = userAuthority;
@@ -87,6 +93,14 @@ public class TenantUsersController {
         RunwayUserDetails actor = actor(authentication);
         List<User> users = siteUsers.list(tenancyId);
         model.addAttribute("users", users);
+        model.addAttribute("twoFactorOn", secondFactors.activeAmong(tenancyId, users));
+        model.addAttribute("providerLinked", providerLinks.linkedAmong(tenancyId, users));
+        if (!secondFactors.readable(tenancyId)) { // the badges would say "nobody"
+            model.addAttribute("twoFactorUnreadable", true);
+        }
+        if (!providerLinks.readable(tenancyId)) {
+            model.addAttribute("providerLinksUnreadable", true);
+        }
         // The signed-in manager's own row offers no Suspend and no tier change (the service refuses both).
         model.addAttribute("selfId", actor.principalId());
         boolean siteAdmin = userAuthority.isSiteAdmin(actor, tenancyId);
@@ -150,6 +164,25 @@ public class TenantUsersController {
     public String resume(@PathVariable String principalId, Authentication authentication,
                          RedirectAttributes redirect) {
         return setEnabled(principalId, true, authentication, redirect);
+    }
+
+    /** Removes a user's second factor ({@link SiteUserOperations#removeTwoFactor}): they lost phone and recovery codes. */
+    @PostMapping("/{principalId}/remove-two-factor")
+    @PreAuthorize("@authz.may('MANAGE_USERS')")
+    public String removeTwoFactor(@PathVariable String principalId, Authentication authentication,
+                                  RedirectAttributes redirect) {
+        String tenancyId = tenancy();
+        return run(redirect, () -> message("op.users.twoFactorRemoved", operations.removeTwoFactor(
+                caller(authentication, tenancyId), tenancyId, principalId, Mode.APPLY).username()));
+    }
+
+    @PostMapping("/{principalId}/remove-provider-links")
+    @PreAuthorize("@authz.may('MANAGE_USERS')")
+    public String removeProviderLinks(@PathVariable String principalId, Authentication authentication,
+                                  RedirectAttributes redirect) {
+        String tenancyId = tenancy();
+        return run(redirect, () -> message("op.users.providerLinksRemoved", operations.removeProviderLinks(
+                caller(authentication, tenancyId), tenancyId, principalId, Mode.APPLY).username()));
     }
 
     private String setEnabled(String principalId, boolean enabled, Authentication authentication,

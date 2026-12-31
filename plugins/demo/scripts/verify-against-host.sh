@@ -15,6 +15,7 @@
 #     unpublishes, and the SiteEventListener shows each change with its URLs before and after;
 #   - saving the per-site settings appends the audit note (onSettingsChanged) and a per-site secret is read back
 #     (PluginSettings.secret) without being shown;
+#   - the demo member (OneTimeCodes): the secret stored encrypted, a code accepted once, recovery codes shown once;
 #   - a FULL backup carries notes.yml and a TRANSFER copy leaves it out (siteData.personal) and lists it.
 # Verify ONLY against the packaged jar — never spring-boot:run (its restart classloader loads ZERO plugins).
 #
@@ -107,14 +108,14 @@ SITES="$EXT/sites"
 NOTES="$SITES/default/plugins/runway-demo/notes.yml"
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
 
-echo "== plugin load (SPI 0.6.0 contract) =="
+echo "== plugin load =="
 ck "plugins registered (1), 0 blocked"   "grep -qE 'plugins: 1 registered, 0 blocked' '$LOG'"
 ck "not blocked / quarantined"            "! grep -qE \"plugin 'runway-demo' is blocked|plugin-quarantine\" '$LOG'"
 ck "ZERO host-linkage warnings"           "! grep -q 'uses host internals' '$LOG'"
 ck "ZERO bean-name/surface warnings"      "! grep -qE \"plugin 'runway-demo': .*allowed until Runway 1.0\" '$LOG'"
 ck "no WARN/ERROR names the plugin"       "! grep -E ' (WARN|ERROR) ' '$LOG' | grep -qiE 'runway-demo|mx.quest.demo'"
 ck "no key collision / degraded"          "! grep -qiE 'collision|duplicate key|degraded' '$LOG'"
-# The running SPI is the host's (0.6.0 on beta14, 1.0.0 on rc1): accept any, as the plugin itself reports both.
+# The running SPI is the host's: accept any, as the plugin itself reports both.
 ck "PluginLifecycle.started ran with PluginInfo" \
    "grep -qE 'runway-demo $VER started — install dir .*runway-demo; built against SPI [0-9]+\\.[0-9]+\\.[0-9]+, running on SPI [0-9]+\\.[0-9]+\\.[0-9]+' '$LOG'"
 
@@ -131,6 +132,16 @@ curl -s -H 'X-Test: Yes' "$BASE/demo/echo.json?q=1" > "$SCRATCH/echo.json"
 ck "echo.json: lowercase header names, gated clientIp, origin, query" \
    "grep -q '\"x-test\":\"Yes\"' '$SCRATCH/echo.json' && grep -qE '\"clientIp\":\"(127.0.0.1|\\[0:0:0:0:0:0:0:1\\])\"' '$SCRATCH/echo.json' && grep -q '\"origin\":\"http://localhost:$PORT\"' '$SCRATCH/echo.json' && grep -q '\"param.q\":\"1\"' '$SCRATCH/echo.json'"
 ck "GET /demo/notes.json anonymous = 403 (AccessCheck)" "[ \"\$(code '$BASE/demo/notes.json')\" = 403 ]"
+
+echo "== sign-in through a provider (ExternalSignIn), with none offered =="
+ck "GET /demo/sign-in = 200 and says that no provider is offered" \
+   "[ \"\$(code '$BASE/demo/sign-in')\" = 200 ] && curl -s '$BASE/demo/sign-in' | grep -q 'No provider is offered'"
+ck "…in the visitor's language" "curl -s '$BASE/demo/sign-in' | grep -q '<html lang=\"en'"
+ck "a provider that is not offered = 404" "[ \"\$(code '$BASE/demo/sign-in?provider=x')\" = 404 ]"
+curl -s -D "$SCRATCH/sign-in-back-headers.txt" -o /dev/null "$BASE/demo/sign-in/back?sso=x&state=s&code=c"
+ck "the return route without a cookie = 400, and clears the cookie" \
+   "head -1 '$SCRATCH/sign-in-back-headers.txt' | grep -q ' 400' && grep -qi '^Set-Cookie: runway-demo-sign-in=;.*Max-Age=0' '$SCRATCH/sign-in-back-headers.txt'"
+ck "…and with a damaged one too" "[ \"\$(code -H 'Cookie: runway-demo-sign-in=%zz' '$BASE/demo/sign-in/back')\" = 400 ]"
 
 echo "== a GET writes nothing: the welcome note is shown, not stored =="
 JAR_C="$SCRATCH/cookies.txt"
@@ -236,6 +247,26 @@ ck "the admin fragment reads it back as configured, without the value" \
 ck "…and links the screen for a user who may open it (@authz.may)" "grep -q 'id=\"rd-admin-console\"' '$SCRATCH/settings.html'"
 ck "the saved style applies at once" "curl -s '$BASE/demo' | grep -q 'rw-demo-notice-warning'"
 
+echo "== a second factor for the plugin's own account (OneTimeCodes), and one asked of the operator (SecondFactor) =="
+MEMBER="$SITES/default/plugins/runway-demo/member.yml"
+# the code an authenticator app shows for a Base32 secret ($2: steps from now)
+totp() { python3 -I -c 'import base64,hmac,struct,sys,time
+h=hmac.new(base64.b32decode(sys.argv[1]),struct.pack(">Q",int(time.time())//30+int(sys.argv[2])),"sha1").digest();o=h[-1]&15
+print("%06d"%((struct.unpack(">I",h[o:o+4])[0]&0x7fffffff)%1000000))' "$1" "${2:-0}"; }
+act /member/start > "$SCRATCH/member-setup.html"
+SECRET=$(grep -oE 'id="rd-member-secret"[^>]*>[A-Z2-7]{32}<' "$SCRATCH/member-setup.html" | sed 's/.*>//;s/<$//' | grep -oE '[A-Z2-7]{32}')
+SECRET=${SECRET:-$(grep -oE '>[A-Z2-7]{32}<' "$SCRATCH/member-setup.html" | tr -d '<>')}
+ck "the setup shows a QR code and the secret" "grep -q '<svg' '$SCRATCH/member-setup.html' && [ \${#SECRET} = 32 ]"
+ck "member.yml holds the secret encrypted, never in clear" "grep -q 'ENC(' '$MEMBER' && ! grep -q '$SECRET' '$MEMBER'"
+CODE=$(totp "$SECRET")
+act /member/check --data-urlencode "code=$CODE" > "$SCRATCH/member-first.html"
+ck "the first code activates the member and shows ten recovery codes" \
+   "[ \$(grep -oE '[A-Z2-7]{4}(-[A-Z2-7]{4}){3}' '$SCRATCH/member-first.html' | sort -u | wc -l) = 10 ] && ! grep -q '$SECRET' '$SCRATCH/member-first.html'"
+act /member/check --data-urlencode "code=$CODE" > "$SCRATCH/member-again.html"
+ck "the same code does not work twice" "grep -q 'rd-error' '$SCRATCH/member-again.html'"
+act /member/check --data-urlencode "code=$(totp "$SECRET" 1)" > "$SCRATCH/member-next.html"
+ck "the next code does" "grep -q 'rd-flash' '$SCRATCH/member-next.html' && ! grep -q 'id=\"rd-error\"' '$SCRATCH/member-next.html'"
+
 echo "== backups: a full backup keeps notes.yml, a transfer copy leaves it out =="
 sc -o "$SCRATCH/full.zip" "$BASE/__admin/backups/download"
 sc -o "$SCRATCH/transfer.zip" "$BASE/__admin/backups/download-transfer"
@@ -263,6 +294,13 @@ ck "the full backup's manifest omits nothing of the demo" "! grep -q 'plugins/ru
 echo "== nothing went wrong along the way =="
 ck "no WARN/ERROR names the plugin after the run" "! grep -E ' (WARN|ERROR) ' '$LOG' | grep -qiE 'runway-demo|mx.quest.demo'"
 ck "no contribution failure was counted" "! grep -qiE 'contribution .*fail|listener .*threw' '$LOG'"
+
+ck "the transfer copy has NO member.yml, the full backup has it" \
+   "! zipq '$SCRATCH/transfer.zip' has plugins/runway-demo/member.yml && zipq '$SCRATCH/full.zip' has plugins/runway-demo/member.yml"
+act /notes/clear > "$SCRATCH/cleared.html"
+ck "without two-factor sign-in the operator is not asked, and every note goes" "[ ! -e '$NOTES' ]"
+act /member/remove > /dev/null
+ck "the member is removed" "[ ! -e '$MEMBER' ]"
 
 echo; echo "RESULT: $PASS passed, $FAIL failed"
 if [ "$KEEP" = "yes" ]; then echo "[verify] kept at $BASE (scratch $SCRATCH; kill $PID to stop)"; wait "$PID"; fi

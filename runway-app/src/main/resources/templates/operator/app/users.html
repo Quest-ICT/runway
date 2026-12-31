@@ -74,7 +74,9 @@
                         <tbody>
                         <tr id="us-row">
                             <td><span class="u-user">user</span> <span class="u-master badge bg-orange-lt">superadmin</span>
-                                <span class="u-suspended badge bg-red-lt">suspended</span></td>
+                                <span class="u-suspended badge bg-red-lt">suspended</span>
+                                <span class="u-2f badge bg-green-lt">2FA</span>
+                                <span class="u-sso badge bg-blue-lt">SSO</span></td>
                             <td class="u-name text-secondary">—</td>
                             <td class="u-email text-secondary">—</td>
                             <td class="u-roles text-secondary">—</td>
@@ -117,6 +119,14 @@
                                 <form class="u-resume d-inline m-0" method="post">
                                     <input class="u-csrf" type="hidden" name="_csrf" value="">
                                     <button type="submit" class="btn btn-sm btn-outline-success u-resume-btn">Resume</button>
+                                </form>
+                                <form class="u-2f-remove d-inline m-0" method="post">
+                                    <input class="u-csrf" type="hidden" name="_csrf" value="">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning u-2f-btn">Remove 2FA</button>
+                                </form>
+                                <form class="u-sso-remove d-inline m-0" method="post">
+                                    <input class="u-csrf" type="hidden" name="_csrf" value="">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning u-sso-btn">Remove SSO link</button>
                                 </form>
                                 <form class="u-delete d-inline m-0" method="post">
                                     <input class="u-csrf" type="hidden" name="_csrf" value="">

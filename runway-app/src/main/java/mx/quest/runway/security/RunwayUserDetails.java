@@ -1,5 +1,6 @@
 package mx.quest.runway.security;
 
+import java.time.Duration;
 import java.io.Serializable;
 import java.util.Collection;
 import java.util.List;
@@ -30,8 +31,26 @@ public final class RunwayUserDetails implements UserDetails, Serializable {
 
     private final User user;
     private final List<GrantedAuthority> authorities;
+    /** {@code null} in a session that a release before 1.8.0 stored in the cluster. */
+    private final String secondFactorId;
+    /** {@code null} for a sign-in with the password. */
+    private final SsoSession sso;
 
     public RunwayUserDetails(User user) {
+        this(user, "");
+    }
+
+    /**
+     * @param secondFactorId the enrolment this sign-in was made under ({@code TwoFactorStore.enrolmentId}); empty for an
+     *                       account without a second factor
+     */
+    public RunwayUserDetails(User user, String secondFactorId) {
+        this(user, secondFactorId, null);
+    }
+
+    RunwayUserDetails(User user, String secondFactorId, SsoSession sso) {
+        this.secondFactorId = secondFactorId;
+        this.sso = sso;
         this.user = user;
         this.authorities = user.roles().stream()
                 .map(role -> (GrantedAuthority) new SimpleGrantedAuthority(Roles.AUTHORITY_PREFIX + role))
@@ -76,6 +95,32 @@ public final class RunwayUserDetails implements UserDetails, Serializable {
     /** The stable principal id (the identity that survives a username change). */
     public String principalId() {
         return user.principalId();
+    }
+
+    /**
+     * The second factor's enrolment this sign-in was made under, empty when there was none. When the account's changes,
+     * the session ends ({@link AccountStateFilter}): turning it on throws out whoever is in with the password alone.
+     */
+    public String secondFactorId() {
+        return secondFactorId == null ? "" : secondFactorId;
+    }
+
+    /** How the person signed in through a provider, or {@code null} when it was with the password. */
+    SsoSession sso() {
+        return sso;
+    }
+
+    /** Whether this session was made through the provider link with this id, and ends with it. */
+    public boolean throughProviderLink(String linkId) {
+        return sso != null && sso.linkId().equals(linkId);
+    }
+
+    /**
+     * Whether the person signed in through a provider at most {@code ago} before now. For an account that has no password it
+     * takes the place of typing the current one.
+     */
+    public boolean throughProviderWithin(Duration ago) {
+        return sso != null && sso.until() - SsoSession.LONGEST.toMillis() + ago.toMillis() > System.currentTimeMillis();
     }
 
     /** The realm this identity belongs to. */

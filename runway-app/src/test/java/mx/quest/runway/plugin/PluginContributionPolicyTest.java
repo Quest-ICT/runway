@@ -494,6 +494,84 @@ class PluginContributionPolicyTest {
         assertTrue(failure.getMessage().contains("SitePluginConfigService"), failure.getMessage());
     }
 
+    // ---- OneTimeCodes and ExternalSignIn: what one plugin seals, no other opens ------------------------------------
+
+    private static PluginScopedServices sealing() {
+        mx.quest.runway.security.RunwaySecurityProperties security = new mx.quest.runway.security.RunwaySecurityProperties();
+        security.setSecretKey("a long enough secret key for a test");
+        return new PluginScopedServices(ownership, null, new mx.quest.runway.crypto.AesGcmSecretCipher(security));
+    }
+
+    @Test
+    void whatOnePluginSealsForItsAccountsNoOtherPluginReads() throws Exception {
+        assumeTrue(PluginFixture.compilerAvailable());
+        PluginScopedServices scoped = sealing();
+        Class<?> first = head("p1", "k", false).getClass();
+        var p1 = scoped.oneTimeCodes(pointIn(first, "key"));
+        var p2 = scoped.oneTimeCodes(pointIn(head("p2", "k", false).getClass(), "key"));
+        assertTrue(p1 == scoped.oneTimeCodes(pointIn(first, "fail")), "one facade per plugin");
+        String sealed = p1.begin("Acme", "ana").sealedSecret();
+        assertTrue(p1.readable(sealed));
+        assertFalse(p2.readable(sealed), "sealed for p1");
+    }
+
+    @Test
+    void aSignInOnePluginBeganNoOtherPluginFinishes() throws Exception {
+        assumeTrue(PluginFixture.compilerAvailable());
+        mx.quest.runway.storage.StorageProperties props = new mx.quest.runway.storage.StorageProperties();
+        props.setExternal(root.resolve("external-sign-in"));
+        var layout = mx.quest.runway.storage.StorageLayout.from(props);
+        var yaml = new mx.quest.runway.storage.YamlStore();
+        var sites = new mx.quest.runway.site.SiteStore(layout, yaml);
+        sites.save(new mx.quest.runway.site.Site("s1", "Site", List.of("s1.test"), Locale.ENGLISH, List.of(Locale.ENGLISH),
+                null, mx.quest.runway.site.SiteStatus.ACTIVE));
+        mx.quest.runway.security.RunwaySecurityProperties security = new mx.quest.runway.security.RunwaySecurityProperties();
+        security.setSecretKey("a long enough secret key for a test");
+        var cipher = new mx.quest.runway.crypto.AesGcmSecretCipher(security);
+        var secrets = new mx.quest.runway.sso.SsoSecrets(cipher);
+        var client = new mx.quest.runway.sso.OidcClient();
+        var settings = new mx.quest.runway.sso.SsoSettingsStore(layout, yaml,
+                new org.springframework.beans.factory.support.StaticListableBeanFactory()
+                        .getBeanProvider(mx.quest.runway.twofactor.ClusterGuard.class));
+        PluginScopedServices scoped = new PluginScopedServices(ownership, null, cipher);
+        try (var provider = new mx.quest.runway.sso.FakeProvider()) {
+            settings.change(now -> new mx.quest.runway.sso.SsoSettings(List.of(new mx.quest.runway.sso.SsoSettings.Provider(
+                    "idp", "Example", provider.issuer(), mx.quest.runway.sso.FakeProvider.CLIENT,
+                    secrets.sealClientSecret("idp", mx.quest.runway.sso.FakeProvider.SECRET), true, false,
+                    List.of(new mx.quest.runway.sso.SsoSettings.Use("s1", true, false, null, true))))));
+            Class<?> first = head("p1", "k", false).getClass();
+            var p1 = scoped.externalSignIn(pointIn(first, "key"), settings, secrets, client, sites);
+            var p2 = scoped.externalSignIn(pointIn(head("p2", "k", false).getClass(), "key"), settings, secrets, client,
+                    sites);
+            assertTrue(p1 == scoped.externalSignIn(pointIn(first, "fail"), settings, secrets, client, sites),
+                    "one facade per plugin");
+            var start = p1.begin("s1", "idp", "https://s1.test/back");
+            String state = start.address().replaceAll(".*[?&]state=([^&]*).*", "$1");
+            Map<String, List<String>> refused = Map.of("sso", List.of("idp"), "state", List.of(state), "error",
+                    List.of("access_denied"));
+            assertEquals(mx.quest.runway.spi.model.SignInResult.Outcome.DENIED,
+                    p1.finish("s1", start.sealedState(), refused).outcome(), "its own: the person said no");
+            assertEquals(mx.quest.runway.spi.model.SignInResult.Outcome.EXPIRED,
+                    p2.finish("s1", start.sealedState(), refused).outcome(), "sealed for p1");
+        }
+    }
+
+    @Test
+    void codesAndSignInsAreRefusedOutsideAPluginsOwnJar() throws Exception {
+        assumeTrue(PluginFixture.compilerAvailable());
+        PluginScopedServices scoped = sealing();
+        var shared = pointIn(Class.forName("fixtures.f11.lib.Shared", false, loader), "field");
+        var kernel = pointIn(KernelHolder.class, "field");
+        assertTrue(assertThrows(IllegalStateException.class, () -> scoped.oneTimeCodes(shared)).getMessage()
+                .contains("lib/ jar"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> scoped.externalSignIn(shared, null, null, null, null))
+                .getMessage().contains("lib/ jar"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> scoped.oneTimeCodes(kernel)).getMessage()
+                .contains("TwoFactorService"));
+        assertTrue(assertThrows(IllegalStateException.class, () -> scoped.externalSignIn(kernel, null, null, null, null))
+                .getMessage().contains("SsoSignIn"));
+    }
+
     // ---- PluginSiteFiles is plugin-scoped the same way -------------------------------------------------
 
     @Test

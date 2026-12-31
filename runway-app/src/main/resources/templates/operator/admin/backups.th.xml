@@ -16,6 +16,9 @@
     <attr sel="#bk-review-l-base" th:text="#{op.sites.base}"/>
     <attr sel="#bk-review-base" th:text="${reviewSite?.baseUrl() != null} ? ${reviewSite.baseUrl()} : (${reviewSite == null or reviewSite.hosts().isEmpty()} ? #{op.restore.review.noBase} : #{op.restore.review.derived('https://' + ${reviewSite.hosts().get(0)})})"/>
 
+    <!-- Above both ways to restore, from a file and from the stored list. -->
+    <attr sel="#bk-restore-passwords" th:if="${canRestore and passwordsRefused}" th:text="#{op.backups.restore.passwordsRefused}"/>
+
     <attr sel="#bk-l-make" th:text="#{op.backups.make}"/>
     <attr sel="#bk-make-hint" th:text="#{op.backups.make.hint}"/>
     <attr sel="#bk-download-now" th:if="${canDownloadFull}" th:text="#{op.backups.downloadNow}"/>

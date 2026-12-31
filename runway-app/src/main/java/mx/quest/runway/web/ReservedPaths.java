@@ -35,7 +35,9 @@ public final class ReservedPaths {
 
     /** Whether the page controller must refuse {@code path} before routing (the blanket reserved surface). */
     public static boolean atRequestTime(String path) {
-        return path.startsWith("/__") || path.startsWith("/actuator") || path.equals("/error");
+        return path.startsWith("/__") || path.startsWith("/actuator") || path.equals("/error")
+                || path.startsWith(TenantConsolePaths.PROVIDER_RETURN_PREFIX + "/")
+                || path.startsWith(AppRealmPaths.PROVIDER_RETURN_PREFIX + "/");
     }
 
     /**

@@ -7,7 +7,7 @@
     <parent>
         <groupId>mx.quest</groupId>
         <artifactId>runway</artifactId>
-        <version>1.7.0</version>
+        <version>1.8.0</version>
     </parent>
 
     <artifactId>runway-app</artifactId>
@@ -71,6 +71,12 @@
             <groupId>org.bouncycastle</groupId>
             <artifactId>bcprov-jdk18on</artifactId>
             <version>1.80</version>
+        </dependency>
+        <!-- Draws the QR code that sets up two-factor sign-in. The encoder only; no dependencies of its own. -->
+        <dependency>
+            <groupId>com.google.zxing</groupId>
+            <artifactId>core</artifactId>
+            <version>3.6.0</version>
         </dependency>
 
         <!-- Typed YAML stores. Jackson 3 (tools.jackson) is Spring Boot 4's default JSON/YAML

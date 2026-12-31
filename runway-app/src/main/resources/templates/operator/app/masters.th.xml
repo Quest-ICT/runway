@@ -67,4 +67,16 @@
           th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
     <attr sel="#ma-row//.m-delete" th:attr="action='/__app/masters/' + ${m.principalId()} + '/delete'"/>
     <attr sel="#ma-row//.m-del-btn" th:attr="data-confirm='Delete tenant superadmin ' + ${m.username()} + '?'"/>
+    <!-- Two-factor sign-in: who has it, and removing it for someone who lost their phone. Never on one's own row: that is
+         on the Account screen, with password and code. -->
+    <attr sel="#ma-row//.m-2f" th:if="${twoFactorOn.contains(m.principalId())}" th:text="#{op.users.twoFactorBadge}"/>
+    <attr sel="#ma-row//.m-2f-remove" th:if="${twoFactorOn.contains(m.principalId())}"
+          th:attr="action='/__app/masters/' + ${m.principalId()} + '/remove-two-factor'"/>
+    <attr sel="#ma-row//.m-2f-btn" th:text="#{op.users.twoFactorRemove}"
+          th:attr="title=#{op.users.twoFactorRemove.tip},data-confirm=#{op.users.twoFactorRemove.confirm(${m.username()})}"/>
+    <attr sel="#ma-row//.m-sso" th:if="${providerLinked.contains(m.principalId())}" th:text="#{op.users.providerBadge}"/>
+    <attr sel="#ma-row//.m-sso-remove" th:if="${providerLinked.contains(m.principalId())}"
+          th:attr="action='/__app/masters/' + ${m.principalId()} + '/remove-provider-links'"/>
+    <attr sel="#ma-row//.m-sso-btn" th:text="#{op.users.providerLinksRemove}"
+          th:attr="title=#{op.users.providerLinksRemove.tip},data-confirm=#{op.users.providerLinksRemove.confirm(${m.username()})}"/>
 </thlogic>

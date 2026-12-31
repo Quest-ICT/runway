@@ -1,5 +1,6 @@
 package mx.quest.runway.security;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestBuilders.formLogin;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.security.test.web.servlet.response.SecurityMockMvcResultMatchers.authenticated;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -108,5 +110,14 @@ class AppRealmSecurityTest {
     void theWizardSurfaceIsAbsentInActiveMode() throws Exception {
         // A pin is set (ACTIVE), so the whole wizard layer is gone — /setup is just an unknown path.
         mvc.perform(get("/setup")).andExpect(status().isNotFound());
+    }
+
+    /** Each is a pair of metrics by its class name, and dashboards and alert rules know them. */
+    @Test
+    void theFiltersOnTheSecurityChainsAreTheOnesMonitoringKnows() {
+        assertThat(context.getBeansOfType(SecurityFilterChain.class).values().stream()
+                .flatMap(chain -> chain.getFilters().stream()).map(Object::getClass)
+                .filter(type -> type.getName().startsWith("mx.quest.")).map(Class::getSimpleName).distinct())
+                .containsExactlyInAnyOrderElementsOf(SecurityFilterMetricNamesTest.ALL);
     }
 }

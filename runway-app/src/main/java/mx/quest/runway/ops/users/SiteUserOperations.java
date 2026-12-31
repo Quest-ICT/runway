@@ -29,6 +29,7 @@ import mx.quest.runway.security.Roles;
 import mx.quest.runway.security.SiteUserStore;
 import mx.quest.runway.security.TenantMasterStore;
 import mx.quest.runway.security.User;
+import mx.quest.runway.twofactor.AccountRef;
 import mx.quest.runway.security.UsernameTakenException;
 import mx.quest.runway.spi.model.Realm;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -68,10 +69,14 @@ public class SiteUserOperations {
     private final AuthorizationAdminService admin;
     private final PasswordEncoder passwords;
     private final SiteLogService siteLog;
+    private final SecondFactors secondFactors;
+    private final ProviderLinks providerLinks;
 
     public SiteUserOperations(OperationGuard guard, SiteUserAuthorityRules rules, SiteUserStore users,
                               TenantMasterStore masters, RoleStore roles, AuthorizationAdminService admin,
-                              PasswordEncoder passwords, SiteLogService siteLog) {
+                              PasswordEncoder passwords, SiteLogService siteLog, SecondFactors secondFactors, ProviderLinks providerLinks) {
+        this.secondFactors = secondFactors;
+        this.providerLinks = providerLinks;
         this.guard = guard;
         this.rules = rules;
         this.users = users;
@@ -101,7 +106,11 @@ public class SiteUserOperations {
             @Schema(description = "May sign in.") boolean enabled,
             @Schema(description = "The access tier: `ADMIN` or `OPERATOR`.") String tier,
             @Schema(description = "Whether the caller may act on this user (the bounded-authority rule).")
-                    boolean manageable) {
+                    boolean manageable,
+            @Schema(description = "Whether the account has two-factor sign-in; `null` when that cannot be read.",
+                    nullable = true) Boolean twoFactor,
+            @Schema(description = "Whether the account is linked to a sign-in provider (single sign-on); `null` when that "
+                    + "cannot be read.", nullable = true) Boolean providerLinked) {
     }
 
     /**
@@ -177,8 +186,8 @@ public class SiteUserOperations {
                     "username", Map.of());
         }
         if (User.reservedUsername(name)) {
-            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`: "
-                    + "the audit log writes API tokens that way.", "username", Map.of())
+            throw new OperationException(Kind.INVALID, "user.invalid-username", "A username cannot start with `api:`, "
+                    + "nor be `system` or `cli`: the audit log writes API tokens and the server itself that way.", "username", Map.of())
                     .withConsoleMessage("op.users.error.reservedName");
         }
         if (input.password() == null || input.password().isBlank()) {
@@ -344,16 +353,58 @@ public class SiteUserOperations {
         }
     }
 
+    /**
+     * Removes an account's links to sign-in providers, for someone whose account at the provider is no longer theirs. The
+     * sessions made through them end on their next request. Needs what {@link #removeTwoFactor} needs. Never
+     * the caller's own (for a token: its issuer's).
+     */
+    public SiteUserView removeProviderLinks(Caller caller, String siteId, String id, Mode mode) {
+        requireWriter(caller, siteId, Permissions.MANAGE_USERS, true);
+        User target = existing(siteId, id);
+        rules.requireMayActOn(caller, siteId, target);
+        providerLinks.requireSomeoneElse(caller, target);
+        AccountRef account = AccountRef.siteUser(siteId, target.principalId());
+        providerLinks.requireLinked(account, Realm.TENANT);
+        if (mode.applies()) {
+            providerLinks.remove(account, Realm.TENANT);
+            siteLog.auditNow(siteId, caller.auditActor(), "user.provider-links-removed",
+                    caller.withAuditDetail(target.username()));
+        }
+        return view(caller, siteId, target);
+    }
+
+    /**
+     * Removes a site user's second factor, for someone who lost their phone and their recovery codes
+     * ({@link AppUserOperations#removeTwoFactor}). A token also needs {@code SET_SITE_CREDENTIALS}. Never the caller's own.
+     */
+    public SiteUserView removeTwoFactor(Caller caller, String siteId, String id, Mode mode) {
+        requireWriter(caller, siteId, Permissions.MANAGE_USERS, true);
+        User target = existing(siteId, id);
+        rules.requireMayActOn(caller, siteId, target);
+        secondFactors.requireSomeoneElse(caller, target);
+        AccountRef account = AccountRef.siteUser(siteId, target.principalId());
+        secondFactors.requireActive(account);
+        if (mode.applies()) {
+            secondFactors.remove(account, target);
+            siteLog.auditNow(siteId, caller.auditActor(), "user.two-factor-removed",
+                    caller.withAuditDetail(target.username()));
+        }
+        return view(caller, siteId, target);
+    }
+
     /** Deletes a user. Needs {@code DELETE_USERS}, within reach. Not reversible except by restoring a backup. */
     public SiteUserView delete(Caller caller, String siteId, String id, Mode mode) {
         requireWriter(caller, siteId, Permissions.DELETE_USERS, false);
         User target = existing(siteId, id);
         rules.requireMayActOn(caller, siteId, target);
+        SiteUserView gone = view(caller, siteId, target); // before its second factor and its links go too
         if (mode.applies() && users.delete(siteId, target.principalId(),
                 stored -> rules.requireMayActOn(caller, siteId, stored))) {
+            secondFactors.forget(AccountRef.siteUser(siteId, target.principalId()));
+            providerLinks.forget(AccountRef.siteUser(siteId, target.principalId()), Realm.TENANT);
             siteLog.auditNow(siteId, caller.auditActor(), "user.deleted", caller.withAuditDetail(target.username()));
         }
-        return view(caller, siteId, target);
+        return gone;
     }
 
     /**
@@ -431,7 +482,9 @@ public class SiteUserOperations {
     private SiteUserView view(Caller caller, String siteId, User user) {
         String tier = user.roles().stream().filter(TIERS::contains).findFirst().orElse("");
         return new SiteUserView(user.principalId(), user.username(), user.displayName(), user.recoveryEmail(),
-                user.enabled(), tier, rules.mayActOn(caller, siteId, user));
+                user.enabled(), tier, rules.mayActOn(caller, siteId, user),
+                secondFactors.active(AccountRef.siteUser(siteId, user.principalId())),
+                providerLinks.linked(AccountRef.siteUser(siteId, user.principalId()), Realm.TENANT));
     }
 
     /** Whether {@code name} is held, case-insensitively, by a user of the site or a superadmin assigned to it. */

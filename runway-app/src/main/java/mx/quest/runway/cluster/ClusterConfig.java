@@ -11,6 +11,7 @@ import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import java.time.Duration;
 import mx.quest.runway.wizard.ActiveModeCondition;
+import mx.quest.runway.twofactor.ClusterGuard;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -136,5 +137,11 @@ public class ClusterConfig {
                                                            RunwayClusterProperties props) {
         IMap<String, MapSession> sessions = hazelcast.getMap(props.getSessionsMapName());
         return new HazelcastSessionRepository(sessions, props.getSessionTtl());
+    }
+
+    /** One lock and one memory of used codes for the whole cluster ({@link ClusterGuard}). */
+    @Bean
+    public ClusterGuard clusterGuard(HazelcastInstance hazelcast) {
+        return new HazelcastClusterGuard(hazelcast);
     }
 }

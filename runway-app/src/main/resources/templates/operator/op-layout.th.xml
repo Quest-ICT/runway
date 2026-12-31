@@ -49,6 +49,17 @@
     <attr sel="#op-secrets-dropped-text" th:text="#{op.settings.secretsDropped(${secretsDropped})}"/>
     <!-- Persistent platform-config warnings (app realm only): removed unless their flag is set, so they never
          show on the tenant console or once the setting is in place. -->
+    <attr sel="#op-confirm" th:if="${confirmPage != null}" th:attr="action=${confirmAction}"/>
+    <attr sel="#op-confirm-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+    <attr sel="#op-confirm-back" th:attr="value=${confirmPage}"/>
+    <attr sel="#op-confirm-label" th:text="#{op.confirm.label(${confirmMinutes})}"/>
+    <attr sel="#op-confirm-code" th:attr="placeholder=#{op.code.label}"/>
+    <attr sel="#op-confirm-send" th:text="#{op.confirm.send}"/>
+    <attr sel="#op-2f-unreadable" th:if="${twoFactorUnreadable != null}"/>
+    <attr sel="#op-2f-unreadable-text" th:text="#{op.twoFactor.unreadable}"/>
+    <attr sel="#op-links-unreadable" th:if="${providerLinksUnreadable != null}"/>
+    <attr sel="#op-links-unreadable-text" th:text="#{op.users.providerLinksUnreadable}"/>
     <attr sel="#op-warn-secret" th:if="${secretKeyMissing != null and secretKeyMissing}"/>
     <attr sel="#op-warn-secret-text" th:text="#{op.warn.secretkey}"/>
     <attr sel="#op-warn-smtp" th:if="${smtpMissing != null and smtpMissing}"/>

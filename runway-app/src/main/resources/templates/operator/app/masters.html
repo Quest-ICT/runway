@@ -81,7 +81,9 @@
                         <tbody>
                         <tr id="ma-empty"><td colspan="4" class="text-secondary text-center" id="ma-empty-text">No tenant superadmins.</td></tr>
                         <tr id="ma-row">
-                            <td><span class="m-user">user</span> <span class="m-suspended badge bg-red-lt">suspended</span></td>
+                            <td><span class="m-user">user</span> <span class="m-suspended badge bg-red-lt">suspended</span>
+                                <span class="m-2f badge bg-green-lt">2FA</span>
+                                <span class="m-sso badge bg-blue-lt">SSO</span></td>
                             <td class="m-name text-secondary">—</td>
                             <td class="m-tenancies text-secondary">—</td>
                             <td class="text-nowrap">
@@ -117,6 +119,14 @@
                                 <form class="m-resume d-inline m-0" method="post">
                                     <input class="m-csrf" type="hidden" name="_csrf" value="">
                                     <button type="submit" class="btn btn-sm btn-outline-success m-resume-btn">Resume</button>
+                                </form>
+                                <form class="m-2f-remove d-inline m-0" method="post">
+                                    <input class="m-csrf" type="hidden" name="_csrf" value="">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning m-2f-btn">Remove 2FA</button>
+                                </form>
+                                <form class="m-sso-remove d-inline m-0" method="post">
+                                    <input class="m-csrf" type="hidden" name="_csrf" value="">
+                                    <button type="submit" class="btn btn-sm btn-outline-warning m-sso-btn">Remove SSO link</button>
                                 </form>
                                 <form class="m-delete d-inline m-0" method="post">
                                     <input class="m-csrf" type="hidden" name="_csrf" value="">

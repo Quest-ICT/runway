@@ -37,7 +37,7 @@ class SessionPrincipalSerializationTest {
         User user = new User("app-master", "root", "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA", "Root",
                 "root@example.test", true, true, Realm.APPLICATION,
                 Set.of(Roles.SYSTEM_SUPERADMIN, Roles.SYSTEM_ADMIN), List.of("*"));
-        RunwayUserDetails principal = new RunwayUserDetails(user);
+        RunwayUserDetails principal = new RunwayUserDetails(user, "enrolment-7");
         UsernamePasswordAuthenticationToken auth = UsernamePasswordAuthenticationToken.authenticated(
                 principal, principal.getPassword(), principal.getAuthorities());
         SecurityContextImpl context = new SecurityContextImpl(auth);
@@ -53,6 +53,7 @@ class SessionPrincipalSerializationTest {
         assertEquals("app-master", restoredPrincipal.principalId());
         assertEquals("root", restoredPrincipal.getUsername());
         assertEquals(Realm.APPLICATION, restoredPrincipal.realm());
+        assertEquals("enrolment-7", restoredPrincipal.secondFactorId());
         assertTrue(restoredPrincipal.master());
         assertTrue(restoredPrincipal.assignedTo("any-site")); // "*" assignment survived
         assertEquals(

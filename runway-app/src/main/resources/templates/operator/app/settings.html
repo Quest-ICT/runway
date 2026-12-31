@@ -206,6 +206,28 @@
                 </div>
             </div>
 
+            <div class="card mt-3" id="ps-signin">
+                <div class="card-body">
+                    <div class="form-label" id="ps-l-signin">Two-factor sign-in</div>
+                    <form method="post" action="/__app/settings/sign-in" id="ps-signin-form">
+                        <input id="ps-signin-csrf" type="hidden" name="_csrf" value="">
+                        <p class="text-danger" id="ps-signin-unreadable">The stored settings cannot be read.</p>
+                        <p class="text-warning" id="ps-signin-nokey">This server cannot store the secrets.</p>
+                        <label class="form-check">
+                            <input class="form-check-input" type="checkbox" name="required" value="true" id="ps-signin-required">
+                            <span class="form-check-label" id="ps-signin-required-label">Require two-factor sign-in</span></label>
+                        <label class="form-check">
+                            <input class="form-check-input" type="checkbox" name="requiredOnSites" value="true" id="ps-signin-sites">
+                            <span class="form-check-label" id="ps-signin-sites-label">Require it on every site's console</span></label>
+                        <small class="form-hint d-block mb-3" id="ps-signin-hint">Whoever does not have it sets it up at the next sign-in.</small>
+                        <label class="form-label" for="ps-signin-days" id="ps-signin-days-label">Days a browser is not asked for a code again</label>
+                        <input class="form-control w-auto" type="number" name="rememberDays" min="0" max="365" required id="ps-signin-days">
+                        <small class="form-hint d-block" id="ps-signin-days-hint">0 asks at every sign-in.</small>
+                        <button type="submit" class="btn btn-primary mt-3" id="ps-signin-save">Save</button>
+                    </form>
+                </div>
+            </div>
+
             <div class="card mt-3">
                 <div class="card-body">
                     <div class="form-label" id="ps-l-cache">Template cache</div>

@@ -2,6 +2,7 @@ package mx.quest.runway.log;
 
 import jakarta.servlet.http.HttpServletRequest;
 import mx.quest.runway.web.ClientIp;
+import mx.quest.runway.web.AppRealmPaths;
 import mx.quest.runway.web.RequestPaths;
 import org.springframework.context.event.EventListener;
 import org.springframework.security.authentication.event.AbstractAuthenticationFailureEvent;
@@ -24,9 +25,6 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 @Component
 public class AppAuditEventListener {
 
-    static final String APP_LOGIN_PATH = "/app/login";
-    static final String APP_LOGOUT_PATH = "/app/logout";
-
     private final AppActivityLog activity;
 
     public AppAuditEventListener(AppActivityLog activity) {
@@ -35,25 +33,30 @@ public class AppAuditEventListener {
 
     @EventListener
     public void onSuccess(AuthenticationSuccessEvent event) {
-        record(APP_LOGIN_PATH, "login.success", event.getAuthentication().getName());
+        record("login.success", event.getAuthentication().getName());
     }
 
     @EventListener
     public void onFailure(AbstractAuthenticationFailureEvent event) {
-        record(APP_LOGIN_PATH, "login.failure", event.getAuthentication().getName());
+        record("login.failure", event.getAuthentication().getName());
     }
 
     @EventListener
     public void onLogout(LogoutSuccessEvent event) {
-        record(APP_LOGOUT_PATH, "logout", event.getAuthentication().getName());
+        record("logout", event.getAuthentication().getName());
     }
 
-    private void record(String path, String action, String actor) {
+    private void record(String action, String actor) {
         HttpServletRequest request = currentRequest();
-        if (request == null || !path.equals(RequestPaths.normalized(request))) {
+        if (request == null || !isOperators(request)) {
             return; // not an app-realm event — the tenant listener handles /login and /logout
         }
         activity.record(actor, action, "ip=" + clientIp(request));
+    }
+
+    /** Whether an event of {@code request} is the operator console's: its sign-in has more than one address. */
+    static boolean isOperators(HttpServletRequest request) {
+        return AppRealmPaths.isOperatorConsole(RequestPaths.normalized(request));
     }
 
     private static HttpServletRequest currentRequest() {

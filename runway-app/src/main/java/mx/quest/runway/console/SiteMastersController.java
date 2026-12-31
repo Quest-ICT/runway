@@ -1,5 +1,6 @@
 package mx.quest.runway.console;
 
+import mx.quest.runway.ops.users.ProviderLinks;
 import mx.quest.runway.ops.Patch;
 import mx.quest.runway.ops.Mode;
 import mx.quest.runway.ops.OperationException;
@@ -36,10 +37,15 @@ public class SiteMastersController {
     private final SiteSuperadminOperations operations;
     private final PlatformAuthority platformAuthority;
     private final MessageSource messages;
+    private final mx.quest.runway.ops.users.SecondFactors secondFactors;
+    private final ProviderLinks providerLinks;
 
     public SiteMastersController(TenantMasterStore masters, SiteSuperadminOperations operations,
                                 PlatformAuthority platformAuthority,
-                                @Qualifier("operatorAwareMessageSource") MessageSource messages) {
+                                @Qualifier("operatorAwareMessageSource") MessageSource messages,
+                                mx.quest.runway.ops.users.SecondFactors secondFactors, ProviderLinks providerLinks) {
+        this.secondFactors = secondFactors;
+        this.providerLinks = providerLinks;
         this.masters = masters;
         this.operations = operations;
         this.platformAuthority = platformAuthority;
@@ -49,6 +55,14 @@ public class SiteMastersController {
     @GetMapping
     public String list(Model model) {
         model.addAttribute("masters", masters.list());
+        model.addAttribute("twoFactorOn", secondFactors.activeAmong(null, masters.list()));
+        model.addAttribute("providerLinked", providerLinks.linkedAmong(null, masters.list()));
+        if (!secondFactors.readable(null)) { // the badges would say "nobody"
+            model.addAttribute("twoFactorUnreadable", true);
+        }
+        if (!providerLinks.readable(null)) {
+            model.addAttribute("providerLinksUnreadable", true);
+        }
         model.addAttribute("contentTemplate", "operator/app/masters");
         model.addAttribute("pageTitleKey", "op.masters.title");
         return "operator/op-layout";
@@ -112,6 +126,41 @@ public class SiteMastersController {
     public String resume(@PathVariable String principalId, Authentication authentication,
                          RedirectAttributes redirect) {
         return setEnabled(principalId, true, authentication, redirect);
+    }
+
+    /** Removes a superadmin's second factor, on every site they manage ({@link SiteSuperadminOperations#removeTwoFactor}). */
+    @PostMapping("/{principalId}/remove-two-factor")
+    public String removeTwoFactor(@PathVariable String principalId, Authentication authentication,
+                                  RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            SiteSuperadminOperations.SuperadminView updated = operations.removeTwoFactor(
+                    ConsoleCallers.platform(authentication), principalId, Mode.APPLY);
+            redirect.addFlashAttribute("flash", messages.getMessage("op.users.twoFactorRemoved",
+                    new Object[] {updated.username()}, LocaleContextHolder.getLocale()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (IllegalStateException | java.io.UncheckedIOException e) {
+            redirect.addFlashAttribute("error", e.getMessage()); // a failed write: never a 500
+        }
+        return "redirect:/__app/masters";
+    }
+
+    @PostMapping("/{principalId}/remove-provider-links")
+    public String removeProviderLinks(@PathVariable String principalId, Authentication authentication,
+                                  RedirectAttributes redirect) {
+        platformAuthority.require(authentication);
+        try {
+            SiteSuperadminOperations.SuperadminView updated = operations.removeProviderLinks(
+                    ConsoleCallers.platform(authentication), principalId, Mode.APPLY);
+            redirect.addFlashAttribute("flash", messages.getMessage("op.users.providerLinksRemoved",
+                    new Object[] {updated.username()}, LocaleContextHolder.getLocale()));
+        } catch (OperationException refused) {
+            redirect.addFlashAttribute("error", ConsoleCallers.message(messages, refused));
+        } catch (IllegalStateException | java.io.UncheckedIOException e) {
+            redirect.addFlashAttribute("error", e.getMessage()); // a failed write: never a 500
+        }
+        return "redirect:/__app/masters";
     }
 
     private String setEnabled(String principalId, boolean enabled, Authentication authentication,

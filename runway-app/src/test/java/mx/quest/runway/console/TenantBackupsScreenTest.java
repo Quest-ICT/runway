@@ -34,6 +34,7 @@ import mx.quest.runway.log.SiteLogService;
 import mx.quest.runway.security.PasswordEncoders;
 import mx.quest.runway.security.PasswordStrength;
 import mx.quest.runway.security.Roles;
+import mx.quest.runway.security.SsoTestSessions;
 import mx.quest.runway.security.User;
 import mx.quest.runway.security.UserStore;
 import mx.quest.runway.site.Site;
@@ -42,6 +43,8 @@ import mx.quest.runway.site.SiteResolver;
 import mx.quest.runway.site.SiteStatus;
 import mx.quest.runway.site.SiteStore;
 import mx.quest.runway.spi.model.Realm;
+import mx.quest.runway.sso.SsoSettings;
+import mx.quest.runway.sso.SsoSettingsStore;
 import mx.quest.runway.storage.StorageLayout;
 import mx.quest.runway.storage.StorageProperties;
 import mx.quest.runway.storage.YamlStore;
@@ -118,6 +121,8 @@ class TenantBackupsScreenTest {
     private BackupService backups;
     @Autowired
     private mx.quest.runway.site.SiteStore sites;
+    @Autowired
+    private SsoSettingsStore providers;
     @MockitoSpyBean
     private SiteLogService siteLog;
     private MockMvc mvc;
@@ -266,6 +271,50 @@ class TenantBackupsScreenTest {
             assertTrue(!sites.find("acme").orElseThrow().hiddenFromSearchEngines());
         } finally {
             sites.update("acme", site -> site.withSearchEngines(mx.quest.runway.site.SearchEngines.VISIBLE));
+            backups.delete("acme", name);
+        }
+    }
+
+    /**
+     * Where passwords are refused, the form says it before the restore: whoever restores may be signed out by it. A restore
+     * made here never brings a link the site does not have, and says so.
+     */
+    @Test
+    void aSiteThatRefusesPasswordsSaysWhatTakingTheAccountsMeans() throws Exception {
+        MockHttpSession admin = sessionFor("admin");
+        mvc.perform(get("/__admin/backups").session(admin))
+                .andExpect(content().string(Matchers.not(Matchers.containsString("This site refuses passwords"))));
+        Path links = external.resolve("sites/acme/sso-links.yml");
+        String mine = "links:\n- {id: l2, issuer: \"https://idp.example\", subject: me, realm: TENANT, principalId: "
+                + "acme-admin, created: false}\n";
+        Files.writeString(links, mine + "- {id: l1, issuer: \"https://idp.example\", subject: s, realm: TENANT, "
+                + "principalId: acme-op, created: false}\n");
+        String name = backups.create("acme");
+        // Since then the other account was linked to somebody else.
+        Files.writeString(links, mine + "- {id: l3, issuer: \"https://idp.example\", subject: other, realm: TENANT, "
+                + "principalId: acme-op, created: false}\n");
+        providers.change(now -> new SsoSettings(List.of(new SsoSettings.Provider("idp", "IdP", "https://idp.example", "c",
+                "ENC(x)", true, false, List.of(new SsoSettings.Use("acme", true, true, null, false))))));
+        try {
+            admin = SsoTestSessions.onSite("acme", new UserStore(new YamlStore()).findByPrincipalId(
+                    external.resolve("sites/acme/users.yml"), "acme-admin").orElseThrow(), "idp", "l2");
+            mvc.perform(get("/__admin/backups").session(admin))
+                    .andExpect(content().string(Matchers.containsString("This site refuses passwords")))
+                    .andExpect(content().string(Matchers.containsString("you included (unless you are a site superadmin)")));
+            org.jsoup.nodes.Document page = org.jsoup.Jsoup.parse(mvc.perform(get("/__admin/backups").session(admin))
+                    .andReturn().getResponse().getContentAsString());
+            assertTrue(page.getElementById("bk-restore-passwords").closest("#bk-restore-card") == null,
+                    "above the restore of a stored backup too, not in the card of the other one");
+            mvc.perform(post("/__admin/backups/" + name + "/restore").session(admin).with(csrf()))
+                    .andExpect(flash().attribute("flash", Matchers.allOf(
+                            Matchers.containsString("that this site does not have now were left out"),
+                            Matchers.containsString("have no way in here now"),
+                            Matchers.not(Matchers.containsString("with their password")),
+                            Matchers.not(Matchers.containsString("can sign in with it")))));
+            assertTrue(Files.readString(links).contains("\"l2\"") && !Files.readString(links).contains("\"l1\""));
+        } finally {
+            Files.deleteIfExists(links);
+            providers.change(now -> SsoSettings.NONE);
             backups.delete("acme", name);
         }
     }

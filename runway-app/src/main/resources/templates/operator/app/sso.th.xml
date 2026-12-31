@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Single sign-on: a card per provider (${providers}: AppSsoController.Shown), with a row for the platform console and each
+     site that uses it, and the form that adds one. A row's fields belong to its form through the form attribute: a form cannot stand between table cells. -->
+<thlogic>
+    <attr sel="#so-pretitle" th:text="#{op.realm.application}"/>
+    <attr sel="#so-heading" th:text="#{op.sso.title}"/>
+    <attr sel="#so-intro" th:text="#{op.sso.intro}"/>
+    <attr sel="#so-unreadable" th:if="${!ssoReadable}" th:text="#{op.sso.unreadable}"/>
+    <attr sel="#so-nokey" th:if="${!ssoAvailable}" th:text="#{op.sso.error.noKey}"/>
+
+    <attr sel="#so-provider" th:each="s : ${providers}" th:with="p=${s.provider()}"
+          th:id="${'so-provider_' + s.provider().id()}"/>
+    <attr sel="#so-provider//.so-name" th:text="${p.name()}"/>
+    <attr sel="#so-provider//.so-id" th:text="${p.id()}"/>
+    <attr sel="#so-provider//.so-off" th:if="${!p.enabled()}" th:text="#{op.sso.off}"/>
+    <attr sel="#so-provider//.so-broken" th:if="${s.broken()}" th:text="#{op.sso.broken}"/>
+    <attr sel="#so-provider//.so-closed" th:if="${s.closed()}" th:text="#{op.sso.closed}"/>
+    <attr sel="#so-provider//.so-check-form" th:attr="action='/__app/sso/' + ${p.id()} + '/check'"/>
+    <attr sel="#so-provider//.so-check" th:text="#{op.sso.check}" th:attr="aria-label=#{op.a11y.actionOn(#{op.sso.check},${p.name()})}"/>
+    <attr sel="#so-provider//.so-remove-form" th:attr="action='/__app/sso/' + ${p.id()} + '/remove'"/>
+    <attr sel="#so-provider//.so-remove" th:text="#{op.sso.remove}" th:attr="data-confirm=#{op.sso.remove.confirm(${p.name()})},aria-label=#{op.a11y.actionOn(#{op.sso.remove},${p.name()})}"/>
+    <attr sel="#so-provider//.so-e-id" th:attr="value=${p.id()}"/>
+    <attr sel="#so-provider//.so-e-name" th:attr="value=${p.name()}"/>
+    <attr sel="#so-provider//.so-e-issuer" th:attr="value=${p.issuer()}"/>
+    <attr sel="#so-provider//.so-e-client" th:attr="value=${p.clientId()}"/>
+    <attr sel="#so-provider//.so-e-secret" th:attr="aria-describedby='so-hint_' + ${p.id()}"/>
+    <attr sel="#so-provider//.so-secret-hint" th:id="${'so-hint_' + p.id()}" th:text="${p.clientSecretSet()} ? #{op.sso.secret.keep} : #{op.sso.secret.missing}"/>
+    <attr sel="#so-provider//.so-e-enabled" th:checked="${p.enabled()}" th:attr="data-confirm-off=#{op.sso.off.confirm(${p.name()})}"/>
+    <attr sel="#so-provider//.so-e-mfa" th:checked="${p.checksSecondFactor()}"/>
+    <attr sel="#so-provider//.so-l-enabled" th:text="#{op.sso.enabled}"/>
+    <attr sel=".so-l-mfa" th:text="#{op.sso.mfa}"/>
+    <attr sel="#so-provider//.so-save" th:text="#{op.sso.save}" th:attr="aria-label=#{op.a11y.actionOn(#{op.sso.save},${p.name()})}"/>
+    <attr sel="#so-provider//.so-h-console" th:text="#{op.sso.col.console}"/>
+    <attr sel="#so-provider//.so-h-use" th:text="#{op.sso.col.use}"/>
+    <attr sel="#so-provider//.so-h-create" th:text="#{op.sso.col.create}"/>
+    <attr sel="#so-provider//.so-h-actions" th:text="#{op.plugins.col.actions}"/>
+
+    <attr sel="#so-provider//.so-row" th:each="r : ${s.rows()}" th:with="f=${'so-use_' + r.key()}" th:id="${'so-row_' + r.key()}"/>
+    <attr sel="#so-provider//.so-r-name" th:text="${r.name()}"/>
+    <attr sel="#so-provider//.so-r-id" th:if="${r.siteId() != null}" th:text="${r.siteId()}"/>
+    <attr sel="#so-provider//.so-r-now" th:if="${!r.addressNow().isEmpty()}"/>
+    <attr sel="#so-provider//.so-r-now-label" th:text="#{op.sso.returnNow}"/>
+    <attr sel="#so-provider//.so-r-now-address" th:text="${r.addressNow()}"/>
+    <attr sel="#so-provider//.so-r-return" th:if="${!r.returnAddress().isEmpty()}"/>
+    <attr sel="#so-provider//.so-r-label" th:text="#{op.sso.return}"/>
+    <attr sel="#so-provider//.so-r-address" th:text="${r.returnAddress()}"/>
+    <attr sel="#so-provider//.so-r-noaddress" th:if="${r.returnAddress().isEmpty() and r.addressNow().isEmpty()}" th:text="#{op.sso.noAddress}"/>
+    <attr sel="#so-provider//.so-use" th:attr="action='/__app/sso/' + ${p.id()} + '/use',id=${f}"/>
+    <attr sel="#so-provider//.so-u-site" th:attr="value=${r.siteId()}"/>
+    <attr sel="#so-provider//.so-u-signin" th:checked="${r.used() and r.use().signIn()}" th:attr="form=${f}"/>
+    <attr sel="#so-provider//.so-u-required" th:checked="${r.used() and r.use().required()}" th:attr="form=${f}"/>
+    <attr sel="#so-provider//.so-u-plugins-row" th:if="${r.siteId() != null}"/>
+    <attr sel="#so-provider//.so-u-plugins" th:checked="${r.used() and r.use().plugins()}" th:attr="form=${f}"/>
+    <attr sel="#so-provider//.so-l-signin" th:text="#{op.sso.signIn}"/>
+    <attr sel="#so-provider//.so-l-required" th:text="${r.siteId() == null} ? #{op.sso.required.platform} : #{op.sso.required}"/>
+    <attr sel="#so-provider//.so-l-plugins" th:text="#{op.sso.plugins}"/>
+    <attr sel="#so-provider//.so-u-claim" th:with="c=${r.used() ? r.use().create() : null}"
+          th:attr="form=${f},value=${c == null ? 'groups' : c.claim()},aria-label=#{op.sso.claim}"/>
+    <attr sel="#so-provider//.so-u-value" th:with="c=${r.used() ? r.use().create() : null}"
+          th:attr="form=${f},value=${c == null ? '' : c.value()},aria-label=#{op.sso.value},placeholder=#{op.sso.value.none}"/>
+    <attr sel="#so-provider//.so-u-role" th:attr="form=${f},aria-label=#{op.sso.role}"/>
+    <attr sel="#so-provider//.so-u-role/option" th:each="o : ${r.roles()}" th:value="${o}" th:text="#{'op.sso.role.' + ${o}}"
+          th:selected="${r.used() and r.use().create() != null and r.use().create().role() == o}"/>
+    <attr sel="#so-provider//.so-u-save" th:text="#{op.sso.save}" th:attr="form=${f},aria-label=#{op.a11y.actionOn(#{op.sso.save},${r.name()})}"/>
+    <attr sel="#so-provider//.so-more" th:if="${!s.others().isEmpty()}"/>
+    <attr sel="#so-provider//.so-more-form" th:attr="action='/__app/sso#so-provider_' + ${p.id()}"/>
+    <attr sel="#so-provider//.so-m-provider" th:attr="value=${p.id()}"/>
+    <attr sel="#so-provider//.so-m-site" th:attr="aria-label=#{op.sso.addSite.which}"/>
+    <attr sel="#so-provider//.so-m-site/option" th:each="o : ${s.others()}" th:value="${o.id()}" th:text="${o.name()} + ' (' + ${o.id()} + ')'"/>
+    <attr sel="#so-provider//.so-m-show" th:text="#{op.sso.addSite}"/>
+
+    <attr sel="#so-new" th:if="${ssoAvailable and ssoReadable}"/>
+    <attr sel="#so-l-add" th:text="#{op.sso.add}"/>
+    <attr sel="#so-l-id" th:text="#{op.embed.field.id}"/>
+    <attr sel="#so-create" th:text="#{op.sso.add}"/>
+    <attr sel="#so-addresses-title" th:text="#{op.sso.addresses}"/>
+    <attr sel="#so-addresses-hint" th:text="#{op.sso.addresses.hint}"/>
+    <attr sel="#so-addresses-list/li" th:each="a : ${returnAddresses}"/>
+    <attr sel="#so-addresses-list//.so-a-name" th:text="${a.name()}"/>
+    <attr sel="#so-addresses-list//.so-a-address" th:text="${a.address()}"/>
+    <attr sel=".so-l-name" th:text="#{op.sso.name}"/>
+    <attr sel=".so-l-issuer" th:text="#{op.sso.issuer}"/>
+    <attr sel=".so-l-client" th:text="#{op.sso.clientId}"/>
+    <attr sel=".so-l-secret" th:text="#{op.sso.clientSecret}"/>
+    <attr sel=".so-csrf"
+          th:attr="name=${_csrf != null ? _csrf.parameterName : '_csrf'},value=${_csrf != null ? _csrf.token : ''}"/>
+</thlogic>
